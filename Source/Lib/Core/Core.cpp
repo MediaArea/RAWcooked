@@ -153,9 +153,12 @@ struct parse_info
     size_t StreamCountMinus1 = 0;
     size_t FrameCount = 0; // Video frames in a container
     double FrameRate = 0; // Of the video in a container, 0 if unknown
+    uint32_t Width = 0; // Of the video (first file of a sequence), 0 if unknown
+    uint32_t Height = 0;
     bool   IsDetected = false;
     bool   IsContainer = false;
     bool   Problem = false;
+    bool   MayHavePaddingBits = false; // DPX flavor with padding bits
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
@@ -172,6 +175,8 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 {
     // Init
     SingleFile.Actions = Global.Actions;
+    if (Global.AnalyzeOnly && SingleFile.ParserCode == Parser_Matroska)
+        SingleFile.Actions.reset(Action_Conch); // Compressed content is only listed, its conformance check would decode it
     if (OverrideCheckPadding)
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
@@ -181,7 +186,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
     SingleFile.Parse(FileMap);
     Global.ProgressIndicator_Increment();
 
-    if (SingleFile.ParserCode == Parser_EXR && SingleFile.IsDetected() && Global.Actions[Action_Encode] && !Global.Actions[Action_Check]) // Only an encoding is refused, the content can be listed or edited
+    if (SingleFile.ParserCode == Parser_EXR && SingleFile.IsDetected() && Global.Actions[Action_Encode] && !Global.Actions[Action_Check] && !Global.AnalyzeOnly) // Only an encoding is refused, the content can be listed or edited
     {
         Global.ProgressIndicator_Stop();
         cerr << "EXR support depends a lot on the FFmpeg version you have, it is safer to double check the output,\n"
@@ -399,7 +404,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     RAWcooked.ProgressIndicator_IsEnd = &Global.ProgressIndicator_IsEnd;
     RAWcooked.ProgressIndicator_IsPaused = &Global.ProgressIndicator_IsPaused;
     RAWcooked.Errors = &Global.Errors;
-    if (Global.Actions[Action_Encode]) {
+    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly) { // No reversibility data if the inputs are only analyzed
         SingleFile.RAWcooked = &RAWcooked;
     }
     SingleFile.FileName = Name->substr(Global.Path_Pos_Global);
@@ -422,6 +427,9 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     // Management
     auto IsFlavorKnown = SingleFile.Flavor != (decltype(SingleFile.Flavor))-1; // Unsupported flavor not reported if not encoding (e.g. --info)
     Flavor = IsFlavorKnown ? SingleFile.Flavor_String() : (string(ParserName(SingleFile.ParserCode)) + "/unsupported");
+    Width = SingleFile.FrameWidth;
+    Height = SingleFile.FrameHeight;
+    MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
     if (SingleFile.IsSequence)
     {
         auto OnlyListedFiles = Global.HasAtLeastOneFile && Global.FileOption_IsProvided && Global.Inputs.size() == 1; // Only the given file, but whole sequences of a package
@@ -551,7 +559,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         }
         else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor))
                || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)))
-              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled) // If --no-checking-padding is not present, and padding bits are not relevant when editing
+              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly) // If --no-checking-padding is not present, and padding bits are not relevant when editing, and this choice is not requested by an analysis
         {
             Global.ProgressIndicator_Stop();
             if (Global.Actions[Action_Check])
@@ -655,7 +663,7 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
             case Parser_TIFF:
             case Parser_EXR:
             case Parser_PSD:
-                ParseInfo.Slices = std::to_string(Parser->SliceCount(Global.Actions[Action_Encode] && Global.FFmpeg_LimitedSlices())); // Slice layouts accepted by the FFmpeg encoder depend on its version
+                ParseInfo.Slices = std::to_string(Parser->SliceCount(Global.Actions[Action_Encode] && !Global.AnalyzeOnly && Global.FFmpeg_LimitedSlices())); // Slice layouts accepted by the FFmpeg encoder depend on its version (the binary is not run by an analysis)
             }
             ParseInfo.IsDetected = true;
             delete Parser;
@@ -714,6 +722,10 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         }
         Stream.Flavor = ParseInfo.Flavor;
         Stream.Problem = ParseInfo.Problem;
+        Stream.Width = ParseInfo.Width;
+        Stream.Height = ParseInfo.Height;
+        Stream.FileCount = ParseInfo.RemovedFiles.size();
+        Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
         Stream.Metadata = ParseInfo.Metadata;
 
         Stream.StreamCountMinus1 = ParseInfo.StreamCountMinus1;
@@ -1181,7 +1193,7 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += GetLibraryName();
             *Global.Log += ' ';
             *Global.Log += GetLibraryVersion();
-            if (Global.Actions[Action_Encode] && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run after a cancellation (the log is not written)
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
             {
                 *Global.Log += ", FFmpeg ";
                 *Global.Log += Global.FFmpeg_Version();
@@ -1296,6 +1308,8 @@ int core::Run(const char* argv[], int argc)
         case AlwaysNo: Value = 1; break;
         case AlwaysYes: break;
         default:
+            if (Global.AnalyzeOnly)
+                break; // No question, the warnings are only shown
             if ((!Value && Global.Actions[Action_Encode] && !Output.Streams.empty())
                 || (Global.Actions[Action_Check] && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty()))
             {
@@ -1310,7 +1324,7 @@ int core::Run(const char* argv[], int argc)
     auto Stop_DuringEncoding = false;
     if ((Global.Stop_Requested || Global.Cancel) && !Value)
         Value = 1;
-    if (!Value && Global.Actions[Action_Encode])
+    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
     {
         auto Encoding_Start = chrono::steady_clock::now();
         Value = Output.Process(Global, RAWcooked.Version == rawcooked::version::v2);
@@ -1378,7 +1392,7 @@ int core::Run(const char* argv[], int argc)
     // Handling of big reversibility files
     if (Global.Cancel)
         Value = 1;
-    if (!Value && Global.Actions[Action_Encode] && RAWcooked.Version == rawcooked::version::v2 && !Output.Streams.empty())
+    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && RAWcooked.Version == rawcooked::version::v2 && !Output.Streams.empty())
     {
         rawcooked RAWcooked_Big;
         RAWcooked_Big.Version = rawcooked::version::v2;
@@ -1418,7 +1432,7 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Check result
-    if (!Value && !Global.DisplayCommand && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
+    if (!Value && !Global.DisplayCommand && !Global.AnalyzeOnly && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
     {
         parse_info ParseInfo(*this);
         Value = ParseInfo.FileMap.Open_ReadMode(Global.OutputFileName);
