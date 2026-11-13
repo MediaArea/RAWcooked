@@ -429,16 +429,22 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     }
     else
     {
-        #if defined(_WIN32) || defined(_WINDOWS)
-        Command = Cmd_PercentEscaped(Command);
-        if (Command.front() == '\"')
-            Command = '\"' + Command + '\"'; // cmd /c removes the first and last quotes of the command if it starts with a quote
-        #endif
-        int Value = system(Command.c_str());
-        #if !(defined(_WIN32) || defined(_WINDOWS))
-        if (Value > 0xFF && !(Value & 0xFF))
-                Value++; // On Unix-like systems, exit status code is sometimes casted to 8-bit long, and system() returns a value multiple of 0x100 when e.g. the command does not exist. We increment the value by 1 in order to have cast to 8-bit not 0 (which can be considered as "OK" by some commands e.g. appending " && echo OK")
-        #endif
+        int Value;
+        if (Global.Run_Callback)
+            Value = Global.Run_Callback(Command, nullptr);
+        else
+        {
+            #if defined(_WIN32) || defined(_WINDOWS)
+            Command = Cmd_PercentEscaped(Command);
+            if (Command.front() == '\"')
+                Command = '\"' + Command + '\"'; // cmd /c removes the first and last quotes of the command if it starts with a quote
+            #endif
+            Value = system(Command.c_str());
+            #if !(defined(_WIN32) || defined(_WINDOWS))
+            if (Value > 0xFF && !(Value & 0xFF))
+                    Value++; // On Unix-like systems, exit status code is sometimes casted to 8-bit long, and system() returns a value multiple of 0x100 when e.g. the command does not exist. We increment the value by 1 in order to have cast to 8-bit not 0 (which can be considered as "OK" by some commands e.g. appending " && echo OK")
+            #endif
+        }
 
         // Delete temporary files
         for (auto FileToRemove: FilesToRemove)
