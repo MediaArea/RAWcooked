@@ -68,8 +68,16 @@ intermediate_write::~intermediate_write()
 //---------------------------------------------------------------------------
 bool intermediate_write::Close()
 {
-    File.SetEndOfFile();
-    File.Close();
+    if (!File.IsOpen())
+        return false;
+    Flush();
+    auto SetEndOfFile_Result = File.SetEndOfFile();
+    if (File.Close() || SetEndOfFile_Result) // Some write errors are known only when the file is closed (e.g. network storage)
+    {
+        if (Errors)
+            Errors->Error(IO_IntermediateWriter, error::type::Undecodable, (error::generic::code)intermediatewrite_issue::undecodable::FileWrite, FileName);
+        return true;
+    }
 
     return false;
 }
@@ -160,6 +168,17 @@ void intermediate_write::WriteToDisk(const uint8_t* Buffer, size_t Buffer_Size)
         File_WasCreated = true;
     }
 
-    if (File.Write(Buffer, Buffer_Size))
+    Pending.insert(Pending.end(), Buffer, Buffer + Buffer_Size);
+    if (Pending.size() >= 4 * 1024 * 1024)
+        Flush();
+}
+
+//---------------------------------------------------------------------------
+void intermediate_write::Flush()
+{
+    if (Pending.empty())
         return;
+    if (File.Write(Pending.data(), Pending.size()) && Errors)
+        Errors->Error(IO_IntermediateWriter, error::type::Undecodable, (error::generic::code)intermediatewrite_issue::undecodable::FileWrite, FileName);
+    Pending.clear();
 }

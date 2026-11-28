@@ -14,6 +14,7 @@
 #include "Lib/Utils/FileIO/FileIO.h"
 #include <condition_variable>
 #include <cstdint>
+#include <vector>
 #include <cstddef>
 #include <string>
 using namespace std;
@@ -40,12 +41,14 @@ public:
     void                        SetErrorFileBecomingTooBig();
 
     // File IO
-    void WriteToDisk(const uint8_t* Buffer, size_t Buffer_Size);
+    void WriteToDisk(const uint8_t* Buffer, size_t Buffer_Size); // Written by big blocks, small writes are slow on some network storage
+    void Flush(); // Pending data written to the file
 
 protected:
     // File IO
     file                        File;
     bool                        File_WasCreated = false;
+    vector<uint8_t>             Pending;
 };
 
 //---------------------------------------------------------------------------

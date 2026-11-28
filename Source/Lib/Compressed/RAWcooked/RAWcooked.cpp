@@ -543,6 +543,7 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
             else
             {
                 // Copy content
+                Flush();
                 File_WasCreated = true;
                 if (File.Open_WriteMode(string(), FileName))
                 {
