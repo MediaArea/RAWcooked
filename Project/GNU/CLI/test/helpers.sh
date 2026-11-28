@@ -47,6 +47,18 @@ timeout=30
 temp_path="$(mktemp -d -t 'rawcooked_testsuite.XXXXXX')"
 trap 'rm -fr "${temp_path}"' EXIT
 
+# temporary directory of the system for rawcooked (reversibility data files, also kept for a displayed command), deleted with it
+export TMPDIR="${temp_path}" TMP="${temp_path}" TEMP="${temp_path}"
+
+# name of the reversibility data file in the command displayed by rawcooked, in reversibility_data
+reversibility_data_name() {
+    local pattern='"([^"]*\.rawcooked_reversibility_data)"'
+    reversibility_data=""
+    if [[ "${cmd_stdout}" =~ ${pattern} ]] ; then
+        reversibility_data="${BASH_REMATCH[1]}"
+    fi
+}
+
 fatal() {
     local test="${1}"
     local message="${2}"
@@ -317,7 +329,7 @@ run_ffmpeg() {
     local cmdline
     grep_lines cmdline ffmpeg "${*}"
     if [ -n "${cmdline}" ] ; then
-        eval "${cmdline} </dev/null >/dev/null 2>\"${temp_path}/ffmpeg\""
+        eval "{ ${cmdline} ; } </dev/null >/dev/null 2>\"${temp_path}/ffmpeg\"" # Grouped, the redirections are for all the commands (e.g. "ffmpeg ... && rm ...")
         ffmpeg_status="${?}"
         if [ "${ffmpeg_status}" -ne "0" ] ; then
             ffmpeg_stderr="$(tr '\r' '\n' < "${temp_path}/ffmpeg" | grep -v -E '^(ffmpeg version |  built with |  configuration: |  lib[a-z]+ +[0-9]|frame=|size=| *$)' | tail -n 5)" # Last lines without the banner and the progress lines

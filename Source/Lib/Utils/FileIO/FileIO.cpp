@@ -358,6 +358,43 @@ static const char* const PathSeparators = "/";
 #endif //defined(_WIN32) || defined(_WINDOWS)
 
 //---------------------------------------------------------------------------
+string TempFileName(const string& Prefix, const string& Suffix)
+{
+    // Temporary directory of the system
+    #if defined(_WIN32) || defined(_WINDOWS)
+        wchar_t Path[MAX_PATH + 1];
+        auto Path_Size = GetTempPathW(MAX_PATH + 1, Path);
+        if (!Path_Size || Path_Size > MAX_PATH)
+            return {};
+        auto Directory = NarrowFileName(Path);
+        if (Directory.empty() || WideName(Directory.c_str()) != wstring(Path, Path_Size))
+            return {}; // Not representable in the code page of the file names
+        auto ProcessId = (unsigned long)GetCurrentProcessId();
+    #else
+        auto Env = getenv("TMPDIR");
+        string Directory = Env && *Env ? Env : "/tmp";
+        if (Directory.back() != '/')
+            Directory += '/';
+        auto ProcessId = (unsigned long)getpid();
+    #endif
+
+    // Name not used by another file (e.g. left by a previous process with the same identifier)
+    auto Base = Directory + Prefix + '.' + to_string(ProcessId);
+    for (int i = 0; i < 100; i++)
+    {
+        auto Name = Base + (i ? '.' + to_string(i) : string()) + Suffix;
+        #if defined(_WIN32) || defined(_WINDOWS)
+            auto IsFree = GetFileAttributesW(WideFileName(Name).c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+        #else
+            auto IsFree = access(Name.c_str(), F_OK) && errno == ENOENT;
+        #endif
+        if (IsFree)
+            return Name;
+    }
+    return {};
+}
+
+//---------------------------------------------------------------------------
 int directory::Open(const string& Path_)
 {
     Close();

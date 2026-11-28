@@ -44,7 +44,7 @@ pushd "${files_path}" >/dev/null 2>&1
     file=long_path_image.dpx
     cp long_path_frames/frame_0001.dpx "${directory}/${file}" || fatal "internal" "cp command failed"
     pushd "${directory}" >/dev/null 2>&1
-        run_rawcooked -y --encode --file -d "${file}"
+        run_rawcooked -y --encode --file -r "${file}.rawcooked_reversibility_data" -d "${file}" # long path also for the reversibility data file
         if check_success "file rejected at input" "file accepted at input" ; then
             if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
                 echo "NOK: ${test}/${file}, reversibility_data is missing" >&${fd}

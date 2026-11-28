@@ -21,7 +21,8 @@ while read line ; do
             continue
         fi
 
-        if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
+        reversibility_data_name
+        if [ -z "${reversibility_data}" ] || [ ! -e "${reversibility_data}" ] ; then
             echo "NOK: ${test}/${file}, reversibility_data is missing" >&${fd}
             clean
             continue
@@ -30,7 +31,7 @@ while read line ; do
         # check result file generation
         run_ffmpeg "${cmd_stdout}"
 
-        rm -f "${file}.rawcooked_reversibility_data"
+        rm -f "${reversibility_data}"
         if [ ! -e "${file}.mkv" ] ; then
             echo "NOK: ${test}/${file}, mkv not generated" >&${fd}
             status=1
