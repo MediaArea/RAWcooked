@@ -8,12 +8,48 @@
 #include <iostream>
 #include <string>
 #include "Lib/Core/Core.h"
+#if defined(_WIN32) || defined(_WINDOWS)
+    #define WIN32_LEAN_AND_MEAN
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#else
+    #include <csignal>
+    #include <unistd.h>
+#endif
 using namespace std;
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
 core Core;
 //---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+// Ctrl+C: clean stop (intermediate files deleted) if the processing handles it, else (or if pressed again) default handling (termination)
+static const char Stop_Message[] = "\nStopping, press Ctrl+C again for terminating now.\n";
+#if defined(_WIN32) || defined(_WINDOWS)
+static BOOL WINAPI Stop_Handler(DWORD Type)
+{
+    if ((Type != CTRL_C_EVENT && Type != CTRL_BREAK_EVENT) || !Core.Global.Stop_IsHandled || Core.Global.Stop_Requested.exchange(true))
+        return FALSE;
+    DWORD Written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), Stop_Message, sizeof(Stop_Message) - 1, &Written, nullptr);
+    return TRUE;
+}
+#else
+extern "C" void Stop_Handler(int Signal)
+{
+    if (!Core.Global.Stop_IsHandled || Core.Global.Stop_Requested.exchange(true))
+    {
+        signal(Signal, SIG_DFL);
+        raise(Signal);
+        return;
+    }
+    if (write(STDERR_FILENO, Stop_Message, sizeof(Stop_Message) - 1) < 0)
+        return;
+}
+#endif
 
 //---------------------------------------------------------------------------
 // Ask user about overwriting files
@@ -64,5 +100,14 @@ int main(int argc, const char* argv[])
 {
     Core.Global.Ask_Callback = Ask_Callback;
     Core.Global.Question_Callback = Question_Callback;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        SetConsoleCtrlHandler(Stop_Handler, TRUE);
+    #else
+        struct sigaction Action = {};
+        Action.sa_handler = Stop_Handler;
+        Action.sa_flags = SA_RESTART; // Reads and writes are not interrupted
+        sigemptyset(&Action.sa_mask);
+        sigaction(SIGINT, &Action, nullptr);
+    #endif
     return Core.Run(argv, argc);
 }
