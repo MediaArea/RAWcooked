@@ -68,7 +68,7 @@ jobs:
             make -s -j$(nproc)
             ./rawcooked --version'
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rawcooked-linux-${{ matrix.arch }}
           path: Project/GNU/CLI/rawcooked
@@ -87,7 +87,7 @@ jobs:
         with:
           fetch-depth: 1
       - name: Download
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rawcooked-linux-${{ matrix.arch }}
           path: build
