@@ -1456,7 +1456,8 @@ int core::Run(const char* argv[], int argc)
     if (Global.Log)
     {
         file LogFile;
-        if (LogFile.Open_WriteMode(Global.LogFileName, string(), true))
+        auto IsWanted = LogFile.Open_WriteMode(Global.LogFileName, string(), true) != file::Error_FileAlreadyExists; // Created, or not created due to an error
+        if (!IsWanted)
         {
             if (Global.Mode == AlwaysNo)
             {
@@ -1476,10 +1477,28 @@ int core::Run(const char* argv[], int argc)
                 else
                     WriteLog = true;
                 if (WriteLog)
+                {
                     LogFile.Open_WriteMode(Global.LogFileName, string(), false, true);
+                    IsWanted = true;
+                }
             }
         }
-        LogFile.Write((const uint8_t*)Global.Log->c_str(), Global.Log->size());
+        if (LogFile.IsOpen())
+        {
+            auto Write_Result = LogFile.Write((const uint8_t*)Global.Log->c_str(), Global.Log->size());
+            if (LogFile.Close() || Write_Result)
+            {
+                cerr << "Error: File '" << Global.LogFileName << "' can not be written.\n";
+                if (!Value)
+                    Value = 1;
+            }
+        }
+        else if (IsWanted) // Not an error if the existing file is not overwritten
+        {
+            cerr << "Error: File '" << Global.LogFileName << "' can not be created.\n";
+            if (!Value)
+                Value = 1;
+        }
     }
 
     return Value;
