@@ -30,7 +30,8 @@ while read line ; do
             check_success "file rejected at input" "file accepted at input" || continue
         fi
 
-        if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
+        reversibility_data_name
+        if [ -z "${reversibility_data}" ] || [ ! -e "${reversibility_data}" ] ; then
             echo "NOK: ${test}/${file}, reversibility_data is missing" >&${fd}
             status=1
             clean

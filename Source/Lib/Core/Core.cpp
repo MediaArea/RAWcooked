@@ -285,7 +285,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, Metadata, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
             for (;;) {
                 auto i = nextIndex.fetch_add(1, memory_order_relaxed);
-                if (i >= numFiles || (AnyError && !Global.Edits_Enabled)) { // Stop at the first error as with 1 thread, except for the edit (the next files are also edited)
+                if (i >= numFiles || (AnyError && !Global.Edits_Enabled) || Global.Stop_Requested) { // Stop at the first error as with 1 thread, except for the edit (the next files are also edited)
                     // No more files, hashes of the last files computed without waiting for other files
                     if (Parser.Hash_Batch && !HashFlush.exchange(true))
                         input_base::Hash_Batch_Flush(true);
@@ -331,11 +331,13 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
             input_base::Hash_Batch_Flush(false);
         SingleFile.Hash_Batch = 0;
 
-        return AnyError.load();
+        return AnyError || Global.Stop_Requested;
     }
 
     auto AnyError = false;
     for (size_t i = 1; i < RemovedFiles.size(); i++) {
+        if (Global.Stop_Requested)
+            return true;
         if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
             if (!Global.Edits_Enabled)
                 return true;
@@ -1064,6 +1066,7 @@ int core::Run(const char* argv[], int argc)
     FFmpeg_Library_Reset(); // Before the command line, which may provide a library
 
     // Manage command line
+    Global.Stop_Requested = false;
     if (int Value = Global.ManageCommandLine(argv, argc))
         return Value;
     VulkanDecoders_Devices = Global.VulkanDecoders;
@@ -1084,6 +1087,7 @@ int core::Run(const char* argv[], int argc)
         sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
 
     // Parse files
+    Global.Stop_IsHandled = true; // Intermediate files are created from now
     RAWcooked.FileName = Global.rawcooked_reversibility_FileName;
     if (Global.Actions[Action_VersionValueIsAuto])
         RAWcooked.Version = rawcooked::version::mini;
@@ -1093,10 +1097,12 @@ int core::Run(const char* argv[], int argc)
     for (size_t i = 0; i < Input.Files.size(); i++)
     {
         Value = ParseFile(i);
-        if (Value)
+        if (Value || Global.Stop_Requested)
             break;
     }
     RAWcooked.Close();
+    if (Global.Stop_Requested && !Value)
+        Value = 1;
 
     // Coherency checks
     if (Global.Actions[Action_Coherency])
@@ -1287,10 +1293,19 @@ int core::Run(const char* argv[], int argc)
 
 
     // FFmpeg
+    auto Stop_DuringEncoding = false;
+    if (Global.Stop_Requested && !Value)
+        Value = 1;
     if (!Value && Global.Actions[Action_Encode])
     {
         auto Encoding_Start = chrono::steady_clock::now();
         Value = Output.Process(Global, RAWcooked.Version == rawcooked::version::v2);
+        if (Global.Stop_Requested)
+        {
+            Stop_DuringEncoding = !Global.DisplayCommand;
+            if (!Value)
+                Value = 1;
+        }
         auto Encoding_Seconds = chrono::duration<double>(chrono::steady_clock::now() - Encoding_Start).count();
         if (!Value && Global.ShowStats && !Global.DisplayCommand && !Output.Streams.empty())
         {
@@ -1374,8 +1389,17 @@ int core::Run(const char* argv[], int argc)
     }
 
     // RAWcooked file
-    if (!Global.DisplayCommand)
-        RAWcooked.Delete();
+    auto IsDeleted = false;
+    if (!Global.DisplayCommand || Global.Stop_Requested) // Kept for the displayed command, except after a stop
+        IsDeleted = !RAWcooked.Delete();
+    Global.Stop_IsHandled = false; // No intermediate file from now
+    if (Global.Stop_Requested)
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
+        if (Stop_DuringEncoding)
+            cerr << "Warning: " << Global.OutputFileName << " is incomplete, it must not be used." << endl;
+    }
 
     // Check result
     if (!Value && !Global.DisplayCommand && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
@@ -1432,7 +1456,8 @@ int core::Run(const char* argv[], int argc)
     if (Global.Log)
     {
         file LogFile;
-        if (LogFile.Open_WriteMode(Global.LogFileName, string(), true))
+        auto IsWanted = LogFile.Open_WriteMode(Global.LogFileName, string(), true) != file::Error_FileAlreadyExists; // Created, or not created due to an error
+        if (!IsWanted)
         {
             if (Global.Mode == AlwaysNo)
             {
@@ -1452,10 +1477,28 @@ int core::Run(const char* argv[], int argc)
                 else
                     WriteLog = true;
                 if (WriteLog)
+                {
                     LogFile.Open_WriteMode(Global.LogFileName, string(), false, true);
+                    IsWanted = true;
+                }
             }
         }
-        LogFile.Write((const uint8_t*)Global.Log->c_str(), Global.Log->size());
+        if (LogFile.IsOpen())
+        {
+            auto Write_Result = LogFile.Write((const uint8_t*)Global.Log->c_str(), Global.Log->size());
+            if (LogFile.Close() || Write_Result)
+            {
+                cerr << "Error: File '" << Global.LogFileName << "' can not be written.\n";
+                if (!Value)
+                    Value = 1;
+            }
+        }
+        else if (IsWanted) // Not an error if the existing file is not overwritten
+        {
+            cerr << "Error: File '" << Global.LogFileName << "' can not be created.\n";
+            if (!Value)
+                Value = 1;
+        }
     }
 
     return Value;

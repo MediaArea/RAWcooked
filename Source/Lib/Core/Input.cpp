@@ -557,15 +557,17 @@ int input::AnalyzeInputs(global& Global)
     }
 
     // RAWcooked reversibility data file name
+    // In the temporary directory of the system (small writes are slow on some network storage, nothing left next to the output if the process is killed),
+    // also if the command is only displayed (the file is kept for it), next to the output if there is no usable temporary directory
     if (Global.rawcooked_reversibility_FileName.empty())
     {
-        if (Global.OutputFileName.empty())
-            Global.rawcooked_reversibility_FileName = string(Global.Inputs[0]);
-        else
-            Global.rawcooked_reversibility_FileName = Global.OutputFileName;
-        if (Global.rawcooked_reversibility_FileName[Global.rawcooked_reversibility_FileName.size() - 1] == '/' || Global.rawcooked_reversibility_FileName[Global.rawcooked_reversibility_FileName.size() - 1] == '\\')
-            Global.rawcooked_reversibility_FileName.pop_back();
-        Global.rawcooked_reversibility_FileName += ".rawcooked_reversibility_data";
+        auto Name = Global.OutputFileName.empty() ? string(Global.Inputs[0]) : Global.OutputFileName;
+        if (Name.size() > 1 && (Name.back() == '/' || Name.back() == '\\'))
+            Name.pop_back();
+        auto Name_Pos = Name.find_last_of("/\\");
+        Global.rawcooked_reversibility_FileName = TempFileName(Name_Pos == string::npos ? Name : Name.substr(Name_Pos + 1), ".rawcooked_reversibility_data");
+        if (Global.rawcooked_reversibility_FileName.empty())
+            Global.rawcooked_reversibility_FileName = Name + ".rawcooked_reversibility_data";
     }
 
     // Global path position

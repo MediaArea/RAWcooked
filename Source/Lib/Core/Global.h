@@ -82,6 +82,10 @@ public:
     question_callback           Question_Callback = nullptr;
     string*                     Log = nullptr;
 
+    // Stop requested by the user (e.g. Ctrl+C), from any thread: the processing stops at the next file and the intermediate files are deleted
+    atomic<bool>                Stop_Requested{ false };
+    atomic<bool>                Stop_IsHandled{ false }; // A stop request is handled now (intermediate files may exist), else the caller may terminate the process
+
     // Conformance check intermediary info
     vector<double>              Durations;
     vector<string>              Durations_FileName;

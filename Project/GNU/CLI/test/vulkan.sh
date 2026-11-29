@@ -55,7 +55,8 @@ while read line ; do
             check_success "file rejected at input" "file accepted at input" || continue
         fi
 
-        if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
+        reversibility_data_name
+        if [ -z "${reversibility_data}" ] || [ ! -e "${reversibility_data}" ] ; then
             echo "NOK: ${test}/${file}, reversibility_data is missing" >&${fd}
             status=1
             clean
@@ -64,7 +65,7 @@ while read line ; do
         grep_lines source_warnings "Warning: " "${cmd_stderr}"
 
         # check result file generation
-        encode_cmd="${cmd_stdout}" # cmd_stdout is overwritten by the decoding
+        encode_cmd="${cmd_stdout%% && rm *}" # cmd_stdout is overwritten by the decoding, temporary files kept for the next variant
         for variant in swdpx hwdpx ; do
             test="${path##*/} (${variant})"
 

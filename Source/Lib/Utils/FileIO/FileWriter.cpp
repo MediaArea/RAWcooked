@@ -167,8 +167,13 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         {
             SizeOnDisk = (size_t)-1;
 
-            if (Compound && !Mode[NoOutputCheck])
-                Output->Write.Write(Compound->Input.Data(), Compound->Positions[0].Input_Offset);
+            if (Compound && !Mode[NoOutputCheck] && Output->Write.Write(Compound->Input.Data(), Compound->Positions[0].Input_Offset))
+            {
+                if (Errors)
+                    Errors->Error(IO_FileWriter, error::type::Undecodable, (error::generic::code)filewriter_issue::undecodable::FileWrite, OutputFileName);
+                Output->Offset = (size_t)-1;
+                return;
+            }
         }
 
         if (Compound)

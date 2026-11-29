@@ -416,7 +416,16 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     {
         cout << Command;
         if (Global.Actions[Action_Version2])
-            cout << " && cat " << QuotedName(Global.rawcooked_reversibility_FileName) << " >> " << QuotedName(Global.OutputFileName) << " && rm " << QuotedName(Global.rawcooked_reversibility_FileName);
+            cout << " && cat " << QuotedName(Global.rawcooked_reversibility_FileName) << " >> " << QuotedName(Global.OutputFileName);
+
+        // Temporary files deleted by the displayed command after their use
+        cout << " && rm " << QuotedName(Global.rawcooked_reversibility_FileName);
+        for (auto FileToRemove : FilesToRemove)
+        {
+            cout << ' ' << QuotedName(FileToRemove->FileName);
+            delete FileToRemove;
+        }
+        FilesToRemove.clear();
     }
     else
     {

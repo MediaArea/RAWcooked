@@ -29,6 +29,8 @@ string NarrowFileName(const wchar_t* FileName);
 bool FileName_LegacyToUTF8(string& Name);
 // Name stored in a file (reversibility data, hash file, Matroska attachment) to a file name
 void FileName_FromStored(string& Name);
+// Name of a file which does not exist in the temporary directory of the system (Prefix, identifier of the process, Suffix), empty if no usable temporary directory
+string TempFileName(const string& Prefix, const string& Suffix);
 
 // Directory kept open for opening the files in it from their name (cheaper than from the full path, which is parsed again for each file)
 class directory

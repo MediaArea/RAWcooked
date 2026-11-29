@@ -31,8 +31,9 @@ pushd "${work_path}" >/dev/null 2>&1
         exit ${status}
     fi
 
+    reversibility_data_name
     run_ffmpeg "${cmd_stdout}"
-    rm -f "${file}.rawcooked_reversibility_data"
+    rm -f "${reversibility_data}"
     if [ ! -e "${file}.mkv" ] ; then
         echo "NOK: ${test}/${file}, mkv not generated, ${ffmpeg_stderr}" >&${fd}
         status=1

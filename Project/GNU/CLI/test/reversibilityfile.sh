@@ -23,18 +23,19 @@ while read line ; do
         run_rawcooked --no-check-padding --file -d "${file}/"
         check_success "file rejected at input" "file accepted at input"
 
-        if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
+        reversibility_data_name
+        if [ -z "${reversibility_data}" ] || [ ! -e "${reversibility_data}" ] ; then
             echo "NOK: ${test}/${file}, reversibility data file missing with --display-command" >&${fd}
             status=1
             clean
             continue
         fi
-        mv -f "${file}.rawcooked_reversibility_data" "${file}.rawcooked_reversibility_data.save"
+        mv -f "${reversibility_data}" "${file}.rawcooked_reversibility_data.save"
 
         # check if reversibility data file is cleaned when using internal encoder
         run_rawcooked --no-check-padding --file "${file}/"
         check_success "file rejected at input" "file accepted at input"
-        if [ -e "${file}.rawcooked_reversibility_data" ] ; then
+        if compgen -G "${temp_path}/*.rawcooked_reversibility_data" >/dev/null ; then
             echo "NOK: ${test}/${file}, reversibility data file not cleaned after encoding" >&${fd}
             status=1
             clean
@@ -43,7 +44,7 @@ while read line ; do
 
         # check if reversibility data file is cleaned with -n option and an existing mkv
         run_rawcooked --no-check-padding -n "${file}/"
-        if [ -e "${file}.rawcooked_reversibility_data" ] ; then
+        if compgen -G "${temp_path}/*.rawcooked_reversibility_data" >/dev/null ; then
             echo "NOK: ${test}/${file}, reversibility data file not cleaned with -n option and an existing mkv" >&${fd}
             status=1
             clean
@@ -51,9 +52,9 @@ while read line ; do
         fi
         rm -f "${file}.mkv"
 
-        # check if stale reversibility data file is preserved with -n option
+        # check if stale reversibility data file is preserved with -n option (stale file at the place given by the user, the default place is a temporary file)
         cp -f "${file}.rawcooked_reversibility_data.save" "${file}.rawcooked_reversibility_data"
-        run_rawcooked --no-check-padding -n "${file}/"
+        run_rawcooked --no-check-padding -n -r "${file}.rawcooked_reversibility_data" "${file}/"
         check_failure "file rejected due to -n option and stale reversibility data file" "file accepted despite -n option and stale reversibility data file"
         if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
             echo "NOK: ${test}/${file}, stale reversibility data file removed despite -n option" >&${fd}
@@ -64,7 +65,7 @@ while read line ; do
 
         # check for error with -y option and an read only stale reversibility data file
         chmod 0444 "${file}.rawcooked_reversibility_data"
-        run_rawcooked --no-check-padding -y "${file}/"
+        run_rawcooked --no-check-padding -y -r "${file}.rawcooked_reversibility_data" "${file}/"
         check_failure "file rejected due to read only stale reversibility data file" "file accepted despite read only stale reversibility data file"
         if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
             echo "NOK: ${test}/${file}, read only stale reversibility data file removed" >&${fd}
@@ -75,7 +76,7 @@ while read line ; do
 
         # check for error with -y option and an stale reversibility data file with no rights
         deny_access "${file}.rawcooked_reversibility_data"
-        run_rawcooked --no-check-padding -y "${file}/"
+        run_rawcooked --no-check-padding -y -r "${file}.rawcooked_reversibility_data" "${file}/"
         check_failure "file rejected due to insufficient rights on stale reversibility data file" "file accepted despite insufficient rights on stale reversibility data file"
         if [ ! -e "${file}.rawcooked_reversibility_data" ] ; then
             echo "NOK: ${test}/${file}, reversibility data file removed despite insufficient rights" >&${fd}
@@ -86,7 +87,7 @@ while read line ; do
         allow_access "${file}.rawcooked_reversibility_data"
 
         # check if stale reversibility data file is deleted with -y option
-        run_rawcooked --no-check-padding -y "${file}/"
+        run_rawcooked --no-check-padding -y -r "${file}.rawcooked_reversibility_data" "${file}/"
         check_success "file rejected due to stale reversibility data file, despite -y" "file accepted with -y option and an stale reversibility data file"
         if [ -e "${file}.rawcooked_reversibility_data" ] ; then
             echo "NOK: ${test}/${file}, stale reversibility data file not removed despite -y option" >&${fd}
