@@ -133,6 +133,16 @@ static const gui_option Options_List[] =
         "", A | M | E | D | C, Empty_Default,
     },
     {
+        "EncodingsMax", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Encodings at the same time"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "Count of encodings which run at the same time, in the background: the other ones wait in a queue. "
+        "Each encoding runs in a process of its own, and FFmpeg uses all the threads of the processor by default. "
+        "By default the encodings run one after the other."),
+        gui_option::Type_Number,
+        "%1",
+        "", 0, Empty_Default, // Not an option of the library
+    },
+    {
         "Quiet", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Less information (--quiet)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "RAWcooked does not write its information lines in the Log view and FFmpeg only writes its warnings and errors. "

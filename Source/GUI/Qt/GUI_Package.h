@@ -113,6 +113,7 @@ struct gui_package
         Kind_Compressed,        // Matroska file(s) to decode or check
     };
 
+    quint64                     Id = 0;             // Unique in the session: identifies the package while the list changes (encodings in the background)
     QStringList                 Inputs;             // A directory, or one or several files (native separators)
     bool                        IsDirectory = false;
     kind                        Kind = Kind_Unknown;

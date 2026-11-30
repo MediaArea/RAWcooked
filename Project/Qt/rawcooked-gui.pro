@@ -115,6 +115,7 @@ HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.h \
     $$PWD/../../Source/GUI/Qt/GUI_Package.h \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.h \
+    $$PWD/../../Source/GUI/Qt/GUI_Worker.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder_GolombRice.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder_RangeCoder.h \
@@ -207,12 +208,14 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/GUI_License.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Files.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Main_Encodings.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Menu.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Metadata.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Output_Log.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Options.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Package.cpp \
-    $$PWD/../../Source/GUI/Qt/GUI_Preferences.cpp
+    $$PWD/../../Source/GUI/Qt/GUI_Preferences.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Worker.cpp
 
 # The library: same sources as in Project/GNU/CLI/Makefile.am, they are not compiled as the user interface (see below)
 SOURCES_LIB = \

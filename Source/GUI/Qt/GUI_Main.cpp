@@ -367,6 +367,8 @@ GUI_Main::GUI_Main()
     // Progress of the operations
     Timer = new QTimer(this);
     connect(Timer, &QTimer::timeout, this, &GUI_Main::OnJob_Timer);
+    Encodings_Timer = new QTimer(this);
+    connect(Encodings_Timer, &QTimer::timeout, this, &GUI_Main::OnEncodings_Timer);
 
     // Views
     connect(Files, &GUI_Main_Files::Selection_Changed, this, &GUI_Main::Menu_Update);
@@ -551,25 +553,28 @@ void GUI_Main::dropEvent(QDropEvent* Event)
 //---------------------------------------------------------------------------
 void GUI_Main::closeEvent(QCloseEvent* Event)
 {
-    // An operation is running: it is canceled first, the window is closed when the job has finished
-    if (IsBusy())
+    // An operation is running: it is canceled first, the window is closed when the job has finished. Same for the encodings in the background
+    if (IsBusy() || !Encodings.empty())
     {
         Event->ignore();
         if (Close_Requested || Close_Question)
             return;
-        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, tr("An operation is running."), QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
-                                                         { { QMessageBox::Yes, tr("&Cancel it and quit") }, { QMessageBox::No, tr("C&ontinue") } });
-        Box->setInformativeText(tr("Do you want to cancel it and quit?"));
+        const bool IsOne = IsBusy() ? Encodings.empty() : Encodings.size() == 1;
+        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, IsBusy() ? tr("An operation is running.") : (IsOne ? tr("An encoding is not finished.") : tr("%1 encodings are not finished.").arg(Encodings.size())),
+                                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
+                                                         { { QMessageBox::Yes, IsOne ? tr("&Cancel it and quit") : tr("&Cancel them and quit") }, { QMessageBox::No, tr("C&ontinue") } });
+        Box->setInformativeText(IsOne ? tr("Do you want to cancel it and quit?") : tr("Do you want to cancel them and quit?"));
         Close_Question = Box;
         Box->exec();
         const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes); // Closed without answer when the operations end meanwhile
         delete Box;
         if (!IsYes)
             return;
-        if (IsBusy())
+        if (IsBusy() || !Encodings.empty())
         {
             Close_Requested = true;
             Operations_Cancel();
+            Encodings_CancelAll();
         }
         else
             QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Finished while the question was shown
@@ -776,6 +781,7 @@ void GUI_Main::Open(const QStringList& Paths, int NotLocal)
         if (!Directory.IsOpened)
             continue;
         gui_package Package;
+        Package.Id = ++Packages_LastId;
         Package.Inputs.push_back(Directory.Name);
         Package.IsDirectory = true;
         Package.Status = tr("Not analyzed");
@@ -795,6 +801,7 @@ void GUI_Main::Open(const QStringList& Paths, int NotLocal)
     if (!FileNames.isEmpty())
     {
         gui_package Package;
+        Package.Id = ++Packages_LastId;
         Package.Inputs = FileNames;
         Package.Status = tr("Not analyzed");
         Packages.push_back(Package);
@@ -905,7 +912,7 @@ std::vector<size_t> GUI_Main::Selected(bool AllIfNone) const
 //---------------------------------------------------------------------------
 std::vector<size_t> GUI_Main::Selection(gui_package::kind Kind) const
 {
-    std::vector<size_t> List = Selected(true);
+    std::vector<size_t> List = Idle(Selected(true));
     List.erase(std::remove_if(List.begin(), List.end(), [this, Kind](size_t Pos) { return Packages[Pos].Kind != Kind; }), List.end());
     return List;
 }
@@ -1024,11 +1031,23 @@ QMessageBox::StandardButton GUI_Main::Message_Ask(QMessageBox::Icon Icon, const 
 }
 
 //---------------------------------------------------------------------------
-bool GUI_Main::Close(const std::vector<size_t>& List, bool IsWindow)
+bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
 {
     // Not while an operation runs: its results are for a package at a given place in the list
     if (IsBusy())
         return false;
+
+    // Not the packages being encoded: they stay until the end of their encoding
+    const std::vector<size_t> List = Idle(List_All);
+    if (List.size() != List_All.size())
+    {
+        if (List.empty())
+        {
+            Status_Set(List_All.size() == 1 ? tr("%1 is not closed: it is being encoded").arg(Packages[List_All.front()].Name()) : tr("The packages are not closed: they are being encoded"));
+            return false;
+        }
+        Status_Set(tr("Packages being encoded are not closed"));
+    }
 
     // Unsaved modifications
     size_t Modified = 0;
@@ -1068,7 +1087,8 @@ bool GUI_Main::Close(const std::vector<size_t>& List, bool IsWindow)
     if (!Sorted.empty())
     {
         Files->clearSelection(); // The selection is by place in the list
-        Status_Set(QString()); // It may be about a package which is closed
+        if (List.size() == List_All.size())
+            Status_Set(QString()); // It may be about a package which is closed
     }
     for (auto Pos = Sorted.rbegin(); Pos != Sorted.rend(); ++Pos)
         if (*Pos < Packages.size())
@@ -1083,7 +1103,7 @@ void GUI_Main::Save(const std::vector<size_t>& List)
         return;
 
     Operations_Begin(tr("saving the metadata"), tr("Metadata saved"));
-    for (const size_t Pos : List)
+    for (const size_t Pos : Idle(List))
     {
         if (Pos >= Packages.size() || !Packages[Pos].IsModified())
             continue;
@@ -1346,7 +1366,11 @@ void GUI_Main::Operations_Start()
 void GUI_Main::Job_End()
 {
     Log_Move();
+    Done = Job;
+    Done_Kind = Operation_Current.Kind;
+    Done_Refused = Job_Refused;
     Operation_Finish(Operation_Current);
+    Done = nullptr;
 
     // The job is destroyed before the next one is created
     delete Job;
@@ -1356,11 +1380,25 @@ void GUI_Main::Job_End()
 //---------------------------------------------------------------------------
 void GUI_Main::Log_Begin(const operation& Operation)
 {
-    // Each operation after an empty line, with the time it starts
-    QString Text;
+    Log_Block(Log_Begin_Text(Operation, *Job));
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Log_Block(const QString& Text)
+{
+    // Each operation after an empty line
     const QTextDocument* Document = Log->document();
     if (!Document->isEmpty() && !Document->lastBlock().text().trimmed().isEmpty())
-        Text += QLatin1Char('\n');
+        Log->Add(QStringLiteral("\n") + Text);
+    else
+        Log->Add(Text);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
+{
+    // With the time it starts
+    QString Text;
     Text += QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) + QLatin1Char('\n');
 
     const gui_package& Package = Packages[Operation.Package];
@@ -1391,24 +1429,24 @@ void GUI_Main::Log_Begin(const operation& Operation)
                     Before.IsModified = false;
                     Text += tr("%1, %2: %3 => %4").arg(Track.Name, Field.Name, Value(Before), Value(Field)) + QLatin1Char('\n');
                 }
-            Text += QStringLiteral("> ") + Log_CommandLine(Operation);
+            Text += QStringLiteral("> ") + Log_CommandLine(Operation, Source);
             break;
         }
         default :
-            Text += QStringLiteral("> ") + Log_CommandLine(Operation);
+            Text += QStringLiteral("> ") + Log_CommandLine(Operation, Source);
     }
-    Log->Add(Text + QLatin1Char('\n'));
+    return Text + QLatin1Char('\n');
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Main::Log_CommandLine(const operation& Operation)
+QString GUI_Main::Log_CommandLine(const operation& Operation, GUI_Job& Source)
 {
     // A package may have thousands of files: the first one and their count, as for an analysis
     const gui_package& Package = Packages[Operation.Package];
     const QStringList& Inputs = Operation.Inputs.isEmpty() ? Package.Inputs : Operation.Inputs;
     if (Inputs.size() < 2)
-        return Job->CommandLine();
-    const QStringList Arguments = Job->Arguments;
+        return Source.CommandLine();
+    const QStringList Arguments = Source.Arguments;
     QSet<QString> Others;
     for (int Pos = 1; Pos < Inputs.size(); Pos++)
         Others.insert(Inputs.at(Pos));
@@ -1433,14 +1471,14 @@ QString GUI_Main::Log_CommandLine(const operation& Operation)
         Tail += Argument;
     }
     if (!Removed)
-        return Job->CommandLine();
+        return Source.CommandLine();
 
     // The text of the job, for the same quotes and the license keys hidden
-    Job->Arguments = Head;
-    const QString Text_Head = Job->CommandLine();
-    Job->Arguments = Head + Tail;
-    const QString Text_All = Job->CommandLine();
-    Job->Arguments = Arguments;
+    Source.Arguments = Head;
+    const QString Text_Head = Source.CommandLine();
+    Source.Arguments = Head + Tail;
+    const QString Text_All = Source.CommandLine();
+    Source.Arguments = Arguments;
     return Text_Head + QLatin1Char(' ') + (Removed == 1 ? tr("(and 1 other file)") : tr("(and %1 other files)").arg(Removed)) + Text_All.mid(Text_Head.size());
 }
 
@@ -1661,7 +1699,7 @@ QString GUI_Main::Operation_Failed(operation::kind Kind)
 QString GUI_Main::Job_Messages() const
 {
     QStringList Lines;
-    Lines << Job->Messages_Error << Job->Messages_Warning << Job->Messages_Info;
+    Lines << Done->Messages_Error << Done->Messages_Warning << Done->Messages_Info;
     return Lines.join(QLatin1Char('\n'));
 }
 
@@ -1669,15 +1707,15 @@ QString GUI_Main::Job_Messages() const
 QString GUI_Main::Job_Error() const
 {
     // The first error; when the library has no error message, the last lines of the output say what failed
-    const QStringList& Errors = Job->Messages_Error;
+    const QStringList& Errors = Done->Messages_Error;
     if (Errors.isEmpty())
-        return Operation_Failed(Operation_Current.Kind);
-    if (Job->Messages_Error_IsOutput)
+        return Operation_Failed(Done_Kind);
+    if (Done->Messages_Error_IsOutput)
     {
         for (auto Line = Errors.crbegin(); Line != Errors.crend(); ++Line)
             if (!Line->trimmed().isEmpty())
-                return tr("%1: %2").arg(Operation_Failed(Operation_Current.Kind), Line->section(QLatin1Char('\n'), -1).trimmed());
-        return Operation_Failed(Operation_Current.Kind);
+                return tr("%1: %2").arg(Operation_Failed(Done_Kind), Line->section(QLatin1Char('\n'), -1).trimmed());
+        return Operation_Failed(Done_Kind);
     }
     return Line_First(Errors.first());
 }
@@ -1685,8 +1723,8 @@ QString GUI_Main::Job_Error() const
 //---------------------------------------------------------------------------
 QString GUI_Main::Job_Errors(const operation& Operation) const
 {
-    QString Text = Job->Messages_Error.join(QLatin1Char('\n'));
-    if (Text.isEmpty() || Job->Messages_Error_IsOutput)
+    QString Text = Done->Messages_Error.join(QLatin1Char('\n'));
+    if (Text.isEmpty() || Done->Messages_Error_IsOutput)
         Text = Operation_Failed(Operation.Kind) + QLatin1Char('.') + (Text.isEmpty() ? QString() : QLatin1Char('\n') + Text);
     return Text;
 }
@@ -1696,9 +1734,9 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
 {
     // Messages of the library are the ones of the command line: what to do in this window
     QStringList Hints;
-    if (Job->IsEncoderMissing)
+    if (Done->IsEncoderMissing)
         Hints += tr("FFmpeg can not be run: choose the FFmpeg program in Options > Preferences > %1, or put FFmpeg in a directory named ffmpeg next to this program.").arg(GUI_Options::Where(QStringLiteral("BinName")));
-    if (Job->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
+    if (Done->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
         Hints += tr("A file is bigger than the maximum size of attachments: Options > Preferences > %1, then Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
     if (Operation.Kind == operation::Edit)
         Hints += tr("A part of the files may already have the new values.");
@@ -1706,8 +1744,9 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     {
         if (!Package.Messages.contains(Hint))
             Package.Messages += (Package.Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Hint;
-        if (!Operations_Hints.contains(Hint))
-            Operations_Hints += Hint;
+        QStringList& Hints_All = Done == Job ? Operations_Hints : Encodings_Hints;
+        if (!Hints_All.contains(Hint))
+            Hints_All += Hint;
     }
 }
 
@@ -1743,14 +1782,14 @@ int GUI_Main::Output_Remove(const operation& Operation)
 //---------------------------------------------------------------------------
 void GUI_Main::Operation_Finish(const operation& Operation)
 {
-    if (!Job || Operation.Package >= Packages.size())
+    if (!Done || Operation.Package >= Packages.size())
         return;
     gui_package& Package = Packages[Operation.Package];
 
     // Stopped by the user: a cancellation, or no as answer to a question of the job when the job has no error message about its end
     result Result = Result_Ok;
-    if (Job->ExitCode)
-        Result = Job->IsCanceled() || (Job_Refused && Job->Messages_Error.isEmpty()) ? Result_Canceled : Result_Failed;
+    if (Done->ExitCode)
+        Result = Done->IsCanceled() || (Done_Refused && Done->Messages_Error.isEmpty()) ? Result_Canceled : Result_Failed;
 
     // What the job says. The command does not change what the package shows, unless it fails; nor the analysis after a failed edit
     if (Result == Result_Failed && !(Operation.Kind == operation::Analyze && Operation.Status_Keep))
@@ -1763,7 +1802,7 @@ void GUI_Main::Operation_Finish(const operation& Operation)
         if (Result == Result_Canceled)
             Package.IsError = false;
         Package.Messages = Job_Messages();
-        Package.HasWarnings = !Job->Messages_Warning.isEmpty();
+        Package.HasWarnings = !Done->Messages_Warning.isEmpty();
     }
 
     // Each kind of operation has its results
@@ -1776,27 +1815,29 @@ void GUI_Main::Operation_Finish(const operation& Operation)
         case operation::Decode  : Decode_Finish(Operation, Package, Result); break;
         case operation::Check   : Check_Finish(Operation, Package, Result); break;
         case operation::Command : if (Result == Result_Ok)
-                                      Operations_Command = Job->Out.trimmed();
+                                      Operations_Command = Done->Out.trimmed();
                                   break;
     }
 
-    // For the message at the end of the batch
+    // For the message at the end of the batch, or when the queue of the encodings is empty
     if (Result == Result_Failed && !IsHandled)
     {
-        Operations_Errors++;
-        if (!Operations_ErrorText.isEmpty())
-            Operations_ErrorText += QStringLiteral("\n\n");
-        if (Operations_Count > 1)
-            Operations_ErrorText += Operation_Title(Operation) + QStringLiteral(":\n");
-        Operations_ErrorText += Operation.InfoOnly ? Operation.Encode_Messages : Job_Errors(Operation); // An analysis is first done as for an encoding
-        if (Operation.Kind == operation::Encode && Job->IsEncoderStarted)
+        const bool IsBatch = Done == Job;
+        QString& ErrorText = IsBatch ? Operations_ErrorText : Encodings_ErrorText;
+        (IsBatch ? Operations_Errors : Encodings_Errors)++;
+        if (!ErrorText.isEmpty())
+            ErrorText += QStringLiteral("\n\n");
+        if (!IsBatch || Operations_Count > 1)
+            ErrorText += Operation_Title(Operation) + QStringLiteral(":\n");
+        ErrorText += Operation.InfoOnly ? Operation.Encode_Messages : Job_Errors(Operation); // An analysis is first done as for an encoding
+        if (Operation.Kind == operation::Encode && Done->IsEncoderStarted)
         {
             // What happened to the output file, without the first error which is already above
             QString Status = Package.Status;
             const QString Error = QStringLiteral(". ") + Status_Short(Job_Error(), Package);
-            if (Job->IsEncoded && Status.endsWith(Error))
+            if (Done->IsEncoded && Status.endsWith(Error))
                 Status.chop(Error.size());
-            Operations_ErrorText += QLatin1Char('\n') + Status;
+            ErrorText += QLatin1Char('\n') + Status;
         }
         Job_Hints(Operation, Package);
     }
@@ -1876,10 +1917,10 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
                     Kept.push_back({ Track.FileName, Field.Group, Field.Name, Field.NewValue });
 
     // Content, the modified fields of the previous content are dropped. The Matroska files of a package with tracks are listed, not encoded
-    Package.Kind = Job->IsCompressed ? gui_package::Kind_Compressed : gui_package::Kind_Uncompressed;
-    Package.Compressed_Set(Job->Compressed);
-    Package.Content_Set(Job->Tracks, Job->Attachments);
-    Package.IsLicenseIgnored = Job->IsLicenseIgnored;
+    Package.Kind = Done->IsCompressed ? gui_package::Kind_Compressed : gui_package::Kind_Uncompressed;
+    Package.Compressed_Set(Done->Compressed);
+    Package.Content_Set(Done->Tracks, Done->Attachments);
+    Package.IsLicenseIgnored = Done->IsLicenseIgnored;
     Package.IsNotEncodable = Operation.InfoOnly;
     for (const modified& Modified : Kept)
         for (gui_track& Track : Package.Tracks)
@@ -1978,12 +2019,12 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
 void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, result Result)
 {
     // A complete output file is kept, whatever comes after the encoder
-    if (Job->IsEncoded)
+    if (Done->IsEncoded)
     {
         gui_compressed::checked Checked = gui_compressed::Checked_No;
         path_cache Cache;
         const QString Key = Path_Key(Operation.Output, false, &Cache);
-        for (const gui_compressed& Compressed : Job->Compressed)
+        for (const gui_compressed& Compressed : Done->Compressed)
             if (Path_Key(Compressed.FileName, false, &Cache) == Key)
                 Checked = Compressed.Checked;
         QString Text;
@@ -2001,7 +2042,7 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
     }
 
     // An incomplete output file is removed
-    if (Job->IsEncoderStarted)
+    if (Done->IsEncoderStarted)
     {
         const bool IsCanceled = Result == Result_Canceled;
         switch (Output_Remove(Operation))
@@ -2053,12 +2094,12 @@ static void Compressed_Merge(gui_package& Package, const QStringList& Inputs, co
 //---------------------------------------------------------------------------
 void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, result Result)
 {
-    Compressed_Merge(Package, Operation.Inputs, Job->Compressed);
+    Compressed_Merge(Package, Operation.Inputs, Done->Compressed);
 
     // Where the files are
     QStringList Directories;
     gui_compressed::checked Checked = gui_compressed::Checked_Reversibility;
-    for (const gui_compressed& Compressed : Job->Compressed)
+    for (const gui_compressed& Compressed : Done->Compressed)
     {
         if (!Compressed.OutputDirectory.isEmpty() && !Directories.contains(Compressed.OutputDirectory))
             Directories += Compressed.OutputDirectory;
@@ -2075,7 +2116,7 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
     if (Result == Result_Ok)
     {
         // A decoding may also check (preset of the checks)
-        Text = Job->Compressed.empty() || Checked == gui_compressed::Checked_No ? tr("Decoded") : (Checked == gui_compressed::Checked_Reversibility ? tr("Decoded, reversibility checked") : tr("Decoded, decoding checked"));
+        Text = Done->Compressed.empty() || Checked == gui_compressed::Checked_No ? tr("Decoded") : (Checked == gui_compressed::Checked_Reversibility ? tr("Decoded, reversibility checked") : tr("Decoded, decoding checked"));
         Package.IsError = false;
     }
     else if (Result == Result_Canceled)
@@ -2098,7 +2139,7 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
 //---------------------------------------------------------------------------
 void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, result Result)
 {
-    Compressed_Merge(Package, Operation.Inputs, Job->Compressed);
+    Compressed_Merge(Package, Operation.Inputs, Done->Compressed);
     if (!Operation.Part)
         Check_Results.clear();
     if (Result == Result_Canceled)
@@ -2110,7 +2151,7 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
 
     // Results of this run, for each file: a package of files is checked file by file, a directory in one run
     const QString Error = Result == Result_Failed ? Package.Status : QString();
-    if (Job->Compressed.empty())
+    if (Done->Compressed.empty())
     {
         check_result Item;
         Item.Name = Operation.Inputs.size() == 1 ? QFileInfo(Operation.Inputs.first()).fileName() : Package.Name();
@@ -2118,7 +2159,7 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
         Item.Error = Error;
         Check_Results.push_back(Item);
     }
-    for (const gui_compressed& Compressed : Job->Compressed)
+    for (const gui_compressed& Compressed : Done->Compressed)
     {
         check_result Item;
         Item.Name = QFileInfo(Compressed.FileName).fileName();
@@ -2230,8 +2271,8 @@ void GUI_Main::Operations_End()
     // Views
     View_Refresh();
 
-    // The window was waiting for the end of the job
-    if (Close_Requested)
+    // The window was waiting for the end of the job (and of the encodings)
+    if (Close_Requested && Encodings.empty())
     {
         Close_Requested = false;
         QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Not from here: the request may come from a close event still in progress
@@ -2250,6 +2291,8 @@ void GUI_Main::Operations_End()
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
         Command_Show(Command);
+    if (Encodings_ErrorsPending)
+        Encodings_Errors_Show(); // It was waiting for the end of this batch
 
     // The close which asked for this save, when everything is saved
     if ((Saved_Window || !Saved.empty()) && !Errors && !Canceled && !Modified_Count(Saved))

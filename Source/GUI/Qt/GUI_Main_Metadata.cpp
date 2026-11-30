@@ -533,7 +533,7 @@ bool GUI_Main_Metadata_Tree::edit(const QModelIndex& Index, EditTrigger Trigger,
 {
     // Only the value of a field which can be changed, from any column of its line
     const gui_field* Field = View->Field_Get(itemFromIndex(Index));
-    if (!Field || !Field->IsEditable || View->Main->IsBusy())
+    if (!Field || !Field->IsEditable || View->IsBusy(itemFromIndex(Index)))
         return false;
     return QTreeWidget::edit(Index.sibling(Index.row(), Column_Value), Trigger, Event);
 }
@@ -695,7 +695,7 @@ void GUI_Main_Metadata_Delegate::paint(QPainter* Painter, const QStyleOptionView
 QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleOptionViewItem&, const QModelIndex& Index) const
 {
     const gui_field* Field = View->Field_Get(View->Tree->Item(Index));
-    if (!Field || !Field->IsEditable || Index.column() != Column_Value || View->Main->IsBusy())
+    if (!Field || !Field->IsEditable || Index.column() != Column_Value || View->IsBusy(View->Tree->Item(Index)))
         return nullptr;
 
     // A text, checked while it is typed. The empty editor says what an empty text means
@@ -1094,6 +1094,16 @@ void GUI_Main_Metadata::Track_Show(size_t Package, size_t Track)
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Main_Metadata::IsBusy(const QTreeWidgetItem* Item) const
+{
+    // The package of the item may be encoded in the background
+    Item = Item_Track_Get(Item);
+    if (!Item)
+        return Main->IsBusy();
+    return Main->IsBusy((size_t)Item->data(Column_Field, Role_Package).toULongLong());
+}
+
+//---------------------------------------------------------------------------
 gui_track* GUI_Main_Metadata::Track_Get(const QTreeWidgetItem* Item) const
 {
     Item = Item_Track_Get(Item);
@@ -1202,7 +1212,7 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text)
 {
     gui_field* Field = Field_Get(Item);
     const gui_track* Track = Track_Get(Item);
-    if (!Field || !Track || !Field->IsEditable || Main->IsBusy())
+    if (!Field || !Track || !Field->IsEditable || IsBusy(Item))
         return false;
 
     // The value as it will be read back from the files
@@ -1245,7 +1255,7 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text)
         Box.setDefaultButton(QMessageBox::Cancel);
         Box.setEscapeButton(QMessageBox::Cancel);
         Box.exec();
-        if (Box.clickedButton() != Replace || Generation != Generation_Before || Main->IsBusy())
+        if (Box.clickedButton() != Replace || Generation != Generation_Before || IsBusy(Item))
             return false;
         Field = Field_Get(Item); // The content may have changed while the question was shown
         if (!Field)
@@ -1266,7 +1276,7 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text)
 void GUI_Main_Metadata::Field_Revert(QTreeWidgetItem* Item)
 {
     gui_field* Field = Field_Get(Item);
-    if (!Field || !Field->IsModified || Main->IsBusy())
+    if (!Field || !Field->IsModified || IsBusy(Item))
         return;
 
     Field->IsModified = false;
@@ -1283,7 +1293,7 @@ void GUI_Main_Metadata::Track_Revert(QTreeWidgetItem* Item)
 {
     Item = Item_Track_Get(Item);
     gui_track* Track = Track_Get(Item);
-    if (!Track || !Track->IsModified() || Main->IsBusy())
+    if (!Track || !Track->IsModified() || IsBusy(Item))
         return;
 
     for (gui_field& Field : Track->Fields)
@@ -1317,7 +1327,7 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     if (!Track)
         return;
     const gui_field* Field = Field_Get(Item);
-    const bool CanChange = !Main->IsBusy();
+    const bool CanChange = !IsBusy(Item);
 
     QMenu Menu(this);
     QAction* Edit = nullptr;
