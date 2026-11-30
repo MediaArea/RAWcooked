@@ -413,6 +413,11 @@ void matroska::ParseBuffer()
     ProgressIndicator_Total = Buffer.Size(); // Size is kept by remaps
     ProgressIndicator_Offset = 0;
     ProgressIndicator_Timestamp = 0;
+    if (Progress)
+    {
+        Progress->Current = 0;
+        Progress->Total = Buffer.Size();
+    }
     thread* ProgressIndicator_Thread = {};
     if (!Quiet)
         ProgressIndicator_Thread=new thread(matroska_ProgressIndicator_Show, this);
@@ -519,6 +524,8 @@ void matroska::ParseBuffer()
 
         // Progress indicator
         ProgressIndicator_Offset.store(Buffer_Offset, std::memory_order_relaxed);
+        if (Progress)
+            Progress->Current.store(Buffer_Offset, std::memory_order_relaxed);
     }
 
     // No Cluster (e.g. all blocks removed by a remux): same init as before the first block, so the parts of the files stored in the reversibility data are output (e.g. the header of a WAV file) and the missing content is detected
@@ -557,6 +564,8 @@ void matroska::ParseBuffer()
         lock_guard<mutex> Lock(ProgressIndicator_Mutex); // The thread is waiting or will see the end before a wait
         ProgressIndicator_Offset.store(Buffer_Offset, std::memory_order_relaxed);
     }
+    if (Progress)
+        Progress->Current.store(Buffer_Offset, std::memory_order_relaxed);
     if (ProgressIndicator_Thread)
     {
         ProgressIndicator_IsEnd.notify_one();

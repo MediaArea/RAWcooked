@@ -153,9 +153,13 @@ struct parse_info
     size_t StreamCountMinus1 = 0;
     size_t FrameCount = 0; // Video frames in a container
     double FrameRate = 0; // Of the video in a container, 0 if unknown
+    uint32_t Width = 0; // Of the video (first file of a sequence), 0 if unknown
+    uint32_t Height = 0;
     bool   IsDetected = false;
     bool   IsContainer = false;
     bool   Problem = false;
+    bool   MayHavePaddingBits = false; // DPX flavor with padding bits
+    bool   NeedsCheck = false; // Content refused by an encoding without the check of reversibility
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
@@ -172,6 +176,8 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 {
     // Init
     SingleFile.Actions = Global.Actions;
+    if (Global.AnalyzeOnly && SingleFile.ParserCode == Parser_Matroska)
+        SingleFile.Actions.reset(Action_Conch); // Compressed content is only listed, its conformance check would decode it
     if (OverrideCheckPadding)
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
@@ -181,7 +187,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
     SingleFile.Parse(FileMap);
     Global.ProgressIndicator_Increment();
 
-    if (SingleFile.ParserCode == Parser_EXR && SingleFile.IsDetected() && Global.Actions[Action_Encode] && !Global.Actions[Action_Check]) // Only an encoding is refused, the content can be listed or edited
+    if (SingleFile.ParserCode == Parser_EXR && SingleFile.IsDetected() && Global.Actions[Action_Encode] && !Global.Actions[Action_Check] && !Global.AnalyzeOnly) // Only an encoding is refused, the content can be listed or edited
     {
         Global.ProgressIndicator_Stop();
         cerr << "EXR support depends a lot on the FFmpeg version you have, it is safer to double check the output,\n"
@@ -284,8 +290,14 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         atomic<bool> HashFlush{ false };
         auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, Metadata, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
             for (;;) {
-                auto i = nextIndex.fetch_add(1, memory_order_relaxed);
+                // Cancellation: an error, handled as if there is no more file, and tested before a file is taken (a taken file must be parsed, the reversibility data of the next files waits for it)
+                bool IsCancelled = Global.Cancel;
+                if (IsCancelled)
+                    AnyError = true;
+                auto i = IsCancelled ? numFiles : nextIndex.fetch_add(1, memory_order_relaxed);
                 if (i >= numFiles || (AnyError && !Global.Edits_Enabled) || Global.Stop_Requested) { // Stop at the first error as with 1 thread, except for the edit (the next files are also edited)
+                    if (i < numFiles && Parser.RAWcooked)
+                        Parser.RAWcooked->Abort(); // A taken file is not parsed (e.g. cancellation or stop), the next files must not wait for its reversibility data
                     // No more files, hashes of the last files computed without waiting for other files
                     if (Parser.Hash_Batch && !HashFlush.exchange(true))
                         input_base::Hash_Batch_Flush(true);
@@ -336,7 +348,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
 
     auto AnyError = false;
     for (size_t i = 1; i < RemovedFiles.size(); i++) {
-        if (Global.Stop_Requested)
+        if (Global.Cancel || Global.Stop_Requested)
             return true;
         if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
             if (!Global.Edits_Enabled)
@@ -393,7 +405,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     RAWcooked.ProgressIndicator_IsEnd = &Global.ProgressIndicator_IsEnd;
     RAWcooked.ProgressIndicator_IsPaused = &Global.ProgressIndicator_IsPaused;
     RAWcooked.Errors = &Global.Errors;
-    if (Global.Actions[Action_Encode]) {
+    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly) { // No reversibility data if the inputs are only analyzed
         SingleFile.RAWcooked = &RAWcooked;
     }
     SingleFile.FileName = Name->substr(Global.Path_Pos_Global);
@@ -416,6 +428,10 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     // Management
     auto IsFlavorKnown = SingleFile.Flavor != (decltype(SingleFile.Flavor))-1; // Unsupported flavor not reported if not encoding (e.g. --info)
     Flavor = IsFlavorKnown ? SingleFile.Flavor_String() : (string(ParserName(SingleFile.ParserCode)) + "/unsupported");
+    Width = SingleFile.FrameWidth;
+    Height = SingleFile.FrameHeight;
+    MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
+    NeedsCheck = SingleFile.ParserCode == Parser_EXR; // As tested by ParseFile_Input()
     if (SingleFile.IsSequence)
     {
         auto OnlyListedFiles = Global.HasAtLeastOneFile && Global.FileOption_IsProvided && Global.Inputs.size() == 1; // Only the given file, but whole sequences of a package
@@ -545,7 +561,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         }
         else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor))
                || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)))
-              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled) // If --no-checking-padding is not present, and padding bits are not relevant when editing
+              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly) // If --no-checking-padding is not present, and padding bits are not relevant when editing, and this choice is not requested by an analysis
         {
             Global.ProgressIndicator_Stop();
             if (Global.Actions[Action_Check])
@@ -571,8 +587,17 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
         if (Global.Edits_Enabled && IsFileNotAccepted(Global, SingleFile.ParserCode == Parser_WAV || SingleFile.ParserCode == Parser_AIFF || SingleFile.ParserCode == Parser_AVI))
             return true; // Before the edit of the files, else the files are edited even if the command is refused
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile)) // Edits may be for one track only, the other tracks are not edited
-            return true;
+        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName)) // Edits may be for one track only, the other tracks are not edited
+        {
+            if (Global.Edits_FileCount && !Global.Edits_FileName.empty() && RemovedFiles.size() != Global.Edits_FileCount) // Not the files the caller knows, tested before the first write
+            {
+                Global.ProgressIndicator_Stop();
+                cerr << "Error: content changed since its analysis, nothing is edited (" << RemovedFiles.size() << " files instead of " << Global.Edits_FileCount << ", first file " << *Name << ")." << endl;
+                return true;
+            }
+            if (Edits_Track(Global, SingleFile))
+                return true;
+        }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
         Metadata_Add(Metadata.get(), SingleFile, 0); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
@@ -649,7 +674,7 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
             case Parser_TIFF:
             case Parser_EXR:
             case Parser_PSD:
-                ParseInfo.Slices = std::to_string(Parser->SliceCount(Global.Actions[Action_Encode] && Global.FFmpeg_LimitedSlices())); // Slice layouts accepted by the FFmpeg encoder depend on its version
+                ParseInfo.Slices = std::to_string(Parser->SliceCount(Global.Actions[Action_Encode] && !Global.AnalyzeOnly && Global.FFmpeg_LimitedSlices())); // Slice layouts accepted by the FFmpeg encoder depend on its version (the binary is not run by an analysis)
             }
             ParseInfo.IsDetected = true;
             delete Parser;
@@ -708,6 +733,11 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         }
         Stream.Flavor = ParseInfo.Flavor;
         Stream.Problem = ParseInfo.Problem;
+        Stream.Width = ParseInfo.Width;
+        Stream.Height = ParseInfo.Height;
+        Stream.FileCount = ParseInfo.RemovedFiles.size();
+        Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
+        Stream.NeedsCheck = ParseInfo.NeedsCheck;
         Stream.Metadata = ParseInfo.Metadata;
 
         Stream.StreamCountMinus1 = ParseInfo.StreamCountMinus1;
@@ -782,6 +812,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     bool HasCheckedReversibility = !NoOutputCheck;
     auto DoesNotHaveReversibility = false;
     vector<string> NotListed; // Files without hash or attachments not in the reversibility data, not checked
+    compressed* Result = nullptr; // The file in the results
     size_t Decoding_Frames[decoders_stats::Max] = {};
     double Decoding_Seconds = 0;
     double Decoding_Content_Seconds = 0;
@@ -812,7 +843,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->ProgressIndicator_Summary = !Global.ShowStats; // Speed in the stats
         M->ProgressIndicator_Shares = Global.ShowStats;
         M->NoOutputCheck = NoOutputCheck;
-        M->Decoders_Check = [this] { return Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding
+        M->Progress = &Global.Progress;
+        M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
         if (FileOpenName)
             M->FileName = *FileOpenName;
         M->OpenStyle = Global.FileOpenMethod;
@@ -825,7 +857,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         for (size_t i = 0; i < decoders_stats::Max; i++)
             Decoding_Frames[i] = DecodersStats.Frames[i] - Decoding_Frames[i];
         ffmpeg_decode_failure Failure;
-        if (Restartable && M->Decoders_AreMissing && FFmpeg_Library_DecodeFailed(Failure) && Failure.Vulkan && (M->Decoders_AreMissing_Progress < 1.0 / 256 || Failure.Frame < 256)) // Early in the file (1/256 of the file, or the first frames of a short file), else a long check would be done again
+        if (Restartable && M->Decoders_AreMissing && !Global.Cancel && !Global.Stop_Requested && FFmpeg_Library_DecodeFailed(Failure) && Failure.Vulkan && (M->Decoders_AreMissing_Progress < 1.0 / 256 || Failure.Frame < 256)) // Early in the file (1/256 of the file, or the first frames of a short file), else a long check would be done again
         {
             // Same check again with 1 less FFmpeg decoder with Vulkan on this device, issues of the stopped check are forgotten
             delete M;
@@ -851,15 +883,30 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             }
             continue;
         }
+        if (M->IsDetected() && !M->Decoders_AreMissing && (!Global.Actions[Action_QuickCheckAfterEncode] || Global.Actions[Action_Info])) // Also a file with errors, but not if the parsing was stopped before the reversibility data (decoders not available, cancellation, quick check after an encoding): nothing is known about the file
+        {
+            compressed Compressed;
+            if (FileOpenName)
+                Compressed.FileName = *FileOpenName;
+            Compressed.LibraryNameVersion = M->RAWcooked_LibraryNameVersion_Get();
+            Compressed.HasHashes = M->Hashes_FromRAWcooked != nullptr;
+            if (M->Hashes_FromAttachments)
+                Compressed.HashFiles_Count = M->Hashes_FromAttachments->HashFiles_Count();
+            Output.Compressed.push_back(Compressed);
+            Result = &Output.Compressed.back();
+        }
         if (Decoding_NOK)
         {
             ReturnValue = 1;
         }
         else if (M->Decoders_AreMissing)
         {
-            cerr << '\n' << Global.FFmpeg_Error << endl;
-            if (Global.Log)
-                *Global.Log += '\n' + Global.FFmpeg_Error + '\n';
+            if (!Global.Cancel) // Else the parsing is stopped by the cancellation
+            {
+                cerr << '\n' << Global.FFmpeg_Error << endl;
+                if (Global.Log)
+                    *Global.Log += '\n' + Global.FFmpeg_Error + '\n';
+            }
             ParseInfo.IsDetected = true;
             DoesNotHaveReversibility = true; // No more info
             ReturnValue = 1;
@@ -925,25 +972,41 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         break;
     }
 
-    // End
+    // End, the results are also data (the lines are not written if quiet)
     string Info;
     for (const auto& Disabled : FFmpeg_Library_DecodersDisabled())
         if (!Global.Quiet || Global.Log)
             Info += "\nInfo: " + FFmpeg_Library_DecoderName(Disabled) + " failed to decode the frame " + to_string(Disabled.Frame + 1)
                   + ",\n      decoded by the " + (Disabled.ByInternal ? "internal" : "FFmpeg ffv1") + " decoder, this decoder was not used for next frames.";
-    if (ParseInfo.IsDetected && !Global.Quiet && !DoesNotHaveReversibility)
+    if (ParseInfo.IsDetected && !DoesNotHaveReversibility)
     {
         if (Global.Actions[Action_Decode])
         {
-            cout << "\nInfo: Files are in ";
-            cout << OutputDirectoryName;
-            cout << ".";
+            if (Result)
+            {
+                // Without the path separator at its end, except for a root
+                Result->OutputDirectory = OutputDirectoryName;
+                const auto Size = Result->OutputDirectory.size();
+                if (Size > 1 && Result->OutputDirectory.find_last_of("/\\") == Size - 1 && Result->OutputDirectory[Size - 2] != ':')
+                    Result->OutputDirectory.pop_back();
+            }
+            if (!Global.Quiet)
+            {
+                cout << "\nInfo: Files are in ";
+                cout << OutputDirectoryName;
+                cout << ".";
+            }
         }
         if (Global.Actions[Action_Check] && !Global.Errors.HasErrors())
         {
-            Info += "\nInfo: ";
-            Info += (HasCheckedReversibility ? "Reversibility" : "Decoding");
-            Info += " was checked, no issue detected.";
+            if (Result)
+                Result->Checked = HasCheckedReversibility ? compressed::checked::Reversibility : compressed::checked::Decoding;
+            if (!Global.Quiet)
+            {
+                Info += "\nInfo: ";
+                Info += (HasCheckedReversibility ? "Reversibility" : "Decoding");
+                Info += " was checked, no issue detected.";
+            }
         }
     }
     if (Global.Actions[Action_Check] && Global.Errors.HasErrors())
@@ -1062,6 +1125,14 @@ int core::ParseFile(size_t Files_Pos)
 //---------------------------------------------------------------------------
 int core::Run(const char* argv[], int argc)
 {
+    // A core runs once, its options and its results are the ones of this run
+    if (HasRun)
+    {
+        cerr << "Error: internal error, a core object runs once." << endl;
+        return 1;
+    }
+    HasRun = true;
+
     // Nothing is kept from a previous run in the same process, except the FFmpeg libraries if they are loaded
     FFmpeg_Library_Reset(); // Before the command line, which may provide a library
 
@@ -1096,10 +1167,14 @@ int core::Run(const char* argv[], int argc)
     int Value = 0;
     for (size_t i = 0; i < Input.Files.size(); i++)
     {
+        if (Global.Cancel)
+            break;
         Value = ParseFile(i);
         if (Value || Global.Stop_Requested)
             break;
     }
+    if (Global.Cancel)
+        Value = 1; // The run fails and nothing more is run or written (also tested before the next steps)
     RAWcooked.Close();
     if (Global.Stop_Requested && !Value)
         Value = 1;
@@ -1167,7 +1242,7 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += GetLibraryName();
             *Global.Log += ' ';
             *Global.Log += GetLibraryVersion();
-            if (Global.Actions[Action_Encode] && !Global.FFmpeg_Version().empty())
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
             {
                 *Global.Log += ", FFmpeg ";
                 *Global.Log += Global.FFmpeg_Version();
@@ -1282,6 +1357,8 @@ int core::Run(const char* argv[], int argc)
         case AlwaysNo: Value = 1; break;
         case AlwaysYes: break;
         default:
+            if (Global.AnalyzeOnly)
+                break; // No question, the warnings are only shown
             if ((!Value && Global.Actions[Action_Encode] && !Output.Streams.empty())
                 || (Global.Actions[Action_Check] && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty()))
             {
@@ -1294,9 +1371,9 @@ int core::Run(const char* argv[], int argc)
 
     // FFmpeg
     auto Stop_DuringEncoding = false;
-    if (Global.Stop_Requested && !Value)
+    if ((Global.Stop_Requested || Global.Cancel) && !Value)
         Value = 1;
-    if (!Value && Global.Actions[Action_Encode])
+    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
     {
         auto Encoding_Start = chrono::steady_clock::now();
         Value = Output.Process(Global, RAWcooked.Version == rawcooked::version::v2);
@@ -1362,7 +1439,9 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Handling of big reversibility files
-    if (!Value && Global.Actions[Action_Encode] && RAWcooked.Version == rawcooked::version::v2 && !Output.Streams.empty())
+    if (Global.Cancel)
+        Value = 1;
+    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && RAWcooked.Version == rawcooked::version::v2 && !Output.Streams.empty())
     {
         rawcooked RAWcooked_Big;
         RAWcooked_Big.Version = rawcooked::version::v2;
@@ -1402,7 +1481,7 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Check result
-    if (!Value && !Global.DisplayCommand && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
+    if (!Value && !Global.DisplayCommand && !Global.AnalyzeOnly && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
     {
         parse_info ParseInfo(*this);
         Value = ParseInfo.FileMap.Open_ReadMode(Global.OutputFileName);
@@ -1453,7 +1532,9 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Log
-    if (Global.Log)
+    if (Global.Cancel)
+        Value = 1;
+    else if (Global.Log)
     {
         file LogFile;
         auto IsWanted = LogFile.Open_WriteMode(Global.LogFileName, string(), true) != file::Error_FileAlreadyExists; // Created, or not created due to an error

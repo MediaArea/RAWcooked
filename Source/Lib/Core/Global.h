@@ -32,8 +32,10 @@ public:
                                 ~global();
 
     // Options
+    // Strings (arguments of the command line, options below, results) are file names and texts in the encoding of the system (local 8-bit encoding on Windows)
+    // Numbers are read and written with the numeric locale of the C library, which must stay "C" in the process (e.g. a user interface library may change it)
     map<string, string>         VideoInputOptions;
-    map<string, string>         OutputOptions;
+    map<string, string>         OutputOptions; // Options of the encoder. A front end without standard input for the encoder adds "y" (with an empty value) before the run: the encoder overwrites its output without question, while the library still asks its own questions (-y on the command line also answers yes to them)
     vector<string>              MoreOutputOptions;
     map<string, string>         Edits;
     bool                        Edits_Enabled = false;
@@ -65,8 +67,10 @@ public:
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
 
     // Options not from the command line
+    bool                        AnalyzeOnly = false; // Inputs are analyzed as for an encoding but nothing of the encoding is written or run (no reversibility data, no encoder, no check), and the choices needed for a real encoding are not requested. Other actions of the command line (decoding of a compressed input, edits, log file) are not changed: an analysis is requested with --info --encode
     bool                        Metadata_Enabled = false; // The summary of the metadata of each track is computed (Output.Streams[].Metadata)
     string                      Edits_FileName; // If not empty, edits are only for the track whose first file has this name (as in Output.Streams[].FileName), the run fails if no track takes them
+    size_t                      Edits_FileCount = 0; // If not 0 and with Edits_FileName, count of files of the track taking the edits as the caller knows it, the run fails before anything is written if the track has another count
 
     // Intermediate info
     size_t                      Path_Pos_Global = 0;
@@ -80,6 +84,7 @@ public:
     bitset<Parser_Max>          Edits_NotEditable; // Formats of the tracks which are not images and can not be edited, such tracks are left as they are
     ask_callback                Ask_Callback = nullptr;
     question_callback           Question_Callback = nullptr;
+    run_callback                Run_Callback = nullptr;
     string*                     Log = nullptr;
 
     // Stop requested by the user (e.g. Ctrl+C), from any thread: the processing stops at the next file and the intermediate files are deleted
@@ -105,10 +110,14 @@ public:
 
     // Progress indicator
     void                        ProgressIndicator_Start(size_t Total);
-    void                        ProgressIndicator_Increment() { ProgressIndicator_Current++; }
+    void                        ProgressIndicator_Increment() { ProgressIndicator_Current++; Progress.Current++; }
     void                        ProgressIndicator_Stop();
     condition_variable          ProgressIndicator_IsEnd;
     bool                        ProgressIndicator_IsPaused = false;
+
+    // Progress and cancellation, for user interfaces
+    progress                    Progress; // Analysis of the inputs: files, counted as the progress indicator does (a file is counted by each parser trying it, except the files of a sequence after the first one, so Current may be much more than Total, and both restart if a message was shown before a sequence); parsing of a compressed file: bytes of the file
+    atomic<bool>                Cancel{ false }; // Set (maybe from another thread) for stopping the processing as soon as possible, the run then fails; tested before each file and before each block of a compressed file, what is between two tests is not interrupted (e.g. listing of the inputs, hash of a big file, external program)
 
     // Theading relating functions
     void                        ProgressIndicator_Show();
@@ -147,6 +156,7 @@ public:
 private:
     // Progress indicator
     thread*                     ProgressIndicator_Thread = nullptr;
+    bool                        ProgressIndicator_IsStarted = false;
     atomic<size_t>              ProgressIndicator_Current{ 0 };
     size_t                      ProgressIndicator_Total = 0;
     mutex                       ProgressIndicator_Mutex; // The end is notified under it, the thread tests the end under it before a wait (else it could start a wait after the notification)
