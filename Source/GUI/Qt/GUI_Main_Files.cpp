@@ -474,6 +474,8 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         QString Tip = Track.FileName;
         if (!Track.Fields.empty())
             Tip += QLatin1Char('\n') + tr("Double-click to see the metadata");
+        if (Track.IsMetadataPartial)
+            Tip += QLatin1Char('\n') + tr("Only the first and the last files were read, Actions > Analyze again reads all of them");
         Child->setToolTip(Column_Name, ToolTip_Text(Tip));
         Child->setText(Column_Type, Track.Flavor);
         Child->setToolTip(Column_Type, ToolTip_Text(Track.Flavor));

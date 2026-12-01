@@ -212,6 +212,7 @@ private:
         qint64                  Output_Size = 0;
         QDateTime               Output_Time;
         bool                    InfoOnly = false; // Analyze: without the options of an encoding, the content can not be encoded
+        bool                    FirstLast = false; // Analyze: only the first and the last files of a sequence are read (opening), an edit or an encoding reads all of them
         QString                 Encode_Error;   // Analyze without the options of an encoding: why the content can not be encoded, and the messages about it
         QString                 Encode_Messages;
         bool                    Modified_Keep = false; // Analyze after edits: the fields whose edit failed stay modified

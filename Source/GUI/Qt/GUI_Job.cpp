@@ -1377,7 +1377,11 @@ static gui_track Track_From(const stream& Source)
     Track.NeedsCheck = Source.NeedsCheck;
     if (Source.Metadata)
     {
-        Track.IsMetadataComplete = Source.Metadata->IsComplete() && Source.Metadata->FileCount() == Source.FileCount; // Also the files missing at the end
+        Track.IsMetadataPartial = Source.FirstLastOnly;
+        if (Track.IsMetadataPartial)
+            Track.IsMetadataComplete = Source.Metadata->FileCount() == 2; // The files between the first and the last ones are not read
+        else
+            Track.IsMetadataComplete = Source.Metadata->IsComplete() && Source.Metadata->FileCount() == Source.FileCount; // Also the files missing at the end
         Track.Fields.reserve(Source.Metadata->Fields().size());
         for (const metadata::field& Field : Source.Metadata->Fields())
             Track.Fields.push_back(Field_From(Field));
@@ -1508,6 +1512,7 @@ void GUI_Job::run()
         Core->Global.Question_Callback = private_data::Question_Callback;
         Core->Global.Run_Callback = private_data::Run_Callback;
         Core->Global.AnalyzeOnly = AnalyzeOnly;
+        Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;
         Core->Global.Metadata_Enabled = Metadata;
         Core->Global.Edits_FileName = ToLocal(Edits_FileName);
         Core->Global.Edits_FileCount = (size_t)Edits_FileCount;
@@ -1730,7 +1735,7 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
 {
     Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FrameRate << Track.Duration
-           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << (quint32)Track.Fields.size();
+           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << (quint32)Track.Fields.size();
     for (const gui_field& Field : Track.Fields)
         Stream << Field;
     return Stream;
@@ -1739,7 +1744,7 @@ static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 {
     quint32 Count = 0;
     Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FrameRate >> Track.Duration
-           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Count;
+           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Count;
     Track.Fields.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {

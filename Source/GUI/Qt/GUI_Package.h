@@ -75,6 +75,7 @@ struct gui_track
     bool                        MayHavePaddingBits = false; // Padding bits of the content may be not zero, a choice about their check is needed for encoding
     bool                        NeedsCheck = false; // The content is encoded only with the full check after the encoding
     bool                        IsMetadataComplete = true; // False if the metadata of some files could not be read
+    bool                        IsMetadataPartial = false; // Only the first and the last files were read (quick analysis): the metadata is the one of these files, the files between them are not known
     std::vector<gui_field>      Fields;
 
     bool                        IsModified() const; // At least a field is modified

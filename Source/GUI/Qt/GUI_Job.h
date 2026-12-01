@@ -39,6 +39,7 @@ public:
     QStringList                 Arguments;              // Options and inputs as on the command line of rawcooked, without the name of the program
     bool                        AnalyzeOnly = false;    // Inputs are analyzed as for an encoding but nothing is written or run
     bool                        Metadata = false;       // Tracks get the summary of the metadata of their files
+    bool                        FirstLast = false;      // With AnalyzeOnly: only the first and the last files of a sequence are read (gui_track::IsMetadataPartial)
     QString                     Edits_FileName;         // If not empty, edits (--edit) are only for the track having this first file (gui_track::FileName)
     quint64                     Edits_FileCount = 0;    // With Edits_FileName: count of files of this track as analyzed (sequences), nothing is written if it changed; 0 if unknown
     bool                        Overwrite = false;      // The encoder overwrites its output files without asking (the user already accepted it)

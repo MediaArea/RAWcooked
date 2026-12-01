@@ -264,7 +264,7 @@ void GUI_Main::Menu_Create()
 
     Menu_Actions_Analyze = new QAction(tr("&Analyze again"), this);
     Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5")));
-    Menu_Actions_Analyze->setStatusTip(tr("Read the selected packages again"));
+    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages (when a package is opened, only the first and the last files of a sequence are read)"));
     connect(Menu_Actions_Analyze, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Analyze);
 
     Menu_Actions_Command = new QAction(tr("&Show the FFmpeg command..."), this);

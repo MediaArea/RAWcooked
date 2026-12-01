@@ -117,6 +117,8 @@ static QString Field_Files(const gui_field& Field, const gui_track& Track)
     QString Text;
     if (Field.IsModified)
         Text = Track.FileCount > 1 ? GUI_Main_Metadata::tr("all files, not saved") : GUI_Main_Metadata::tr("not saved");
+    else if (Field.Kind == gui_field::Kind_Same && Track.IsMetadataPartial)
+        Text = GUI_Main_Metadata::tr("first and last files");
     else if (Field.Kind == gui_field::Kind_Sequence)
         Text = GUI_Main_Metadata::tr("first --> last file");
     else if (Field.Kind == gui_field::Kind_Mixed)
@@ -166,7 +168,9 @@ static QString Field_ToolTip(const gui_field& Field, const gui_track& Track)
     }
 
     // Values
-    if (Field.Kind == gui_field::Kind_Same)
+    if (Field.Kind == gui_field::Kind_Same && Track.IsMetadataPartial)
+        Lines += GUI_Main_Metadata::tr("Value in the first and last files: %1").arg(ToolTip_Value(Field.First));
+    else if (Field.Kind == gui_field::Kind_Same)
         Lines += (Track.FileCount > 1 ? GUI_Main_Metadata::tr("Value in all files: %1") : GUI_Main_Metadata::tr("Value: %1")).arg(ToolTip_Value(Field.First));
     else
     {
@@ -174,6 +178,8 @@ static QString Field_ToolTip(const gui_field& Field, const gui_track& Track)
         Lines += GUI_Main_Metadata::tr("Last file: %1").arg(ToolTip_Value(Field.Last));
         Lines += Field.Kind == gui_field::Kind_Sequence ? GUI_Main_Metadata::tr("The value increases from the first file to the last one") : GUI_Main_Metadata::tr("The files have different values");
     }
+    if (Track.IsMetadataPartial && !Field.IsModified)
+        Lines += GUI_Main_Metadata::tr("The other files were not read: Actions > Analyze again reads all of them");
     if (Field.IsModified)
     {
         Lines += GUI_Main_Metadata::tr("New value: %1").arg(ToolTip_Value(Field.NewValue));

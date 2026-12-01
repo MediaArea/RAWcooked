@@ -827,7 +827,14 @@ void GUI_Main::Open(const QStringList& Paths, int NotLocal)
     Operations_Begin(tr("opening"), tr("Opening finished"));
     if (!Note.isEmpty())
         Operations_Note = Operations_Note.isEmpty() ? Note : (Operations_Note + QStringLiteral("; ") + Note);
-    Operations_Add(operation::Analyze, Added);
+    operation Operation;
+    Operation.Kind = operation::Analyze;
+    Operation.FirstLast = true; // Quick, also on network storage
+    for (const size_t Pos : Added)
+    {
+        Operation.Package = Pos;
+        Operations_Add(Operation);
+    }
     Operations_Start();
 }
 
@@ -1120,6 +1127,7 @@ void GUI_Main::Save(const std::vector<size_t>& List)
         Operation.Kind = operation::Analyze;
         Operation.Track = 0;
         Operation.Modified_Keep = true;
+        Operation.FirstLast = true; // The edit read all the files, it reports the files whose edit failed
         Operations_Add(Operation);
     }
     Operations_Start();
@@ -1322,6 +1330,7 @@ void GUI_Main::Operations_Start()
         switch (Operation_Current.Kind)
         {
             case operation::Analyze : Job->AnalyzeOnly = true;
+                                      Job->FirstLast = Operation_Current.FirstLast;
                                       Job->Metadata = true;
                                       break;
             case operation::Edit    : Job->Edits_FileName = Package.Tracks[Operation_Current.Track].FileName;
@@ -1409,6 +1418,8 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
             // Not as a command line: the same command would encode
             const QStringList Arguments = Options.Arguments(Operation_Analyze);
             Text += (Operation.InfoOnly ? tr("Analysis of %1, without the options of an encoding") : tr("Analysis of %1")).arg(Inputs_Text(Package.Inputs));
+            if (Operation.FirstLast)
+                Text += tr(", first and last files of the sequences");
             if (!Arguments.isEmpty())
                 Text += tr(", options: %1").arg(Arguments_Text(Arguments));
             break;
@@ -2011,6 +2022,7 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
         if (Next.Kind == operation::Analyze && Next.Package == Operation.Package)
         {
             Next.Status_Keep = true;
+            Next.FirstLast = false; // All the files: which ones have the new values
             break;
         }
 }
