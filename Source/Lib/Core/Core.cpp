@@ -321,6 +321,13 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         First = &First_Format;
     }
 
+    // Quick analysis: the last file only, the files between the first and the last ones are only listed
+    if (Global.AnalyzeOnly && Global.AnalyzeOnly_FirstLast) {
+        if (RemovedFiles.size() < 2)
+            return false;
+        return ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, RemovedFiles.size() - 1, First, Metadata);
+    }
+
     if (Global.IoThreads > 1) {
         const size_t numFiles = RemovedFiles.size();
         atomic<size_t> nextIndex{ 1 };
@@ -775,6 +782,7 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         Stream.Width = ParseInfo.Width;
         Stream.Height = ParseInfo.Height;
         Stream.FileCount = ParseInfo.RemovedFiles.size();
+        Stream.FirstLastOnly = Global.AnalyzeOnly && Global.AnalyzeOnly_FirstLast && ParseInfo.RemovedFiles.size() > 2;
         Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
         Stream.NeedsCheck = ParseInfo.NeedsCheck;
         Stream.Metadata = ParseInfo.Metadata;

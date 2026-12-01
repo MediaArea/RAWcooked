@@ -40,6 +40,7 @@ struct stream
     uint32_t                    Width = 0; // Video frame size, 0 if unknown
     uint32_t                    Height = 0;
     size_t                      FileCount = 0; // Count of files of the track
+    bool                        FirstLastOnly = false; // Only the first and the last files of the sequence were read (global::AnalyzeOnly_FirstLast), Metadata is the summary of these 2 files
     bool                        MayHavePaddingBits = false; // DPX flavor with padding bits (see dpx::MayHavePaddingBits)
     bool                        NeedsCheck = false; // The content is encoded only with the check of reversibility (--check)
     shared_ptr<metadata>        Metadata; // Summary of the metadata of the files of the track, if requested
