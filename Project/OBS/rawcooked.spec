@@ -112,10 +112,10 @@ popd
 
 # icon
 %__install -dm 755 %{buildroot}%{_datadir}/icons/hicolor/128x128/apps
-%__install -m 644 Source/Resource/Image/Icon.png \
+%__install -m 644 Source/Resource/Image/hicolor/128x128/apps/rawcooked.png \
 	%{buildroot}%{_datadir}/icons/hicolor/128x128/apps/rawcooked.png
 %__install -dm 755 %{buildroot}%{_datadir}/pixmaps
-%__install -m 644 Source/Resource/Image/Icon.png \
+%__install -m 644 Source/Resource/Image/hicolor/128x128/apps/rawcooked.png \
 	%{buildroot}%{_datadir}/pixmaps/rawcooked.png
 
 # menu entry
@@ -166,9 +166,27 @@ popd
 %{_datadir}/applications/*.desktop
 %{_datadir}/pixmaps/*.png
 %dir %{_datadir}/icons/hicolor
+%dir %{_datadir}/icons/hicolor/16x16
+%dir %{_datadir}/icons/hicolor/16x16/apps
+%dir %{_datadir}/icons/hicolor/22x22
+%dir %{_datadir}/icons/hicolor/22x22/apps
+%dir %{_datadir}/icons/hicolor/24x24
+%dir %{_datadir}/icons/hicolor/24x24/apps
+%dir %{_datadir}/icons/hicolor/32x32
+%dir %{_datadir}/icons/hicolor/32x32/apps
+%dir %{_datadir}/icons/hicolor/48x48
+%dir %{_datadir}/icons/hicolor/48x48/apps
+%dir %{_datadir}/icons/hicolor/64x64
+%dir %{_datadir}/icons/hicolor/64x64/apps
 %dir %{_datadir}/icons/hicolor/128x128
 %dir %{_datadir}/icons/hicolor/128x128/apps
-%{_datadir}/icons/hicolor/128x128/apps/*.png
+%dir %{_datadir}/icons/hicolor/256x256
+%dir %{_datadir}/icons/hicolor/256x256/apps
+%dir %{_datadir}/icons/hicolor/512x512
+%dir %{_datadir}/icons/hicolor/512x512/apps
+%dir %{_datadir}/icons/hicolor/scalable
+%dir %{_datadir}/icons/hicolor/scalable/apps
+%{_datadir}/icons/hicolor/*/apps/rawcooked.*
 %dir %{_datadir}/apps
 %dir %{_datadir}/apps/konqueror
 %dir %{_datadir}/apps/konqueror/servicemenus

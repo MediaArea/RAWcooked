@@ -54,9 +54,9 @@ package_rawcooked-gui() {
     install -D -m 0644 "${srcdir}/rawcooked/History_CLI.txt" \
         "${pkgdir}/usr/share/doc/${pkgname}/History.txt"
 
-    install -D -m 0644 "${srcdir}/rawcooked/Source/Resource/Image/Icon.png" \
+    install -D -m 0644 "${srcdir}/rawcooked/Source/Resource/Image/hicolor/128x128/apps/rawcooked.png" \
         "${pkgdir}/usr/share/icons/hicolor/128x128/apps/rawcooked.png"
-    install -D -m 0644 "${srcdir}/rawcooked/Source/Resource/Image/Icon.png" \
+    install -D -m 0644 "${srcdir}/rawcooked/Source/Resource/Image/hicolor/128x128/apps/rawcooked.png" \
         "${pkgdir}/usr/share/pixmaps/rawcooked.png"
     install -D -m 0644 "${srcdir}/rawcooked/Project/Qt/rawcooked-gui.desktop" \
         "${pkgdir}/usr/share/applications/rawcooked-gui.desktop"
