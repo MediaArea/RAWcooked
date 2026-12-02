@@ -363,6 +363,9 @@
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileIO.h">
       <Filter>Header Files\Utils\FileIO</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileMetadata.h">
+      <Filter>Header Files\Utils\FileIO</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.h">
       <Filter>Header Files\Utils\FileIO</Filter>
     </ClInclude>
@@ -561,6 +564,9 @@
       <Filter>Source Files\Utils\Errors</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileIO.cpp">
+      <Filter>Source Files\Utils\FileIO</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileMetadata.cpp">
       <Filter>Source Files\Utils\FileIO</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\License\License.cpp">

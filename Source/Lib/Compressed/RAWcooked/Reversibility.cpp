@@ -293,6 +293,22 @@ uint64_t reversibility::FileSize() const
 }
 
 //---------------------------------------------------------------------------
+void reversibility::SetFileMetadata(file_metadata::field Field, uint64_t Value)
+{
+    if (Pos_ >= FileMetadata_.size())
+        FileMetadata_.resize(Pos_ + 1);
+    FileMetadata_[Pos_].Set(Field, Value);
+}
+
+//---------------------------------------------------------------------------
+file_metadata reversibility::FileMetadata(size_t Pos) const
+{
+    if (Pos >= FileMetadata_.size())
+        return file_metadata();
+    return FileMetadata_[Pos];
+}
+
+//---------------------------------------------------------------------------
 reversibility::data::~data()
 {
     // Note about the memory model:

@@ -54,6 +54,7 @@ public:
 
     bool                        Quiet = false;
     bool                        NoOutputCheck = false;
+    bool                        RestoreOwner = false; // User and group of the created files restored from the file system metadata (POSIX)
     std::function<bool()>       Decoders_Check; // Called when the format is detected, before any decoding, and before each block (a decoder may know later that it is not available e.g. a Vulkan device), parsing is stopped if it returns false
     bool                        Decoders_AreMissing = false;
     float                       Decoders_AreMissing_Progress = 0; // Position of the parsing in the file (from 0 to 1) when it is stopped because a decoder is missing
@@ -78,6 +79,7 @@ public:
         Track_,
         Track_MaskBase,
         Segment_,
+        Attachment_,
     };
 
     // Info
@@ -128,6 +130,18 @@ private:
         void _NAME##_X##_Y() { Segment_Attachments_AttachedFile_FileData_RawCookedxxx_yyy(reversibility::element::_Y, type::_X); } \
         call SubElements_##_NAME##_X##_Y(uint64_t Name);
 
+    #define MATROSKA_ELEM_FS(_NAME, _X, _Y) \
+        void _NAME##_X##_Y() { Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem(file_metadata::_Y, type::_X); } \
+        call SubElements_##_NAME##_X##_Y(uint64_t Name);
+    #define MATROSKA_ELEM_FS_ALL(_NAME, _X) \
+        MATROSKA_ELEM_FS(_NAME, _X, ModificationTime) \
+        MATROSKA_ELEM_FS(_NAME, _X, AccessTime) \
+        MATROSKA_ELEM_FS(_NAME, _X, CreationTime) \
+        MATROSKA_ELEM_FS(_NAME, _X, UserId) \
+        MATROSKA_ELEM_FS(_NAME, _X, GroupId) \
+        MATROSKA_ELEM_FS(_NAME, _X, Permissions) \
+        MATROSKA_ELEM_FS(_NAME, _X, Attributes)
+
     MATROSKA_ELEMENT(_);
     MATROSKA_ELEMENT(Segment);
     MATROSKA_ELEMENT(Segment_Attachments);
@@ -170,6 +184,10 @@ private:
     MATROSKA_ELEMENT(Segment_Attachments_AttachedFile_FileData_RawCookedTrack_FileHash);
     MATROSKA_ELEMENT(Segment_Attachments_AttachedFile_FileData_RawCookedTrack_LibraryName);
     MATROSKA_ELEMENT(Segment_Attachments_AttachedFile_FileData_RawCookedTrack_LibraryVersion);
+    MATROSKA_ELEM_FS_ALL(Segment_Attachments_AttachedFile_FileData_RawCooked, Attachment_)
+    MATROSKA_ELEM_FS_ALL(Segment_Attachments_AttachedFile_FileData_RawCooked, Block_)
+    MATROSKA_ELEM_FS_ALL(Segment_Attachments_AttachedFile_FileData_RawCooked, Segment_)
+    MATROSKA_ELEM_FS_ALL(Segment_Attachments_AttachedFile_FileData_RawCooked, Track_)
     MATROSKA_ELEMENT(Segment_SeekHead);
     MATROSKA_ELEMENT(Segment_SeekHead_Seek);
     MATROSKA_ELEMENT(Segment_SeekHead_Seek_SeekID);
@@ -213,6 +231,8 @@ private:
         uint64_t                FileSizeFromReversibilityFile = 0;
         uint64_t                FileSizeFromAttachments = 0;
         bitset<Flags_Max>       Flags;
+        file_metadata           Metadata; // File system metadata from the reversibility data
+        bool                    IsWrittenWithoutMetadata = false; // Created by the decoding before its file system metadata was known (restored at the end)
     };
     map<string, attached_file>  AttachedFiles;
     set<string>                 AttachedFile_FileNames_IsHash; // Store the files detected as being hash file
@@ -241,6 +261,8 @@ private:
     void                        ProcessBlock();
     void                        Uncompress(buffer& Buffer);
     void                        Segment_Attachments_AttachedFile_FileData_RawCookedxxx_yyy(reversibility::element Element, type Type);
+    void                        Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem(file_metadata::field Field, type Type);
+    void                        AttachedFile_Write(const string& FileName, const buffer_view& Content, bool IsEmpty = false); // Writes or checks the file of an attachment, with its file system metadata if known
     void                        StoreFromCurrentToEndOfElement(buffer& Output);
     void                        RejectIncompatibleVersions();
     void                        Reject(matroska_issue::undecodable::code Code);

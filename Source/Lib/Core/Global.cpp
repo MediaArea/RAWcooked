@@ -944,6 +944,7 @@ static const char* const Options_NotWithEdit[] =
     "--output-name", "-o",
     "--output-version",
     "--rawcooked-file-name", "-r",
+    "--restore-owner",
     "--show-stats",
     "-threads",
 };
@@ -1286,6 +1287,10 @@ int global::ManageCommandLine(const char* argv[], int argc)
         {
             OutputOptions["loglevel"] = "warning";
             Quiet = true;
+        }
+        else if (strcmp(argv[i], "--restore-owner") == 0)
+        {
+            RestoreOwner = true;
         }
         else if ((strcmp(argv[i], "--rawcooked-file-name") == 0 || strcmp(argv[i], "-r") == 0))
         {

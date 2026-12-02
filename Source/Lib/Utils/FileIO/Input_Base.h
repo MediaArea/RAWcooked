@@ -109,6 +109,7 @@ public:
     bitset<Action_Max>          Actions;
     hashes*                     Hashes = nullptr;
     string                      FileName;
+    file_metadata               FileMetadata; // File system metadata of the file (encoding), stored in the reversibility data, empty if not read
     filemap::method             OpenStyle = {};
     size_t                      Hash_Batch = 0; // Count of files hashed at the same time by other threads, the hash may wait for them (lower CPU usage), Hash_Batch_Flush(true) is needed after the last file; 0 if no wait
     static void                 Hash_Batch_Flush(bool Begin); // No wait for the hash of other files from Hash_Batch_Flush(true) to Hash_Batch_Flush(false)

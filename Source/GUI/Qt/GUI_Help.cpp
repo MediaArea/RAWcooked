@@ -109,7 +109,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<p><b>Encode</b>: <i>Actions &gt; Encode...</i> (%6) compresses each selected package (all of them if none is selected) to a Matroska file, "
         "by default with FFV1 for the video and FLAC for the audio. FFmpeg is needed. "
         "<i>Actions &gt; Show the FFmpeg command...</i> shows the FFmpeg command instead of running it.</p>"
-        "<p><b>Decode</b>: <i>Actions &gt; Decode</i> restores the original files next to the Matroska file, <i>Actions &gt; Decode to...</i> in another directory. "
+        "<p><b>Decode</b>: <i>Actions &gt; Decode</i> restores the original files, with their times and their permissions, next to the Matroska file, <i>Actions &gt; Decode to...</i> in another directory. "
         "<i>Actions &gt; Check</i> checks that the Matroska file can be decoded to the original files.</p>"
         "<p><b>Options</b> of the command line program are in the preferences (<i>Options &gt; Preferences...</i>; in the application menu on macOS), "
         "with a field for the options without a control of their own; they are described in the tab <i>Options</i>. "

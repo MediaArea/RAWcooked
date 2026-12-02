@@ -54,11 +54,29 @@ namespace undecodable { static_assert(Max == sizeof(MessageText) / sizeof(const 
 
 } // unparsable
 
+namespace incoherent
+{
+
+static const char* MessageText[] =
+{
+    "file system metadata (times, permissions or owner) not restored",
+};
+
+enum code : uint8_t
+{
+    FileMetadata,
+    Max
+};
+
+namespace incoherent { static_assert(Max == sizeof(MessageText) / sizeof(const char*), IncoherencyMessage); }
+
+} // incoherent
+
 const char** ErrorTexts[] =
 {
     undecodable::MessageText,
     nullptr,
-    nullptr,
+    incoherent::MessageText,
     nullptr,
 };
 
@@ -317,10 +335,22 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
                 Output->Offset = (size_t)-1;
                 return;
             }
+
+            // File system metadata, as ZIP archivers on the created files
+            if (Metadata)
+                WriteMetadata(OutputFileName, Metadata);
+            IsWritten = true;
         }
 
         return;
     }
+}
+
+//---------------------------------------------------------------------------
+void frame_writer::WriteMetadata(const string& FileName, const file_metadata& FileMetadata)
+{
+    if (!FileMetadata.Write(BaseDirectory + FileName, Mode[RestoreOwner]) && Errors)
+        Errors->Error(IO_FileWriter, error::type::Incoherent, (error::generic::code)filewriter_issue::incoherent::FileMetadata, FileName);
 }
 
 //---------------------------------------------------------------------------

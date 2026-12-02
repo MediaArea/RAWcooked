@@ -11,6 +11,8 @@
 
 //---------------------------------------------------------------------------
 #include "Lib/Utils/Buffer/Buffer.h"
+#include "Lib/Utils/FileIO/FileMetadata.h"
+#include <vector>
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
@@ -39,6 +41,7 @@ public:
     void                        SetDataMask(element Element, const buffer_view& Buffer);
     void                        SetData(element Element, size_t Offset, size_t Size, bool AddMask);
     void                        SetFileSize(uint64_t Value);
+    void                        SetFileMetadata(file_metadata::field Field, uint64_t Value);
 
     // Actions - Parsing
     void                        StartParsing(const uint8_t* BaseData);
@@ -55,6 +58,8 @@ public:
     size_t                      RemainingCount() const;
     size_t                      ExtraCount() const;
     uint64_t                    FileSize() const;
+    file_metadata               FileMetadata() const { return FileMetadata(Pos_); } // File system metadata of the current frame, empty if none
+    file_metadata               FileMetadata(size_t Pos) const;
 
 private:
     struct data
@@ -96,6 +101,7 @@ private:
         size_t                  MaxCount_ = 0;
     };
     filesize                    FileSize_;
+    std::vector<file_metadata>  FileMetadata_; // Empty if no frame has file system metadata
 
     size_t                      Pos_ = 0;
     size_t                      Count_ = 0;

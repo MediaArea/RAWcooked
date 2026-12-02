@@ -62,6 +62,7 @@ rawcooked_SOURCES = \
     ../../../Source/Lib/Utils/Errors/Errors.cpp \
     ../../../Source/Lib/Utils/FileIO/FileChecker.cpp \
     ../../../Source/Lib/Utils/FileIO/FileIO.cpp \
+    ../../../Source/Lib/Utils/FileIO/FileMetadata.cpp \
     ../../../Source/Lib/Utils/FileIO/FileWriter.cpp \
     ../../../Source/Lib/Utils/FileIO/Input_Base.cpp \
     ../../../Source/Lib/Utils/MD5/MD5_Lanes.cpp \

@@ -11,6 +11,7 @@
 
 //---------------------------------------------------------------------------
 #include "Lib/Compressed/RAWcooked/IntermediateWrite.h"
+#include "Lib/Utils/FileIO/FileMetadata.h"
 #include <condition_variable>
 #include <cstdint>
 #include <cstddef>
@@ -37,6 +38,7 @@ struct parse_params
 
     string                      InputFile_Name;
     uint64_t                    InputFile_Size = (uint64_t)-1;
+    const file_metadata*        InputFile_Metadata = nullptr; // File system metadata (times, owner, permissions or attributes), nullptr or empty if none
 };
 
 class rawcooked : public intermediate_write

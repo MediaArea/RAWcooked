@@ -51,6 +51,8 @@ static const uint32_t Name_RawCooked_FileHash = 0x20;
 static const uint32_t Name_RawCooked_FileSize = 0x30;
 static const uint32_t Name_RawCooked_MaskBaseFileSize = 0x31;     // In Track only, mask (not used)
 static const uint32_t Name_RawCooked_MaskAdditionFileSize = 0x31; // In BlockGroup only, addition to the mask (not used)
+// File system metadata, Name_RawCooked_FileSystem + file_metadata::field
+static const uint32_t Name_RawCooked_FileSystem = 0x40;
 // Global information
 static const uint32_t Name_RawCooked_LibraryName = 0x70;
 static const uint32_t Name_RawCooked_LibraryVersion = 0x71;
@@ -193,6 +195,7 @@ public:
     void BlockHeaderOnly(uint32_t Name, size_t Size);
     void String(uint32_t Name, const char* Data);
     void Number(uint32_t Name, uint64_t Number);
+    void SignedNumber(uint32_t Name, int64_t Number);
     void DataWithEncodedPrefix(uint32_t Name, uint64_t Prefix, const buffer_base& Data);
     void CompressableData(uint32_t Name, const compressed_buffer& Buffer);
 
@@ -310,6 +313,28 @@ void ebml_writer::Number(uint32_t Name, uint64_t Number)
         while (S_l)
         {
             Buffer[Buffer_Offset] = (uint8_t)(Number >> ((S_l - 1) * 8));
+            Buffer_Offset++;
+            S_l--;
+        }
+    }
+    else
+        Buffer_Offset += S_l;
+}
+
+//---------------------------------------------------------------------------
+void ebml_writer::SignedNumber(uint32_t Name, int64_t Number)
+{
+    EB(Name);
+    size_t S_l = 1;
+    while (S_l < 8 && (Number < -((int64_t)1 << (S_l * 8 - 1)) || Number >= ((int64_t)1 << (S_l * 8 - 1))))
+        S_l++;
+    EB(S_l);
+
+    if (IsSecondPass_)
+    {
+        while (S_l)
+        {
+            Buffer[Buffer_Offset] = (uint8_t)((uint64_t)Number >> ((S_l - 1) * 8));
             Buffer_Offset++;
             S_l--;
         }
@@ -604,6 +629,21 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
 
         // Common to track and block parts
         Writer.CompressableData(TempBuffers[(size_t)element::FileName].IsUsingMask() ? Name_RawCooked_MaskAdditionFileName : Name_RawCooked_FileName, TempBuffers[(size_t)element::FileName]);
+        if (Params.InputFile_Metadata)
+        {
+            // File system metadata, just after the file name: known when the content is written by a decoder (e.g. attachments)
+            const auto& Metadata = *Params.InputFile_Metadata;
+            for (uint8_t i = 0; i < file_metadata::field_Max; i++)
+            {
+                auto Field = (file_metadata::field)i;
+                if (!Metadata.Has(Field))
+                    continue;
+                if (file_metadata::IsSigned(Field))
+                    Writer.SignedNumber(Name_RawCooked_FileSystem + i, (int64_t)Metadata.Get(Field));
+                else
+                    Writer.Number(Name_RawCooked_FileSystem + i, Metadata.Get(Field));
+            }
+        }
         Writer.CompressableData(TempBuffers[(size_t)element::Before].IsUsingMask() ? Name_RawCooked_MaskAdditionBeforeData : Name_RawCooked_BeforeData, TempBuffers[(size_t)element::Before]);
         Writer.CompressableData(TempBuffers[(size_t)element::After].IsUsingMask() ? Name_RawCooked_MaskAdditionAfterData : Name_RawCooked_AfterData, TempBuffers[(size_t)element::After]);
         Writer.CompressableData(Name_RawCooked_InData, TempBuffers[(size_t)element::In]);

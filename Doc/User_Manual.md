@@ -77,6 +77,8 @@ rawcooked --all <file>
 
 The file supplied must be a Matroska container (.mkv) created by the `RAWcooked` software. The `RAWcooked` tool decodes the video, audio and any attachments within the file to its original format.  All metadata accompanying the original data are preserved **bit-by-bit**.
 
+The dates of the files (modification and access, creation where the operating system permits it) and their permissions are stored during the encoding and restored on the decoded files, as a ZIP archiver does. The dates are not restored on a file which already exists with the same content, as this file is not modified. The user and group of the files are restored only with the flag ```--restore-owner``` (macOS/Linux, administrator rights are usually needed). Files encoded with a version of `RAWcooked` without this feature are decoded as before, with the date of their decoding.
+
 ### For successful decoding
 
 For the best decoding experience you should always ensure you encode with the ```--all``` command which includes hashes within the reversibility data of the encoded Matroska file. This ensures that the decoded files can be compared to the original source file hashes, ensuring bit perfect reversibility.
