@@ -49,7 +49,7 @@ using namespace reversibility_issue;
 // Compressed file can holds directory traversal filenames (e.g. ../../evil.sh)
 // Not created by the encoder, but a malevolent person could craft such file
 // https://snyk.io/research/zip-slip-vulnerability
-static void SanitizeFileName(buffer& FileName)
+static size_t SanitizeFileName(buffer& FileName) // Returns the size of the sanitized content
 {
     auto FileName_Size = FileName.Size();
     auto FileName_Data = FileName.Data();
@@ -92,6 +92,38 @@ static void SanitizeFileName(buffer& FileName)
             memmove(FileName_Data + i, FileName_Data + i + Count, FileName_Size - i);
             i--;
         }
+
+    return FileName_Size;
+}
+
+//---------------------------------------------------------------------------
+void DirectoryName_Sanitize(string& Name)
+{
+    // Same replacements as in the names of the files of the directory, where the name of the directory is followed by a path separator
+    buffer Buffer;
+    auto Name_WithSeparator = Name + '/';
+    Buffer.Create((const uint8_t*)Name_WithSeparator.data(), Name_WithSeparator.size());
+    auto Size = SanitizeFileName(Buffer);
+    string Sanitized((const char*)Buffer.Data(), Size);
+    FormatPath(Sanitized);
+
+    // Directory traversals and empty parts, with any path separator
+    Name.clear();
+    size_t Begin = 0;
+    while (Begin < Sanitized.size())
+    {
+        auto End = Sanitized.find('/', Begin);
+        if (End == string::npos)
+            End = Sanitized.size();
+        auto Part_Size = End - Begin;
+        if (Part_Size && !(Part_Size == 1 && Sanitized[Begin] == '.') && !(Part_Size == 2 && Sanitized[Begin] == '.' && Sanitized[Begin + 1] == '.'))
+        {
+            if (!Name.empty())
+                Name += '/';
+            Name.append(Sanitized, Begin, Part_Size);
+        }
+        Begin = End + 1;
+    }
 }
 
 //---------------------------------------------------------------------------

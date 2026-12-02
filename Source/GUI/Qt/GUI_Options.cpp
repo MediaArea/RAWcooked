@@ -470,7 +470,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "The files created by a decoding get the user and the group of the original files, if the Matroska file contains them. "
         "It usually needs administrator rights. "
-        "The times and the permissions of the files are always restored."),
+        "The times and the permissions of the files and directories are always restored."),
         gui_option::Type_Bool,
         "--restore-owner|",
         "0", D, nullptr,

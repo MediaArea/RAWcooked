@@ -1219,6 +1219,23 @@ int core::Run(const char* argv[], int argc)
         if (Value || Global.Stop_Requested)
             break;
     }
+
+    // Directories of the input directory, with their file system metadata, as ZIP archivers (the decoding creates the empty ones and restores the metadata after the creation of the files)
+    if (!Value && !Global.Cancel && !Global.Stop_Requested)
+        for (const auto& Directory : Input.Directories)
+        {
+            RAWcooked.ResetTrack(); // Not a file of the last track
+            if (Directory.Name.size() <= Global.Path_Pos_Global)
+                continue; // Not in the stored part of the names
+            parse_params Params;
+            Params.Unique = true;
+            Params.IsDirectory = true;
+            Params.InputFile_Name = Directory.Name.substr(Global.Path_Pos_Global);
+            FormatPath(Params.InputFile_Name);
+            if (Directory.Metadata)
+                Params.InputFile_Metadata = &Directory.Metadata;
+            RAWcooked.Parse(Params);
+        }
     if (Global.Cancel)
         Value = 1; // The run fails and nothing more is run or written (also tested before the next steps)
     RAWcooked.Close();

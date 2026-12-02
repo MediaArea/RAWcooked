@@ -18,6 +18,9 @@
     #include <fcntl.h>
     #include <sys/stat.h>
     #include <unistd.h>
+    #if defined(__APPLE__)
+        #include <sys/attr.h> // setattrlist()
+    #endif
 #endif
 //---------------------------------------------------------------------------
 
@@ -210,6 +213,17 @@ static bool TimeSpec_From(int64_t Value, struct timespec& Time)
     return true;
 }
 
+#if defined(__APPLE__)
+//---------------------------------------------------------------------------
+static bool SetAttributes(const string& FileName, attrgroup_t Attributes, const struct timespec* Time, size_t Count)
+{
+    struct attrlist List = {};
+    List.bitmapcount = ATTR_BIT_MAP_COUNT;
+    List.commonattr = Attributes;
+    return !setattrlist(FileName.c_str(), &List, (void*)Time, Count * sizeof(struct timespec), 0);
+}
+#endif
+
 //---------------------------------------------------------------------------
 bool file_metadata::Read(const string& FileName)
 {
@@ -251,7 +265,7 @@ bool file_metadata::Read(const string& FileName)
 //---------------------------------------------------------------------------
 bool file_metadata::Write(const string& FileName, bool RestoreOwner) const
 {
-    // Creation time: not settable on POSIX systems
+    // Creation time: settable on macOS only
     bool IsOK = true;
 
     // User and group, on request only (before the permissions, a change of owner may remove the set-user-ID and set-group-ID bits)
@@ -275,19 +289,54 @@ bool file_metadata::Write(const string& FileName, bool RestoreOwner) const
     }
 
     // Times
-    if (Has(ModificationTime) || Has(AccessTime))
-    {
-        struct timespec Time[2]; // Access, modification
-        Time[0].tv_sec = 0;
-        Time[0].tv_nsec = UTIME_OMIT;
-        Time[1] = Time[0];
-        if (Has(AccessTime) && !TimeSpec_From(Times[AccessTime], Time[0]))
+    #if defined(__APPLE__)
+        // setattrlist() on all macOS versions (utimensat() since macOS 10.13 only), with the creation time
+        // Modification and access times first, the system may move the creation time before the modification time
+        struct timespec Time[2]; // Values in the order of the attribute bits
+        attrgroup_t Attributes = 0;
+        size_t Count = 0;
+        if (Has(ModificationTime))
+        {
+            if (TimeSpec_From(Times[ModificationTime], Time[Count]))
+            {
+                Attributes |= ATTR_CMN_MODTIME;
+                Count++;
+            }
+            else
+                IsOK = false;
+        }
+        if (Has(AccessTime))
+        {
+            if (TimeSpec_From(Times[AccessTime], Time[Count]))
+            {
+                Attributes |= ATTR_CMN_ACCTIME;
+                Count++;
+            }
+            else
+                IsOK = false;
+        }
+        if (Attributes && !SetAttributes(FileName, Attributes, Time, Count))
             IsOK = false;
-        if (Has(ModificationTime) && !TimeSpec_From(Times[ModificationTime], Time[1]))
-            IsOK = false;
-        if ((Time[0].tv_nsec != UTIME_OMIT || Time[1].tv_nsec != UTIME_OMIT) && utimensat(AT_FDCWD, FileName.c_str(), Time, 0))
-            IsOK = false;
-    }
+        if (Has(CreationTime))
+        {
+            if (!TimeSpec_From(Times[CreationTime], Time[0]) || !SetAttributes(FileName, ATTR_CMN_CRTIME, Time, 1))
+                IsOK = false;
+        }
+    #else
+        if (Has(ModificationTime) || Has(AccessTime))
+        {
+            struct timespec Time[2]; // Access, modification
+            Time[0].tv_sec = 0;
+            Time[0].tv_nsec = UTIME_OMIT;
+            Time[1] = Time[0];
+            if (Has(AccessTime) && !TimeSpec_From(Times[AccessTime], Time[0]))
+                IsOK = false;
+            if (Has(ModificationTime) && !TimeSpec_From(Times[ModificationTime], Time[1]))
+                IsOK = false;
+            if ((Time[0].tv_nsec != UTIME_OMIT || Time[1].tv_nsec != UTIME_OMIT) && utimensat(AT_FDCWD, FileName.c_str(), Time, 0))
+                IsOK = false;
+        }
+    #endif
 
     return IsOK;
 }

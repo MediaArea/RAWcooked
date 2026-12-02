@@ -19,6 +19,10 @@
 // Data with its uncompressed size in EBML style (0 if not compressed) then zlib content, empty output and true if not readable
 bool UncompressBounded(const uint8_t* Data, size_t Size, buffer& Out);
 
+// Name of a directory from the reversibility data, sanitized as the names of the files in it (illegal characters replaced),
+// without the directory traversals, with "/" as path separator and without it at the end, empty if nothing remains
+void DirectoryName_Sanitize(string& Name);
+
 //---------------------------------------------------------------------------
 class reversibility
 {

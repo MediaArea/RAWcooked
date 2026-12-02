@@ -5,6 +5,7 @@
  */
 
 //---------------------------------------------------------------------------
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -174,6 +175,7 @@ ELEMENT_CASE(    7261, Segment_Attachments_AttachedFile_FileData_RawCookedAttach
 ELEMENT_CASE(    7273, Segment_Attachments_AttachedFile_FileData_RawCookedSegment)
 ELEMENT_CASE(    7274, Segment_Attachments_AttachedFile_FileData_RawCookedTrack)
 ELEMENT_CASE(    7262, Segment_Attachments_AttachedFile_FileData_RawCookedBlock)
+ELEMENT_CASE(    7264, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory)
 ELEMENT_END()
 
 ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedAttachment)
@@ -188,6 +190,17 @@ ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedAttach
 ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_GroupId)
 ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Permissions)
 ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Attributes)
+ELEMENT_END()
+
+ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedDirectory)
+ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_FileName)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_Attributes)
 ELEMENT_END()
 
 ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedBlock)
@@ -808,6 +821,26 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment()
 {
     IsList = true;
     AttachedFile_FileName.clear();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedDirectory()
+{
+    IsList = true;
+    Directories.emplace_back();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_FileName()
+{
+    if (Directories.empty())
+        return; // Should not happen
+    buffer Output;
+    Uncompress(Output);
+    auto& Name = Directories.back().Name;
+    Name.assign((const char*)Output.Data(), Output.Size());
+    FileName_FromStored(Name); // Written only by versions storing the names in UTF-8
+    DirectoryName_Sanitize(Name);
 }
 
 //---------------------------------------------------------------------------
@@ -1761,6 +1794,14 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem
     if (file_metadata::IsSigned(Field) && Size < 8 && (Value >> (Size * 8 - 1)))
         Value |= (uint64_t)-1 << (Size * 8); // Sign extension
 
+    // Directories
+    if (Type == type::Directory_)
+    {
+        if (!Directories.empty())
+            Directories.back().Metadata.Set(Field, Value);
+        return;
+    }
+
     // Attachments
     if (Type == type::Attachment_)
     {
@@ -1784,7 +1825,7 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem
 }
 
 //---------------------------------------------------------------------------
-void matroska::AttachedFile_Write(const string& FileName, const buffer_view& Content, bool IsEmpty)
+void matroska::AttachedFile_Write(const string& Name, const buffer_view& Content, bool IsEmpty)
 {
     raw_frame RawFrame;
     if (!IsEmpty)
@@ -1792,14 +1833,14 @@ void matroska::AttachedFile_Write(const string& FileName, const buffer_view& Con
 
     // File system metadata, the reversibility data of the attachment may come after its content (attachment of the container)
     frame_writer FrameWriter(FrameWriter_Template);
-    FrameWriter.OutputFileName = FileName;
-    auto AttachedFile = AttachedFiles.find(FileName);
+    FrameWriter.OutputFileName = Name;
+    auto AttachedFile = AttachedFiles.find(Name);
     if (AttachedFile != AttachedFiles.end())
         FrameWriter.Metadata = AttachedFile->second.Metadata;
     RawFrame.FrameProcess = &FrameWriter;
     RawFrame.Process();
     if (FrameWriter.IsWritten && !FrameWriter.Metadata)
-        AttachedFiles[FileName].IsWrittenWithoutMetadata = true;
+        AttachedFiles[Name].IsWrittenWithoutMetadata = true;
 }
 
 //---------------------------------------------------------------------------
@@ -1896,6 +1937,21 @@ void matroska::End()
         RawFrame.FrameProcess = FrameWriter_Template;
         if (NoOutputCheck) // TODO: remove check when hash and output check at same time is supported for Compound output
             RawFrame.Process();
+    }
+
+    // Directories, as unzip: created if missing (e.g. empty directories), file system metadata restored also on an existing directory,
+    // after the creation of their content and the deepest first (the restored modification time is not changed by the creation of
+    // a sub-directory, a read-only directory does not block the creation)
+    if (!Directories.empty() && !FrameWriter_Template->Mode[frame_writer::NoWrite])
+    {
+        for (const auto& Directory : Directories)
+            if (!Directory.Name.empty())
+                FrameWriter_Template->MakeDirectory(Directory.Name);
+        sort(Directories.begin(), Directories.end(), [](const directory& l, const directory& r) { return l.Name > r.Name; }); // A sub-directory before its parent
+        for (const auto& Directory : Directories)
+            if (!Directory.Name.empty() && Directory.Metadata)
+                FrameWriter_Template->WriteMetadata(Directory.Name, Directory.Metadata);
+        Directories.clear();
     }
 }
 

@@ -12,6 +12,7 @@
 //---------------------------------------------------------------------------
 #include "Lib/Core/Config.h"
 #include "Lib/Core/Global.h"
+#include "Lib/Utils/FileIO/FileMetadata.h"
 #include <string>
 #include <vector>
 using namespace std;
@@ -22,6 +23,13 @@ struct FileEntry
 {
     string FileName;
     uintmax_t FileSize;
+};
+
+// Directory of the input (the input directory and its sub-directories), with its file system metadata (encoding only)
+struct DirEntry
+{
+    string Name;
+    file_metadata Metadata;
 };
 
 // Flavor, frame size and orientation of the first file of a sequence, the other files must have the same ones (FFmpeg would convert their frames)
@@ -38,6 +46,7 @@ class input
 {
 public:
     vector<FileEntry>           Files;
+    vector<DirEntry>            Directories; // Directories of the input directory, stored as ZIP archivers do (encoding only)
 
     // Commands
     int AnalyzeInputs(global& Global);

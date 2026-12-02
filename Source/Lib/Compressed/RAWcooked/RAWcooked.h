@@ -34,6 +34,7 @@ struct parse_params
 
     md5*                        HashValue = nullptr;
     bool                        IsAttachment = false;
+    bool                        IsDirectory = false; // A directory, with its name and its file system metadata only (as Unique)
     bool                        IsContainer = false;
 
     string                      InputFile_Name;

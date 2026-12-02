@@ -354,6 +354,16 @@ void frame_writer::WriteMetadata(const string& FileName, const file_metadata& Fi
 }
 
 //---------------------------------------------------------------------------
+bool frame_writer::MakeDirectory(const string& Name)
+{
+    if (file::CreateDirectories(BaseDirectory + Name))
+        return true;
+    if (Errors)
+        Errors->Error(IO_FileWriter, error::type::Undecodable, (error::generic::code)filewriter_issue::undecodable::CreateDirectory, Name);
+    return false;
+}
+
+//---------------------------------------------------------------------------
 bool WriteFile_Write(size_t& Offset, file& File_Write, const buffer_base& Buffer)
 {
     auto Buffer_Size = Buffer.Size();

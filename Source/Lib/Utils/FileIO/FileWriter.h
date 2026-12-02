@@ -77,6 +77,9 @@ public:
     // File system metadata restored on a file created (or replaced) by a writer, with the base directory, the mode and the errors of this writer
     void                        WriteMetadata(const string& FileName, const file_metadata& FileMetadata);
 
+    // Directory and its missing parents in the base directory of this writer, error reported if it can not be created
+    bool                        MakeDirectory(const string& Name);
+
 private:
     // Actions
     void                        FrameCall(raw_frame* RawFrame);

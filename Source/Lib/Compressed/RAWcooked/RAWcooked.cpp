@@ -30,6 +30,7 @@ static const uint32_t Name_RawCookedSegment = 0x7273;    // "rs", RAWcooked Segm
 static const uint32_t Name_RawCookedAttachment = 0x7261; // "ra" RAWcooked Attachment part
 static const uint32_t Name_RawCookedTrack = 0x7274;      // "rt", RAWcooked Track part
 static const uint32_t Name_RawCookedBlock = 0x7262;      // "rb", RAWcooked BlockGroup part
+static const uint32_t Name_RawCookedDirectory = 0x7264;  // "rd", RAWcooked Directory part
 
 // File data
 static const uint32_t Name_RawCooked_BeforeData = 0x01;
@@ -612,7 +613,7 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
         // Track (or attachment) only
         if (!IsNotFirstFrame && !Params.IsContainer)
         {
-            Writer.Block_Begin(Params.IsAttachment ? Name_RawCookedAttachment : Name_RawCookedTrack);
+            Writer.Block_Begin(Params.IsDirectory ? Name_RawCookedDirectory : Params.IsAttachment ? Name_RawCookedAttachment : Name_RawCookedTrack);
             if (!Params.Unique && FirstFrame[(size_t)element::MaskFileName])
                 Writer.CompressableData(Name_RawCooked_MaskBaseFileName, TempBuffers[(size_t)element::MaskFileName]);
             if (!Params.Unique && FirstFrame[(size_t)element::MaskBefore])
@@ -659,7 +660,7 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
     }
 
     // Thread fence: ensure sequential execution in order of Index
-    if (!Params.IsAttachment)
+    if (!Params.IsAttachment && !Params.IsDirectory)
     {
         std::unique_lock<std::mutex> lock(Data_->ParseMutex);
         Data_->ParseCondition.wait(lock, [this, Index]() { return Data_->NextIndex == Index || Data_->Aborted; });
@@ -681,7 +682,7 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
     }
 
     // Thread fence: increment NextIndex and notify waiting threads
-    if (!Params.IsAttachment)
+    if (!Params.IsAttachment && !Params.IsDirectory)
     {
         {
             std::unique_lock<std::mutex> lock(Data_->ParseMutex);

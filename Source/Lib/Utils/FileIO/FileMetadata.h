@@ -16,10 +16,10 @@ using namespace std;
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-// File system metadata of a file (times, owner, permissions or attributes), stored in the reversibility data and restored when the file
-// is created by the decoding, as ZIP archivers (Info-ZIP zip and unzip) do:
+// File system metadata of a file or of a directory (times, owner, permissions or attributes), stored in the reversibility data and
+// restored when the file or the directory is created by the decoding, as ZIP archivers (Info-ZIP zip and unzip) do:
 // - modification and access times: stored and restored on all systems;
-// - creation time: stored when the system provides it, restored on Windows only (other systems have no API for setting it);
+// - creation time: stored when the system provides it, restored on Windows and macOS (other systems have no API for setting it);
 // - user and group (POSIX): stored, restored only on request (RestoreOwner, as "unzip -X") and on POSIX systems;
 // - permissions (POSIX mode bits, stored on POSIX systems): restored on POSIX systems without the set-user-ID, set-group-ID and sticky
 //   bits (as unzip without -K), and on Windows as the read-only attribute if the owner has no write permission;
