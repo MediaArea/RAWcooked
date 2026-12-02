@@ -34,23 +34,23 @@ static const uint32_t Name_RawCookedBlock = 0x7262;      // "rb", RAWcooked Bloc
 // File data
 static const uint32_t Name_RawCooked_BeforeData = 0x01;
 static const uint32_t Name_RawCooked_AfterData = 0x02;
-static const uint32_t Name_RawCooked_MaskBaseBeforeData = 0x03;     // In BlockGroup only
-static const uint32_t Name_RawCooked_MaskBaseAfterData = 0x04;      // In BlockGroup only
-static const uint32_t Name_RawCooked_MaskAdditionBeforeData = 0x03; // In Track only
-static const uint32_t Name_RawCooked_MaskAdditionAfterData = 0x04;  // In Track only
+static const uint32_t Name_RawCooked_MaskBaseBeforeData = 0x03;     // In Track only, mask
+static const uint32_t Name_RawCooked_MaskBaseAfterData = 0x04;      // In Track only, mask
+static const uint32_t Name_RawCooked_MaskAdditionBeforeData = 0x03; // In BlockGroup only, addition to the mask
+static const uint32_t Name_RawCooked_MaskAdditionAfterData = 0x04;  // In BlockGroup only, addition to the mask
 static const uint32_t Name_RawCooked_InData = 0x05;
-static const uint32_t Name_RawCooked_MaskBaseInData = 0x06;         // In BlockGroup only
-static const uint32_t Name_RawCooked_MaskAdditionInData = 0x06;     // In Track only
+static const uint32_t Name_RawCooked_MaskBaseInData = 0x06;         // In Track only, mask
+static const uint32_t Name_RawCooked_MaskAdditionInData = 0x06;     // In BlockGroup only, addition to the mask
 // File text metadata
 static const uint32_t Name_RawCooked_FileName = 0x10;
-static const uint32_t Name_RawCooked_MaskBaseFileName = 0x11;     // In BlockGroup only
-static const uint32_t Name_RawCooked_MaskAdditionFileName = 0x11; // In Track only
+static const uint32_t Name_RawCooked_MaskBaseFileName = 0x11;     // In Track only, mask
+static const uint32_t Name_RawCooked_MaskAdditionFileName = 0x11; // In BlockGroup only, addition to the mask
 // File stats
 static const uint32_t Name_RawCooked_FileHash = 0x20;
 // File number metadata
 static const uint32_t Name_RawCooked_FileSize = 0x30;
-static const uint32_t Name_RawCooked_MaskBaseFileSize = 0x31;     // In BlockGroup only
-static const uint32_t Name_RawCooked_MaskAdditionFileSize = 0x31; // In Track only
+static const uint32_t Name_RawCooked_MaskBaseFileSize = 0x31;     // In Track only, mask (not used)
+static const uint32_t Name_RawCooked_MaskAdditionFileSize = 0x31; // In BlockGroup only, addition to the mask (not used)
 // Global information
 static const uint32_t Name_RawCooked_LibraryName = 0x70;
 static const uint32_t Name_RawCooked_LibraryVersion = 0x71;
