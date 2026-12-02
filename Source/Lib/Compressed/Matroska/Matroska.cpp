@@ -840,7 +840,7 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_File
     auto& Name = Directories.back().Name;
     Name.assign((const char*)Output.Data(), Output.Size());
     FileName_FromStored(Name); // Written only by versions storing the names in UTF-8
-    DirectoryName_Sanitize(Name);
+    FileName_Sanitize(Name);
 }
 
 //---------------------------------------------------------------------------

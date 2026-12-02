@@ -31,6 +31,11 @@ string NarrowFileName(const wchar_t* FileName);
 bool FileName_LegacyToUTF8(string& Name);
 // Name stored in a file (reversibility data, hash file, Matroska attachment) to a file name
 void FileName_FromStored(string& Name);
+// Name of a file to write from a name stored in a file (reversibility data, Matroska attachment), relative and never out of the directory of the
+// package (a crafted file may have absolute names or directory traversals e.g. "../../file", https://snyk.io/research/zip-slip-vulnerability):
+// path separators at the beginning, empty, "." and ".." parts removed ("/" and, on Windows, "\\" as path separators), "/" as path separator,
+// characters not allowed in file names replaced by "_" on Windows (the name may differ from the source name, a limitation of the platform)
+void FileName_Sanitize(string& Name);
 // Name of a file which does not exist in the temporary directory of the system (Prefix, identifier of the process, Suffix), empty if no usable temporary directory
 string TempFileName(const string& Prefix, const string& Suffix);
 
