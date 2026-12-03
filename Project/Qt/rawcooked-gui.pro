@@ -2,6 +2,7 @@
 lessThan(QT_MAJOR_VERSION, 6):lessThan(QT_MINOR_VERSION, 15): error("Qt 5.15 or Qt 6 is needed, this qmake is the one of Qt $$QT_VERSION")
 
 QT += core gui widgets svg
+win32|macx: QT += network
 
 # On Windows the command line program is rawcooked.exe and both programs are in the same directory, with the FFmpeg they share
 win32 {
@@ -105,6 +106,7 @@ INCLUDEPATH += \
 # The user interface, then the library
 HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_About.h \
+    $$PWD/../../Source/GUI/Qt/GUI_FFmpeg.h \
     $$PWD/../../Source/GUI/Qt/GUI_Help.h \
     $$PWD/../../Source/GUI/Qt/GUI_Job.h \
     $$PWD/../../Source/GUI/Qt/GUI_License.h \
@@ -201,6 +203,7 @@ HEADERS += \
 SOURCES += \
     $$PWD/../../Source/GUI/Qt/App.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_About.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_FFmpeg.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Help.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Job.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_License.cpp \
