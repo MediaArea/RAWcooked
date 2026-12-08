@@ -24,6 +24,7 @@
 #include <vector>
 class base_wrapper;
 class frame_writer;
+struct ffmpeg_decode_failure;
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -106,6 +107,9 @@ struct decoders_stats
 
     // Called (if set) when the device of an FFmpeg decoder with Vulkan hardware decoding is selected (maybe from another thread, maybe several devices), with the index and the name of the Vulkan device and if it is a GPU (not a CPU implementation)
     void                        (*Vulkan_Selected)(size_t Device, const std::string& DeviceName, bool IsGPU) = nullptr;
+
+    // Called (if set) when an FFmpeg decoder which is not explicitly requested (e.g. auto decoder) is not used for the stream (maybe from another thread), with the reason: Vulkan device not available, or its first frame not decoded
+    void                        (*Decoder_NotUsed)(const ffmpeg_decode_failure& Failure) = nullptr;
     std::atomic<bool>           Vulkan_IsGPU{ true }; // False if the Vulkan devices are CPU implementations, set by the function called by Vulkan_Selected
 
     // Share of each decoder (e.g. "GPU 57% / CPU 43%") from counts of frames, empty if less than 2 decoders decoded frames

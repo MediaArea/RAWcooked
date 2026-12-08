@@ -30,6 +30,7 @@ extern "C"
 #include <libavutil/pixdesc.h>
 }
 #else
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 
@@ -49,6 +50,7 @@ extern "C"
 
 // libavutil/log.h
 #define AV_LOG_QUIET                        -8
+#define AV_LOG_ERROR                        16
 
 // libavutil/error.h
 #define AVERROR_INVALIDDATA                 (-(int)('I' | ('N' << 8) | ('D' << 16) | ((unsigned)'A' << 24)))
@@ -330,6 +332,7 @@ void                        av_frame_unref(AVFrame* frame);
 void                        av_freep(void* ptr);
 int                         av_hwdevice_ctx_create(AVBufferRef** device_ctx, int type, const char* device, AVDictionary* opts, int flags);
 int                         av_hwframe_transfer_data(AVFrame* dst, const AVFrame* src, int flags);
+void                        av_log_set_callback(void (*callback)(void*, int, const char*, va_list));
 void                        av_log_set_level(int level);
 void*                       av_mallocz(size_t size);
 const AVPixFmtDescriptor*   av_pix_fmt_desc_get(AVPixelFormat pix_fmt);
@@ -368,6 +371,7 @@ int                         avcodec_send_packet(AVCodecContext* avctx, const AVP
     _F(avutil,  av_freep) \
     _F(avutil,  av_hwdevice_ctx_create) \
     _F(avutil,  av_hwframe_transfer_data) \
+    _F(avutil,  av_log_set_callback) \
     _F(avutil,  av_log_set_level) \
     _F(avutil,  av_mallocz) \
     _F(avutil,  av_pix_fmt_desc_get) \

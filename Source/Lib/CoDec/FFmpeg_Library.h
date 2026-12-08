@@ -41,7 +41,16 @@ void FFmpeg_Library_Reset();
 
 // Indexes of the Vulkan devices to use if libraries are available: all discrete GPUs, else the first GPU, else the device used by default by FFmpeg if AllowCPU (a CPU implementation e.g. lavapipe), FFmpeg log is quiet after this call
 // Not needed if Vulkan is explicitly requested, any Vulkan device is used in that case
+// A failed detection (no Vulkan device) is not kept, the next calls try again a few times per run (see FFmpeg_Library_Reset()), with a wait between the tries if AllowCPU (Vulkan is wanted, e.g. the encoder just used it)
 std::vector<size_t> FFmpeg_Library_Vulkan(bool AllowCPU = false);
+
+// The last detection of the Vulkan devices failed, Error is set to the message of FFmpeg about it (maybe empty)
+bool FFmpeg_Library_VulkanDetectFailed(std::string& Error);
+
+// Last message of FFmpeg with the error level in the current thread, since the last call or FFmpeg_Library_LogClear(), empty if none
+// Available when FFmpeg log is quiet (see FFmpeg_Library_Vulkan()), else FFmpeg shows its messages itself
+void FFmpeg_Library_LogClear();
+std::string FFmpeg_Library_LogError();
 
 // Vulkan device explicitly requested and not available (e.g. no device with this index), known when the decoder which needs it creates it, (size_t)-1 if none
 void FFmpeg_Library_SetVulkanMissing(size_t Device);
@@ -64,10 +73,20 @@ struct ffmpeg_decode_failure
     size_t                      Decoders = 1; // Count of FFmpeg decoders with Vulkan used on this device
     size_t                      Frame = 0; // Index of the frame in its track
     bool                        ByInternal = true; // Decoder which decoded the frame again (FFmpeg_Library_AddDecoderDisabled()): our decoder, else the FFmpeg decoder on CPU
+    std::string                 Error; // Message of FFmpeg about the failure, maybe empty
+    enum class reason : unsigned char // For decoders_stats::Decoder_NotUsed
+    {
+        Frame,                  // Failed to decode its first frame
+        Setup,                  // Hardware decoding can not be set up on the device
+        Unsupported,            // Hardware decoding is not supported for this stream
+        Device,                 // Vulkan device not available (no decoder at all if Decoders is 0: the detection of the devices failed)
+    };
+    reason                      Reason = reason::Frame;
+    bool                        Other = false; // Another FFmpeg decoder with Vulkan is used on this device
 };
 void FFmpeg_Library_SetDecodeFailed(const ffmpeg_decode_failure& Failure);
 bool FFmpeg_Library_DecodeFailed(ffmpeg_decode_failure& Failure);
-std::string FFmpeg_Library_DecoderName(const ffmpeg_decode_failure& Failure); // e.g. "the FFmpeg ffv1_vulkan decoder on <device>", for messages
+std::string FFmpeg_Library_DecoderName(const ffmpeg_decode_failure& Failure); // e.g. "the FFmpeg ffv1_vulkan decoder on <device>" ("the second..." if Other), for messages
 
 // FFmpeg decoders which failed (issue of the decoder) to decode a keyframe, decoded again by another decoder, these FFmpeg decoders are not used for next frames
 // FFmpeg_Library_DecodersDisabled() returns them and forgets them
