@@ -14,9 +14,13 @@
 #endif
 #endif //RAWCOOKED_FFMPEG
 #include <atomic>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #if defined(_WIN32)
@@ -561,11 +565,56 @@ bool FFmpeg_Library_Load(string* Error)
 }
 
 //---------------------------------------------------------------------------
+static void Vulkan_Detect_Reset();
+
+//---------------------------------------------------------------------------
 void FFmpeg_Library_Reset()
 {
-    lock_guard<mutex> Lock(Load_Mutex);
-    Library_Path_Provided.clear();
-    Load_IsDone = Load_Result; // A failed load is not kept, loaded libraries can not be replaced
+    {
+        lock_guard<mutex> Lock(Load_Mutex);
+        Library_Path_Provided.clear();
+        Load_IsDone = Load_Result; // A failed load is not kept, loaded libraries can not be replaced
+    }
+    Vulkan_Detect_Reset(); // A failed detection of the Vulkan devices is not kept either
+}
+
+//***************************************************************************
+// Log
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+// FFmpeg log when it is quiet: nothing is shown, the last message with the error level of each thread is kept for our own messages
+// (a message may be sent in several parts, the last part ends with a new line)
+static thread_local string Log_Error;
+static void Log_Callback(void*, int Level, const char* Format, va_list Args)
+{
+    if (Level > AV_LOG_ERROR || !Format)
+        return;
+    char Buffer[1024];
+    auto Size = vsnprintf(Buffer, sizeof(Buffer), Format, Args);
+    if (Size <= 0)
+        return;
+    if ((size_t)Size >= sizeof(Buffer))
+        Size = (int)sizeof(Buffer) - 1;
+    if (!Log_Error.empty() && Log_Error.back() == '\n')
+        Log_Error.clear();
+    Log_Error.append(Buffer, (size_t)Size);
+}
+
+//---------------------------------------------------------------------------
+void FFmpeg_Library_LogClear()
+{
+    Log_Error.clear();
+}
+
+//---------------------------------------------------------------------------
+string FFmpeg_Library_LogError()
+{
+    string Result;
+    Result.swap(Log_Error);
+    while (!Result.empty() && (Result.back() == '\n' || Result.back() == '\r' || Result.back() == ' ' || Result.back() == '.' || Result.back() == '!'))
+        Result.pop_back();
+    return Result;
 }
 
 //***************************************************************************
@@ -668,15 +717,26 @@ static atomic<AVBufferRef*> Vulkan_Device(nullptr); // Default device created by
 // Vulkan device of FFmpeg (Index: index of the device in the list of devices, 0 for the default device), with imports of host memory for the downloads of decoded frames (no copy from an intermediate buffer):
 // FFmpeg avoids them by default with the NVIDIA driver as they are slow in some environments, but with frames reused by the decoder they are faster
 // (measured with NVIDIA RTX 3050 on Windows, 6464x4852 RGB 16-bit: GPU time per frame 266 ms instead of 284 ms, no CPU copy)
-static AVBufferRef* Vulkan_Device_Create(size_t Index)
+// Error: set if the creation fails, to the message of FFmpeg if its log is quiet, else to its error code
+static AVBufferRef* Vulkan_Device_Create(size_t Index, string* Error = nullptr)
 {
     TRACE_SCOPE("Vulkan device creation");
     AVBufferRef* Device = nullptr;
     AVDictionary* Options = nullptr;
     ffmpeg::av_dict_set(&Options, "avoid_host_import", "0", 0);
     auto Index_String = to_string(Index);
-    if (ffmpeg::av_hwdevice_ctx_create(&Device, AV_HWDEVICE_TYPE_VULKAN, Index ? Index_String.c_str() : nullptr, Options, 0) < 0)
+    FFmpeg_Library_LogClear();
+    auto Result = ffmpeg::av_hwdevice_ctx_create(&Device, AV_HWDEVICE_TYPE_VULKAN, Index ? Index_String.c_str() : nullptr, Options, 0);
+    if (Result < 0)
+    {
         Device = nullptr;
+        if (Error)
+        {
+            *Error = FFmpeg_Library_LogError();
+            if (Error->empty())
+                *Error = "FFmpeg error " + to_string(Result);
+        }
+    }
     ffmpeg::av_dict_free(&Options);
     return Device;
 }
@@ -697,41 +757,93 @@ static vulkan_device_info Vulkan_Info(vulkan_get_physical_device_properties GetP
 }
 
 //---------------------------------------------------------------------------
-// Vulkan devices, in the order of their index for FFmpeg, listed with the instance of the default device (empty if Vulkan is not available), this device is kept for the decoder (device creation is long)
-static const vector<vulkan_device_info>& Vulkan_Detect()
+// Vulkan devices, in the order of their index for FFmpeg, listed with the instance of the default device, this device is kept for the decoder (device creation is long)
+// Empty if the default device can not be created (Error is then set), or if it can not be queried (Error and Final are then set, another try would not change that)
+static vector<vulkan_device_info> Vulkan_Detect_Once(string& Error, bool& Final)
+{
+    vector<vulkan_device_info> Result;
+
+    // Default device, same as the one created by the decoder
+    auto Device = Vulkan_Device_Create(0, &Error);
+    if (!Device)
+        return Result;
+    Error.clear();
+    Vulkan_Device = Device;
+    auto Vulkan = (const vulkan_device_context*)((AVHWDeviceContext*)Device->data)->hwctx;
+    auto GetPhysicalDeviceProperties = Vulkan->get_proc_addr ? (vulkan_get_physical_device_properties)Vulkan->get_proc_addr(Vulkan->inst, "vkGetPhysicalDeviceProperties") : nullptr;
+    if (!GetPhysicalDeviceProperties)
+    {
+        Error = "Vulkan functions not found";
+        Final = true;
+        return Result;
+    }
+
+    // All devices
+    auto EnumeratePhysicalDevices = (vulkan_enumerate_physical_devices)Vulkan->get_proc_addr(Vulkan->inst, "vkEnumeratePhysicalDevices");
+    uint32_t Count = 0;
+    if (EnumeratePhysicalDevices && EnumeratePhysicalDevices(Vulkan->inst, &Count, nullptr) >= 0 && Count)
+    {
+        vector<void*> PhysicalDevices(Count);
+        if (EnumeratePhysicalDevices(Vulkan->inst, &Count, PhysicalDevices.data()) >= 0)
+            for (uint32_t i = 0; i < Count; i++)
+                Result.push_back(Vulkan_Info(GetPhysicalDeviceProperties, PhysicalDevices[i]));
+    }
+    if (Result.empty())
+        Result.push_back(Vulkan_Info(GetPhysicalDeviceProperties, Vulkan->phys_dev)); // Default device only
+    return Result;
+}
+
+//---------------------------------------------------------------------------
+// Detected Vulkan devices, never modified once there is a device
+// A failed detection is not kept (the default device may be available later, e.g. the driver was busy), it is done again by the next calls, up to a count of tries per run (a failing creation may be long)
+static mutex Vulkan_Detect_Mutex;
+static vector<vulkan_device_info>& Vulkan_Devices = *new vector<vulkan_device_info>; // Not destroyed, used until the end
+static string& Vulkan_Detect_Error = *new string; // Of the last failed detection
+static size_t Vulkan_Detect_Tries = 0;
+static const size_t Vulkan_Detect_Tries_Max = 4;
+
+//---------------------------------------------------------------------------
+static void Vulkan_Detect_Reset()
+{
+    lock_guard<mutex> Lock(Vulkan_Detect_Mutex);
+    Vulkan_Detect_Tries = 0;
+}
+
+//---------------------------------------------------------------------------
+// Vulkan devices (empty if Vulkan is not available), detected if not already done
+// Wait: all the remaining tries are done now if the detection fails, with a wait before each of them
+static const vector<vulkan_device_info>& Vulkan_Detect(bool Wait = false)
 {
     static const vector<vulkan_device_info> None;
     if (!FFmpeg_Library_Load())
         return None; // Not kept, the libraries may be loaded later (see FFmpeg_Library_Reset())
-    static const vector<vulkan_device_info> Devices = []() -> vector<vulkan_device_info> // Once, thread safe
+    lock_guard<mutex> Lock(Vulkan_Detect_Mutex);
+    for (;;)
     {
-        vector<vulkan_device_info> Result;
+        if (!Vulkan_Devices.empty())
+            return Vulkan_Devices;
+        if (Vulkan_Detect_Tries >= Vulkan_Detect_Tries_Max)
+            return None;
+        if (Wait && Vulkan_Detect_Tries)
+            this_thread::sleep_for(chrono::milliseconds(125 << Vulkan_Detect_Tries));
+        Vulkan_Detect_Tries++;
+        auto Final = false;
+        Vulkan_Devices = Vulkan_Detect_Once(Vulkan_Detect_Error, Final);
+        if (Final)
+            Vulkan_Detect_Tries = Vulkan_Detect_Tries_Max;
+        if (!Wait && Vulkan_Devices.empty())
+            return None;
+    }
+}
 
-        // Default device, same as the one created by the decoder
-        auto Device = Vulkan_Device_Create(0);
-        if (!Device)
-            return Result;
-        Vulkan_Device = Device;
-        auto Vulkan = (const vulkan_device_context*)((AVHWDeviceContext*)Device->data)->hwctx;
-        auto GetPhysicalDeviceProperties = Vulkan->get_proc_addr ? (vulkan_get_physical_device_properties)Vulkan->get_proc_addr(Vulkan->inst, "vkGetPhysicalDeviceProperties") : nullptr;
-        if (!GetPhysicalDeviceProperties)
-            return Result;
-
-        // All devices
-        auto EnumeratePhysicalDevices = (vulkan_enumerate_physical_devices)Vulkan->get_proc_addr(Vulkan->inst, "vkEnumeratePhysicalDevices");
-        uint32_t Count = 0;
-        if (EnumeratePhysicalDevices && EnumeratePhysicalDevices(Vulkan->inst, &Count, nullptr) >= 0 && Count)
-        {
-            vector<void*> PhysicalDevices(Count);
-            if (EnumeratePhysicalDevices(Vulkan->inst, &Count, PhysicalDevices.data()) >= 0)
-                for (uint32_t i = 0; i < Count; i++)
-                    Result.push_back(Vulkan_Info(GetPhysicalDeviceProperties, PhysicalDevices[i]));
-        }
-        if (Result.empty())
-            Result.push_back(Vulkan_Info(GetPhysicalDeviceProperties, Vulkan->phys_dev)); // Default device only
-        return Result;
-    }();
-    return Devices;
+//---------------------------------------------------------------------------
+bool FFmpeg_Library_VulkanDetectFailed(string& Error)
+{
+    lock_guard<mutex> Lock(Vulkan_Detect_Mutex);
+    if (!Vulkan_Devices.empty() || !Vulkan_Detect_Tries)
+        return false;
+    Error = Vulkan_Detect_Error;
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -742,12 +854,13 @@ vector<size_t> FFmpeg_Library_Vulkan(bool AllowCPU)
     static const bool Quiet = [] // Once, before the detection
     {
         ffmpeg::av_log_set_level(AV_LOG_QUIET); // No message if Vulkan is not available, or if the decoding fails later (the caller falls back to our decoder)
+        ffmpeg::av_log_set_callback(Log_Callback); // Errors are kept for our messages
         return true;
     }();
     (void)Quiet;
 
     // All discrete GPUs, else the first GPU (e.g. an integrated GPU, sharing the memory and the power with the CPU), else the default device if a CPU implementation is allowed
-    const auto& Devices = Vulkan_Detect();
+    const auto& Devices = Vulkan_Detect(AllowCPU);
     vector<size_t> Result;
     for (size_t i = 0; i < Devices.size(); i++)
         if (Devices[i].Type == Vulkan_PhysicalDeviceType_DiscreteGpu)
@@ -906,7 +1019,7 @@ string FFmpeg_Library_DecoderName(const ffmpeg_decode_failure& Failure)
 {
     if (!Failure.Vulkan)
         return "the FFmpeg ffv1 decoder";
-    return "the FFmpeg ffv1_vulkan decoder on " + (Failure.Name.empty() ? "the Vulkan device with index " + to_string(Failure.Device) : Failure.Name);
+    return string(Failure.Other ? "the second" : "the") + " FFmpeg ffv1_vulkan decoder on " + (Failure.Name.empty() ? "the Vulkan device with index " + to_string(Failure.Device) : Failure.Name);
 }
 
 //---------------------------------------------------------------------------
@@ -959,6 +1072,23 @@ void FFmpeg_Library_Reset()
 vector<size_t> FFmpeg_Library_Vulkan(bool)
 {
     return vector<size_t>();
+}
+
+//---------------------------------------------------------------------------
+bool FFmpeg_Library_VulkanDetectFailed(string&)
+{
+    return false;
+}
+
+//---------------------------------------------------------------------------
+void FFmpeg_Library_LogClear()
+{
+}
+
+//---------------------------------------------------------------------------
+string FFmpeg_Library_LogError()
+{
+    return string();
 }
 
 //---------------------------------------------------------------------------

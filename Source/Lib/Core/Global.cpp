@@ -205,7 +205,7 @@ bool global::CheckFFmpeg(bool IsCompressed)
     if (FFmpeg_Library_DecodeFailed(Failure))
     {
         auto Decoder = Failure.Device ? "vulkan" + to_string(Failure.Device) : string("vulkan");
-        FFmpeg_Error = "Error: " + FFmpeg_Library_DecoderName(Failure) + " failed to decode the frame " + to_string(Failure.Frame + 1) + ",\n"
+        FFmpeg_Error = "Error: " + FFmpeg_Library_DecoderName(Failure) + " failed to decode the frame " + to_string(Failure.Frame + 1) + (Failure.Error.empty() ? string() : " (" + Failure.Error + ')') + ",\n"
                        "       which no other decoder can decode again (not a keyframe, or no other\n"
                        "       decoder for it), decoding is stopped. It may be an issue of this\n"
                        "       decoder" + (Failure.Vulkan ? string(" (e.g. of the ") + (Failure.IsGPU ? "GPU or of its driver" : "Vulkan implementation") + ')' : string()) + " or of the file, test with\n"

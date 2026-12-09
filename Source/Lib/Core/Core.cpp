@@ -67,6 +67,39 @@ static void Stats_VulkanSelected(size_t Device, const string& DeviceName, bool I
 }
 
 //---------------------------------------------------------------------------
+// FFmpeg decoder which is not explicitly requested (e.g. auto decoder) not used, with the reason, so a slow decoding without GPU is explained
+// The missing Vulkan device is shown once per run, a decoder once per track
+static bool Stats_NoDevice_IsShown = false;
+static void Stats_DecoderNotUsed(const ffmpeg_decode_failure& Failure)
+{
+    lock_guard<mutex> Lock(Stats_Mutex);
+    string Info;
+    if (Failure.Reason == ffmpeg_decode_failure::reason::Device && !Failure.Decoders)
+    {
+        if (Stats_NoDevice_IsShown)
+            return;
+        Stats_NoDevice_IsShown = true;
+        Info = "Info: no GPU used for decoding (Vulkan device not available";
+    }
+    else
+    {
+        Info = "Info: " + FFmpeg_Library_DecoderName(Failure) + " is not used (";
+        switch (Failure.Reason)
+        {
+        case ffmpeg_decode_failure::reason::Device: Info += "Vulkan device not available"; break;
+        case ffmpeg_decode_failure::reason::Setup: Info += "it can not be initialized"; break;
+        case ffmpeg_decode_failure::reason::Unsupported: Info += "it does not support this stream"; break;
+        default: Info += "it failed to decode its first frame";
+        }
+    }
+    if (!Failure.Error.empty())
+        Info += ": " + Failure.Error;
+    Info += ").";
+    cerr << "                                                            \r"; // Clean up the progress indicator
+    cerr << Info << '\n' << endl;
+}
+
+//---------------------------------------------------------------------------
 // Speed compared to the duration of the content, else frames per second if the duration of the content is unknown, else duration
 static string Stats_Speed(size_t Frames, double Content_Seconds, double Seconds)
 {
@@ -868,7 +901,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             Global.FFmpeg_Error.clear();
             if (!Global.Quiet || Global.Log)
             {
-                auto Info = "\nInfo: " + FFmpeg_Library_DecoderName(Failure) + " failed to decode the frame " + to_string(Failure.Frame + 1) + ",\n      checking again with "
+                auto Info = "\nInfo: " + FFmpeg_Library_DecoderName(Failure) + " failed to decode the frame " + to_string(Failure.Frame + 1) + (Failure.Error.empty() ? string() : " (" + Failure.Error + ')') + ",\n      checking again with "
                           + (Failure.Decoders > 1 ? to_string(Failure.Decoders - 1) : string("no")) + " vulkan decoder on this device.\n";
                 if (!Global.Quiet)
                     cerr << Info;
@@ -976,7 +1009,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     string Info;
     for (const auto& Disabled : FFmpeg_Library_DecodersDisabled())
         if (!Global.Quiet || Global.Log)
-            Info += "\nInfo: " + FFmpeg_Library_DecoderName(Disabled) + " failed to decode the frame " + to_string(Disabled.Frame + 1)
+            Info += "\nInfo: " + FFmpeg_Library_DecoderName(Disabled) + " failed to decode the frame " + to_string(Disabled.Frame + 1) + (Disabled.Error.empty() ? string() : " (" + Disabled.Error + ')')
                   + ",\n      decoded by the " + (Disabled.ByInternal ? "internal" : "FFmpeg ffv1") + " decoder, this decoder was not used for next frames.";
     if (ParseInfo.IsDetected && !DoesNotHaveReversibility)
     {
@@ -1146,8 +1179,10 @@ int core::Run(const char* argv[], int argc)
     {
         lock_guard<mutex> Lock(Stats_Mutex);
         Stats_Vulkan_Devices.clear();
+        Stats_NoDevice_IsShown = false;
     }
     DecodersStats.Vulkan_Selected = Global.ShowStats ? Stats_VulkanSelected : nullptr;
+    DecodersStats.Decoder_NotUsed = !Global.Quiet && (Global.ShowStats || Global.Actions[Action_VulkanEncoder]) ? Stats_DecoderNotUsed : nullptr; // Also without the stats if the GPU is used by the encoder: the check after the encoding is expected to use it
     FFmpeg_Library_SetVulkanMissing((size_t)-1);
 
     // Analyze input

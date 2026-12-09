@@ -126,6 +126,7 @@ struct hybrid_job
     bool                        First = false; // First frame for an FFmpeg decoder, decoded by the fallback decoder if this decoder fails
     bool                        Backup = false; // Keyframe for an FFmpeg decoder, decoded by the fallback decoder (our decoder, or the FFmpeg decoder on CPU for an FFmpeg decoder with Vulkan) if this decoder fails (issue of the decoder)
     size_t                      Backup_Of = (size_t)-1; // FFmpeg decoder which failed to decode this keyframe, decoded by the fallback decoder
+    std::string                 Backup_Error; // Message of FFmpeg about this failure
 };
 
 //---------------------------------------------------------------------------
@@ -173,6 +174,8 @@ struct ffv1_frame_hybrid_private
     bool                        Vulkan_IsGPU[Decoder_Max] = {}; // Device is a GPU (not a CPU implementation), for the first decoder on the device
     bool                        Vulkan_Announced[Decoder_Max] = {}; // Device announced as selected after the first frame decoded with it (not if the decoder can not use it), by the transfer thread
     bool                        Vulkan_Decoded[Decoder_Max] = {}; // A frame was decoded with the device, for the first decoder on the device, else the device is kept instead of being released (see FFmpeg_Library_VulkanKeep())
+    bool                        Vulkan_NoDevice[Decoder_Max] = {}; // The device could not be created
+    std::string                 Vulkan_NoDevice_Error[Decoder_Max]; // Message of FFmpeg about it
 
     // Jobs
     std::deque<hybrid_job*>     Transfer_Jobs[Decoder_Max]; // Decoded by FFmpeg decoders, in decoding order
@@ -256,7 +259,8 @@ struct ffv1_frame_hybrid_private
     ffv1_frame_ffmpeg* Decoder_New(size_t i);
     void Vulkan_Keep(size_t i);
     size_t Vulkan_Decoders(size_t i);
-    ffmpeg_decode_failure Decoder_Failure(size_t i, const hybrid_job* Job);
+    ffmpeg_decode_failure Decoder_Failure(size_t i, const hybrid_job* Job, const std::string& Error);
+    void Decoder_NotUsed(size_t i, const hybrid_job* Job, const std::string& Error);
     void Backup_End(hybrid_job* Job, bool Error);
     void Run(size_t i);
     void Transfer(size_t i);
@@ -286,7 +290,15 @@ ffv1_frame_ffmpeg* ffv1_frame_hybrid_private::Decoder_New(size_t i)
             Device = FFmpeg[First]->VulkanDevice();
     }
     if (!Device)
+    {
+        FFmpeg_Library_LogClear();
         Device = FFmpeg_Library_VulkanDevice(Vulkan_Device[i]);
+        if (!Device)
+        {
+            Vulkan_NoDevice[i] = true;
+            Vulkan_NoDevice_Error[i] = FFmpeg_Library_LogError();
+        }
+    }
     if (!Device && Vulkan_Required[i])
         FFmpeg_Library_SetVulkanMissing(Vulkan_Device[i]); // The caller stops
     auto Decoder = new ffv1_frame_ffmpeg(Pools[i], true, Device);
@@ -327,8 +339,8 @@ size_t ffv1_frame_hybrid_private::Vulkan_Decoders(size_t i)
 }
 
 //---------------------------------------------------------------------------
-// Failure of an FFmpeg decoder to decode the frame of the job, Mutex must be locked
-ffmpeg_decode_failure ffv1_frame_hybrid_private::Decoder_Failure(size_t i, const hybrid_job* Job)
+// Failure of an FFmpeg decoder to decode the frame of the job (Error: message of FFmpeg about it), Mutex must be locked
+ffmpeg_decode_failure ffv1_frame_hybrid_private::Decoder_Failure(size_t i, const hybrid_job* Job, const std::string& Error)
 {
     ffmpeg_decode_failure Failure;
     Failure.Vulkan = i >= Decoder_Vulkan;
@@ -339,9 +351,37 @@ ffmpeg_decode_failure ffv1_frame_hybrid_private::Decoder_Failure(size_t i, const
         Failure.IsGPU = Vulkan_IsGPU[Vulkan_First[i]];
         Failure.Decoders = Vulkan_Decoders(i);
     }
-    Failure.Frame = Job->Frame->Index;
+    if (Job->Frame)
+        Failure.Frame = Job->Frame->Index;
     Failure.ByInternal = Fallback == Decoder_Ours;
+    Failure.Error = Error;
     return Failure;
+}
+
+//---------------------------------------------------------------------------
+// FFmpeg decoder which is not explicitly requested can not decode its first frame, it is not used for the stream: the reason is given to the caller, Mutex must be locked
+void ffv1_frame_hybrid_private::Decoder_NotUsed(size_t i, const hybrid_job* Job, const std::string& Error)
+{
+    if (!DecodersStats.Decoder_NotUsed)
+        return;
+    auto Failure = Decoder_Failure(i, Job, Error);
+    if (Failure.Vulkan)
+    {
+        Failure.Other = Vulkan_First[i] != i;
+        if (Vulkan_NoDevice[i])
+        {
+            Failure.Reason = ffmpeg_decode_failure::reason::Device;
+            Failure.Error = Vulkan_NoDevice_Error[i];
+        }
+        else if (FFmpeg[i])
+            switch (FFmpeg[i]->VulkanIssue())
+            {
+            case ffv1_frame_ffmpeg::vulkan_issue::Setup: Failure.Reason = ffmpeg_decode_failure::reason::Setup; break;
+            case ffv1_frame_ffmpeg::vulkan_issue::Unsupported: Failure.Reason = ffmpeg_decode_failure::reason::Unsupported; break;
+            default:;
+            }
+    }
+    DecodersStats.Decoder_NotUsed(Failure);
 }
 
 //---------------------------------------------------------------------------
@@ -362,7 +402,7 @@ void ffv1_frame_hybrid_private::Backup_End(hybrid_job* Job, bool Error)
     Disabled[Failed_Decoder] = true; // Stays busy
     if (Failed_Decoder >= Decoder_Vulkan)
         Failed[Failed_Decoder] = true;
-    FFmpeg_Library_AddDecoderDisabled(Decoder_Failure(Failed_Decoder, Job));
+    FFmpeg_Library_AddDecoderDisabled(Decoder_Failure(Failed_Decoder, Job, Job->Backup_Error));
 }
 
 //---------------------------------------------------------------------------
@@ -442,6 +482,7 @@ void ffv1_frame_hybrid_private::Run(size_t i)
         auto Crc_Error = false; // A slice has a wrong CRC (issue of the frame, not of the decoder)
         bool Invalid; // Issue of the frame (invalid content, or wrong slice CRC), not of the decoder: the frame is reported and this decoder decodes next frames
         bool Backup; // Keyframe this FFmpeg decoder failed to decode (issue of the decoder), the frame is decoded by the fallback decoder and this decoder is not used for next frames if the fallback decoder decodes it
+        std::string Error_Text; // Message of FFmpeg about the failure, if its log is quiet
         {
             TRACE_SCOPE(Job->WarmUp ? Names[i].WarmUp : Names[i].Decode, Job->Frame ? Job->Frame->Index : (size_t)-1);
             if (!Decoder)
@@ -453,7 +494,10 @@ void ffv1_frame_hybrid_private::Run(size_t i)
                     Decoder->OutOfBand(Extradata.data(), Extradata.size());
             }
             Decoder->RawFrame_Index = Job->Frame ? Job->Frame->Index : (size_t)-1;
+            FFmpeg_Library_LogClear();
             Error = Decoder->Decode(Job->Packet, Job->Packet_Size);
+            if (Error)
+                Error_Text = FFmpeg_Library_LogError();
             if (Error && Vulkan_Required[i])
             {
                 // Explicitly requested, the caller stops if hardware decoding with Vulkan is not possible (issue of the decoder, not of the frame), else our decoder decodes the frames
@@ -485,7 +529,7 @@ void ffv1_frame_hybrid_private::Run(size_t i)
         if (Error && !Missing && !Redo_ && !Backup && !Invalid && !Job->WarmUp)
         {
             // Issue of the decoder with a frame which can not be decoded again by another decoder (not a keyframe, or no fallback decoder for it), the caller stops (e.g. the check is done again with less FFmpeg decoders with Vulkan)
-            FFmpeg_Library_SetDecodeFailed(Decoder_Failure(i, Job));
+            FFmpeg_Library_SetDecodeFailed(Decoder_Failure(i, Job, Error_Text));
             Missing = true;
         }
         Backup_End(Job, Error || Crc_Error); // If this decoder is the fallback decoder of an FFmpeg decoder with Vulkan which failed to decode this frame
@@ -517,10 +561,14 @@ void ffv1_frame_hybrid_private::Run(size_t i)
             {
                 // FFmpeg decoder stays busy until the fallback decoder decodes the frame (then not used for next frames if the fallback decoder decodes it)
                 Job->Backup_Of = i;
+                Job->Backup_Error = Error_Text;
                 Backup_Waiting[i] = true;
             }
             else
+            {
                 Disabled[i] = true; // FFmpeg decoder stays busy
+                Decoder_NotUsed(i, Job, Error_Text);
+            }
             Job->First = false;
             Job->Backup = false;
             Redo.push_back(Job);
@@ -530,11 +578,15 @@ void ffv1_frame_hybrid_private::Run(size_t i)
         }
         else if (Job->WarmUp)
         {
-            Job_Free(Job);
             if (Error)
+            {
                 Disabled[i] = true; // FFmpeg decoder stays busy
+                if (!Missing)
+                    Decoder_NotUsed(i, Job, Error_Text);
+            }
             else
                 Busy[i] = false;
+            Job_Free(Job);
         }
         else
         {
@@ -628,6 +680,7 @@ void ffv1_frame_hybrid_private::Job_Free(hybrid_job* Job)
     Job->First = false;
     Job->Backup = false;
     Job->Backup_Of = (size_t)-1;
+    Job->Backup_Error.clear();
     Jobs_Free.push_back(Job);
 }
 

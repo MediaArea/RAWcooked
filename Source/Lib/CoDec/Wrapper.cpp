@@ -498,6 +498,15 @@ base_wrapper* CreateWrapper(format Format, ThreadPool* Pool, bool UseInternalDec
             UseInternalDecoder = true;
             UseFFmpegDecoder = false;
             auto Devices = FFmpeg_Library_Vulkan(AllowVulkanCPU);
+            if (Devices.empty() && DecodersStats.Decoder_NotUsed)
+            {
+                // No Vulkan device at all (not if there is only a CPU implementation which is not allowed), our decoder only
+                ffmpeg_decode_failure Failure;
+                Failure.Reason = ffmpeg_decode_failure::reason::Device;
+                Failure.Decoders = 0;
+                if (FFmpeg_Library_VulkanDetectFailed(Failure.Error))
+                    DecodersStats.Decoder_NotUsed(Failure);
+            }
             auto Max = [](size_t Device)
             {
                 auto Limit = AutoDecoder_VulkanMax.find(Device);
