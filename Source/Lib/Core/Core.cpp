@@ -1525,8 +1525,7 @@ int core::Run(const char* argv[], int argc)
             // Configure for a 2nd pass
             auto FileOpenName = Global.OutputFileName;
             ParseInfo.Name = NULL;
-            if (!Global.Actions[Action_Hash]) // If hashes are present in the file, output is checked by using hashes
-                Global.OutputFileName_IsProvided = true;
+            Global.OutputFileName_IsProvided = !Global.Actions[Action_Hash]; // If hashes are present in the file, output is checked by using hashes, the source files are not read again (also if the name of the output file was provided)
 
             // Remove the part of the input already in RAWcooked file data (file names are stored from Path_Pos_Global)
             Global.OutputFileName = Global.Inputs[0].substr(0, Global.Path_Pos_Global);
