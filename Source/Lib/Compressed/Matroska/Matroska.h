@@ -245,6 +245,8 @@ private:
     void                        RejectIncompatibleVersions();
     void                        Reject(matroska_issue::undecodable::code Code);
     bool                        UnknownSize(uint64_t Name, uint64_t Size);
+    void                        BiggerSize();
+    bool                        BiggerSize_IsReported = false;
     void                        End();
     input_base_uncompressed_compound* InitOutput_Find();
     input_base_uncompressed_compound* InitOutput(input_base_uncompressed_compound* PotentialParser, raw_frame::flavor Flavor);
