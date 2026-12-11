@@ -12,6 +12,7 @@
 //---------------------------------------------------------------------------
 #include "Lib/Utils/RawFrame/RawFrame.h"
 #include "Lib/Utils/FileIO/FileIO.h"
+#include "Lib/Utils/FileIO/FileMetadata.h"
 #include <bitset>
 class matroska;
 struct file_output;
@@ -61,12 +62,23 @@ public:
         IsNotEnd,
         NoWrite,
         NoOutputCheck,
+        RestoreOwner, // User and group of the file system metadata are restored (POSIX)
         mode_Max,
     };
     bitset<mode_Max>            Mode;
     string                      OutputFileName;
+    file_metadata               Metadata; // File system metadata restored on the file when it is created (or replaced) and closed by this writer
     input_base_uncompressed_compound* Compound = nullptr;
     size_t                      Hash_Batch = 0; // Count of frames hashed at the same time by other threads, the hash may wait for them (lower CPU usage), 0 if no wait
+
+    // Info
+    bool                        IsWritten = false; // The file was created (or replaced) and closed by this writer
+
+    // File system metadata restored on a file created (or replaced) by a writer, with the base directory, the mode and the errors of this writer
+    void                        WriteMetadata(const string& FileName, const file_metadata& FileMetadata);
+
+    // Directory and its missing parents in the base directory of this writer, error reported if it can not be created
+    bool                        MakeDirectory(const string& Name);
 
 private:
     // Actions

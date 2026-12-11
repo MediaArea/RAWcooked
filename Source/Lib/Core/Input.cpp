@@ -438,8 +438,8 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files);
-void DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, bool IsHidden, vector<FileEntry>& Files, int IsDirFromFileRead, uintmax_t FileSize = 0)
+void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs);
+void DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, bool IsHidden, vector<FileEntry>& Files, vector<DirEntry>* Dirs, int IsDirFromFileRead, uintmax_t FileSize = 0)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
@@ -454,16 +454,26 @@ void DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, bool IsHidden
             IsDirFromFileRead = IsDir(File_Name_Complete.c_str());
 #endif
         if (IsDirFromFileRead != 0)
-            DetectSequence_FromDir(File_Name_Complete.c_str(), Files);
+            DetectSequence_FromDir(File_Name_Complete.c_str(), Files, Dirs);
         else if (!IsHidden && (File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29))
             Files.push_back({File_Name_Complete, FileSize});
     }
 }
 
 //---------------------------------------------------------------------------
-void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files)
+void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs)
 {
     string Dir_Name2 = Dir_Name;
+
+    // Directory, with its file system metadata read before the listing of its content (access time)
+    if (Dirs)
+    {
+        auto Name = Dir_Name2;
+        while (Name.size() > 1 && (Name.back() == '/' || Name.back() == PathSeparator))
+            Name.pop_back();
+        Dirs->push_back({Name, {}});
+        Dirs->back().Metadata.Read(Name);
+    }
 
     #if defined(_WIN32) || defined(_WINDOWS)
         if (Dir_Name2[Dir_Name2.size() - 1] != '/' && Dir_Name2[Dir_Name2.size() - 1] != '\\')
@@ -475,7 +485,7 @@ void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files)
 
         do {
             uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-            DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN, Files, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize);
+            DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN, Files, Dirs, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize);
         }
         while (FindNextFileW(hFind, &FindFileData));
 
@@ -500,7 +510,7 @@ void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files)
             {
                 isDir = -1; // Unknown, will be determined later
             }
-            DetectSequence_FromDir_Sub(Dir_Name2, File_Name, DirEnt->d_name[0]=='.', Files, isDir);
+            DetectSequence_FromDir_Sub(Dir_Name2, File_Name, DirEnt->d_name[0]=='.', Files, Dirs, isDir);
         }
 
         closedir(Dir);
@@ -527,7 +537,7 @@ int input::AnalyzeInputs(global& Global)
             }
             Global.HasAtLeastOneDir = true;
 
-            DetectSequence_FromDir(Global.Inputs[i].c_str(), Files);
+            DetectSequence_FromDir(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr);
         }
         else
         {

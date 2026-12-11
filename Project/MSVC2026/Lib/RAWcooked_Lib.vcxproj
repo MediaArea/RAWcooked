@@ -200,6 +200,7 @@
     <ClInclude Include="..\..\..\Source\Lib\CoDec\FFV1\Transform\FFV1_Transform_JPEG2000RCT.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileChecker.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileIO.h" />
+    <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileMetadata.h" />
     <ClInclude Include="..\..\..\Source\Lib\Uncompressed\HashSum\HashSum.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileWriter.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.h" />
@@ -277,6 +278,7 @@
     <ClCompile Include="..\..\..\Source\Lib\CoDec\FFV1\FFV1_Slice.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileChecker.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileIO.cpp" />
+    <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileMetadata.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\HashSum\HashSum.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileWriter.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.cpp" />

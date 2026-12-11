@@ -1252,6 +1252,58 @@ int filemap::Close()
 }
 
 //---------------------------------------------------------------------------
+// Parent directories of Name (the parts before each path separator), true if they exist
+static bool CreateParentDirectories(const string& Name)
+{
+    size_t i = 0;
+    #if defined(_WIN32) || defined(_WINDOWS)
+    // Root of UNC and Win32 namespace paths (\\server\share, \\?\C:, \\?\UNC\server\share) is not a directory to create, the creation starts after it
+    auto IsSeparator = [&](size_t Pos) { return Name[Pos] == '\\' || Name[Pos] == '/'; };
+    if (Name.size() > 4 && IsSeparator(0) && IsSeparator(1))
+    {
+        size_t Root_Count;
+        if ((Name[2] == '?' || Name[2] == '.') && IsSeparator(3))
+        {
+            i = 3;
+            Root_Count = (Name.size() > 7 && !_strnicmp(Name.c_str() + 4, "UNC", 3) && IsSeparator(7)) ? 3 : 1; // \\?\UNC\server\share or \\?\C:
+        }
+        else
+        {
+            i = 1;
+            Root_Count = 2; // \\server\share
+        }
+        while (Root_Count-- && i != (size_t)-1)
+            i = Name.find_first_of("/\\", i + 1);
+        if (i == (size_t)-1)
+            i = Name.size(); // Only the root, nothing to create
+    }
+    #endif
+    for (;;)
+    {
+        i = Name.find_first_of("/\\", i + 1);
+        if (i == (size_t)-1)
+            break;
+        string t = Name.substr(0, i);
+        if (access(t.c_str(), 0))
+        {
+            #if defined(_WIN32) || defined(_WINDOWS)
+            if (mkdir(t.c_str()) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
+            #else
+            if (mkdir(t.c_str(), S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
+            #endif
+                return false;
+        }
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool file::CreateDirectories(const string& Name)
+{
+    return CreateParentDirectories(Name + '/');
+}
+
+//---------------------------------------------------------------------------
 // file
 
 file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate)
@@ -1273,47 +1325,10 @@ file::return_value file::Open_WriteMode(const string& BaseDirectory, const strin
     if (P == -1)
 #endif
     {
-        size_t i = 0;
-        #if defined(_WIN32) || defined(_WINDOWS)
-        // Root of UNC and Win32 namespace paths (\\server\share, \\?\C:, \\?\UNC\server\share) is not a directory to create, the creation starts after it
-        auto IsSeparator = [&](size_t Pos) { return FullName[Pos] == '\\' || FullName[Pos] == '/'; };
-        if (FullName.size() > 4 && IsSeparator(0) && IsSeparator(1))
+        if (!CreateParentDirectories(FullName))
         {
-            size_t Root_Count;
-            if ((FullName[2] == '?' || FullName[2] == '.') && IsSeparator(3))
-            {
-                i = 3;
-                Root_Count = (FullName.size() > 7 && !_strnicmp(FullName.c_str() + 4, "UNC", 3) && IsSeparator(7)) ? 3 : 1; // \\?\UNC\server\share or \\?\C:
-            }
-            else
-            {
-                i = 1;
-                Root_Count = 2; // \\server\share
-            }
-            while (Root_Count-- && i != (size_t)-1)
-                i = FullName.find_first_of("/\\", i + 1);
-            if (i == (size_t)-1)
-                i = FullName.size(); // Only the root, nothing to create
-        }
-        #endif
-        for (;;)
-        {
-            i = FullName.find_first_of("/\\", i + 1);
-            if (i == (size_t)-1)
-                break;
-            string t = FullName.substr(0, i);
-            if (access(t.c_str(), 0))
-            {
-                #if defined(_WIN32) || defined(_WINDOWS)
-                if (mkdir(t.c_str()) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
-                #else
-                if (mkdir(t.c_str(), S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
-                #endif
-                {
-                    Private = (void*)-1;
-                    return Error_CreateDirectory;
-                }
-            }
+            Private = (void*)-1;
+            return Error_CreateDirectory;
         }
 #if defined(_WIN32) || defined(_WINDOWS)
         P = CreateFileW(WideFileName(FullName).c_str(), GENERIC_WRITE, 0, 0, CreationDisposition, FILE_ATTRIBUTE_NORMAL, 0);

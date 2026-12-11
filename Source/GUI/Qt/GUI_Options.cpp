@@ -464,6 +464,18 @@ static const gui_option Options_List[] =
         "--rawcooked-file-name %1",
         "", E, Empty_Name,
     },
+    #if !defined(_WIN32) && !defined(_WINDOWS)
+    {
+        "RestoreOwner", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Restore the user and group of the decoded files (--restore-owner)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "The files created by a decoding get the user and the group of the original files, if the Matroska file contains them. "
+        "It usually needs administrator rights. "
+        "The times and the permissions of the files and directories are always restored."),
+        gui_option::Type_Bool,
+        "--restore-owner|",
+        "0", D, nullptr,
+    },
+    #endif
     {
         "More", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Other command line options"),
         QT_TRANSLATE_NOOP("GUI_Options",

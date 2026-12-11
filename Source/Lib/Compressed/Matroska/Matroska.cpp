@@ -5,6 +5,7 @@
  */
 
 //---------------------------------------------------------------------------
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -174,6 +175,7 @@ ELEMENT_CASE(    7261, Segment_Attachments_AttachedFile_FileData_RawCookedAttach
 ELEMENT_CASE(    7273, Segment_Attachments_AttachedFile_FileData_RawCookedSegment)
 ELEMENT_CASE(    7274, Segment_Attachments_AttachedFile_FileData_RawCookedTrack)
 ELEMENT_CASE(    7262, Segment_Attachments_AttachedFile_FileData_RawCookedBlock)
+ELEMENT_CASE(    7264, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory)
 ELEMENT_END()
 
 ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedAttachment)
@@ -181,6 +183,24 @@ ELEMENT_VOID(      20, Segment_Attachments_AttachedFile_FileData_RawCookedAttach
 ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_FileName)
 ELEMENT_VOID(       5, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_InData)
 ELEMENT_VOID(      30, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_FileSize)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Attributes)
+ELEMENT_END()
+
+ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedDirectory)
+ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_FileName)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_Attributes)
 ELEMENT_END()
 
 ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedBlock)
@@ -190,6 +210,13 @@ ELEMENT_VOID(       5, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_
 ELEMENT_VOID(      20, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_FileHash)
 ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_FileName)
 ELEMENT_VOID(      30, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_FileSize)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_Attributes)
 ELEMENT_VOID(       4, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_MaskAdditionAfterData)
 ELEMENT_VOID(       3, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_MaskAdditionBeforeData)
 ELEMENT_VOID(      11, Segment_Attachments_AttachedFile_FileData_RawCookedBlock_MaskAdditionFileName)
@@ -204,6 +231,13 @@ ELEMENT_VOID(       5, Segment_Attachments_AttachedFile_FileData_RawCookedSegmen
 ELEMENT_VOID(      20, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_FileHash)
 ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_FileName)
 ELEMENT_VOID(      30, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_FileSize)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedSegment_Attributes)
 ELEMENT_END()
 
 ELEMENT_BEGIN(Segment_Attachments_AttachedFile_FileData_RawCookedTrack)
@@ -211,6 +245,13 @@ ELEMENT_VOID(       2, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_
 ELEMENT_VOID(       1, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_BeforeData)
 ELEMENT_VOID(       5, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_InData)
 ELEMENT_VOID(      20, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_FileHash)
+ELEMENT_VOID(      40, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_ModificationTime)
+ELEMENT_VOID(      41, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_AccessTime)
+ELEMENT_VOID(      42, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_CreationTime)
+ELEMENT_VOID(      43, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_UserId)
+ELEMENT_VOID(      44, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_GroupId)
+ELEMENT_VOID(      45, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_Permissions)
+ELEMENT_VOID(      46, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_Attributes)
 ELEMENT_VOID(      10, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_FileName)
 ELEMENT_VOID(      70, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_LibraryName)
 ELEMENT_VOID(      71, Segment_Attachments_AttachedFile_FileData_RawCookedTrack_LibraryVersion)
@@ -429,6 +470,8 @@ void matroska::ParseBuffer()
         FrameWriter_Template->Mode.set(frame_writer::NoWrite);
     if (NoOutputCheck)
         FrameWriter_Template->Mode.set(frame_writer::NoOutputCheck);
+    if (RestoreOwner)
+        FrameWriter_Template->Mode.set(frame_writer::RestoreOwner);
     if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch] || Actions[Action_Info])
         Hashes_FromRAWcooked = new hashes(Errors);
     if (Actions[Action_Conch] || Actions[Action_Info])
@@ -766,15 +809,7 @@ void matroska::Segment_Attachments_AttachedFile_FileData()
 
     // Output file
     if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch])
-    {
-        raw_frame RawFrame;
-        RawFrame.SetPre(buffer_view(Buffer.Data() + Buffer_Offset, Levels[Level].Offset_End - Buffer_Offset));
-
-        frame_writer FrameWriter(FrameWriter_Template);
-        FrameWriter.OutputFileName = AttachedFile_FileName;
-        RawFrame.FrameProcess = &FrameWriter;
-        RawFrame.Process();
-    }
+        AttachedFile_Write(AttachedFile_FileName, buffer_view(Buffer.Data() + Buffer_Offset, Levels[Level].Offset_End - Buffer_Offset));
 
     auto& AttachedFile = AttachedFiles[AttachedFile_FileName];
     AttachedFile.FileSizeFromAttachments = Levels[Level].Offset_End - Buffer_Offset;
@@ -786,6 +821,26 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment()
 {
     IsList = true;
     AttachedFile_FileName.clear();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedDirectory()
+{
+    IsList = true;
+    Directories.emplace_back();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedDirectory_FileName()
+{
+    if (Directories.empty())
+        return; // Should not happen
+    buffer Output;
+    Uncompress(Output);
+    auto& Name = Directories.back().Name;
+    Name.assign((const char*)Output.Data(), Output.Size());
+    FileName_FromStored(Name); // Written only by versions storing the names in UTF-8
+    DirectoryName_Sanitize(Name);
 }
 
 //---------------------------------------------------------------------------
@@ -870,12 +925,7 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Fil
             return;
         }
 
-        raw_frame RawFrame;
-
-        frame_writer FrameWriter(FrameWriter_Template);
-        FrameWriter.OutputFileName = AttachedFile_FileName;
-        RawFrame.FrameProcess = &FrameWriter;
-        RawFrame.Process();
+        AttachedFile_Write(AttachedFile_FileName, buffer_view(), true);
     }
 }
 
@@ -902,15 +952,7 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_InD
 
     // Output file
     if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch])
-    {
-        raw_frame RawFrame;
-        RawFrame.SetPre(buffer_view(Output.Data(), Output.Size()));
-
-        frame_writer FrameWriter(FrameWriter_Template);
-        FrameWriter.OutputFileName = AttachedFile_FileName;
-        RawFrame.FrameProcess = &FrameWriter;
-        RawFrame.Process();
-    }
+        AttachedFile_Write(AttachedFile_FileName, buffer_view(Output.Data(), Output.Size()));
 
     auto& AttachedFile = AttachedFiles[AttachedFile_FileName];
     AttachedFile.FileSizeFromAttachments = Output.Size();
@@ -1132,14 +1174,13 @@ bool matroska::Decoding_Init()
     // Attachments with a size of 0 and a name not in UTF-8, names of all attachments are known
     for (auto& Name : AttachedFile_FileNames_Empty)
     {
+        auto Name_Stored = Name;
         if (FileNames_AreLegacy)
             FileName_LegacyToUTF8(Name);
-        raw_frame RawFrame;
-
-        frame_writer FrameWriter(FrameWriter_Template);
-        FrameWriter.OutputFileName = Name;
-        RawFrame.FrameProcess = &FrameWriter;
-        RawFrame.Process();
+        auto AttachedFile = AttachedFiles.find(Name_Stored);
+        if (AttachedFile != AttachedFiles.end() && Name != Name_Stored)
+            AttachedFiles[Name].Metadata = AttachedFile->second.Metadata; // Metadata stored with the name before its conversion
+        AttachedFile_Write(Name, buffer_view(), true);
     }
     AttachedFile_FileNames_Empty.clear();
 
@@ -1738,6 +1779,71 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_yyy(revers
 }
 
 //---------------------------------------------------------------------------
+void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem(file_metadata::field Field, type Type)
+{
+    // Integer, signed for the times
+    auto Size = Levels[Level].Offset_End - Buffer_Offset;
+    if (!Size || Size > 8 || Levels[Level].Offset_End > Buffer.Size())
+        return; // Not supported, ignored
+    uint64_t Value = 0;
+    for (auto i = Size; i; i--)
+    {
+        Value <<= 8;
+        Value |= Buffer[Buffer_Offset++];
+    }
+    if (file_metadata::IsSigned(Field) && Size < 8 && (Value >> (Size * 8 - 1)))
+        Value |= (uint64_t)-1 << (Size * 8); // Sign extension
+
+    // Directories
+    if (Type == type::Directory_)
+    {
+        if (!Directories.empty())
+            Directories.back().Metadata.Set(Field, Value);
+        return;
+    }
+
+    // Attachments
+    if (Type == type::Attachment_)
+    {
+        if (AttachedFile_FileName.empty())
+            return; // File name should come first
+        AttachedFiles[AttachedFile_FileName].Metadata.Set(Field, Value);
+        return;
+    }
+
+    // Tracks and container
+    auto& Data = TrackInfo_Pos == (size_t)-1 ? ReversibilityData : TrackInfo[TrackInfo_Pos]->ReversibilityData;
+    if (!Data)
+    {
+        Data = new reversibility();
+        Data->SetBaseData(Buffer.Data());
+        Data->FileNames_AreLegacy = FileNames_AreLegacy;
+    }
+    if (Type == type::Segment_ || Type == type::Track_)
+        Data->SetUnique();
+    Data->SetFileMetadata(Field, Value);
+}
+
+//---------------------------------------------------------------------------
+void matroska::AttachedFile_Write(const string& Name, const buffer_view& Content, bool IsEmpty)
+{
+    raw_frame RawFrame;
+    if (!IsEmpty)
+        RawFrame.SetPre(Content);
+
+    // File system metadata, the reversibility data of the attachment may come after its content (attachment of the container)
+    frame_writer FrameWriter(FrameWriter_Template);
+    FrameWriter.OutputFileName = Name;
+    auto AttachedFile = AttachedFiles.find(Name);
+    if (AttachedFile != AttachedFiles.end())
+        FrameWriter.Metadata = AttachedFile->second.Metadata;
+    RawFrame.FrameProcess = &FrameWriter;
+    RawFrame.Process();
+    if (FrameWriter.IsWritten && !FrameWriter.Metadata)
+        AttachedFiles[Name].IsWrittenWithoutMetadata = true;
+}
+
+//---------------------------------------------------------------------------
 void matroska::StoreFromCurrentToEndOfElement(buffer &Output)
 {
     Output.Create(Buffer.Data() + Buffer_Offset, Levels[Level].Offset_End - Buffer_Offset);
@@ -1812,16 +1918,40 @@ void matroska::End()
         return;
     }
 
+    // File system metadata of the attachments created before their reversibility data was parsed
+    for (auto& AttachedFile : AttachedFiles)
+        if (AttachedFile.second.IsWrittenWithoutMetadata && AttachedFile.second.Metadata)
+        {
+            FrameWriter_Template->WriteMetadata(AttachedFile.first, AttachedFile.second.Metadata);
+            AttachedFile.second.IsWrittenWithoutMetadata = false;
+        }
+
     // Write end of the file if the file is unique per track
     if (ReversibilityData && ReversibilityData->Unique())
     {
         FrameWriter_Template->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, 0);
+        FrameWriter_Template->Metadata = ReversibilityData->FileMetadata(0);
         FrameWriter_Template->Mode[frame_writer::IsNotBegin] = true;
         FrameWriter_Template->Mode[frame_writer::IsNotEnd] = false;
         raw_frame RawFrame;
         RawFrame.FrameProcess = FrameWriter_Template;
         if (NoOutputCheck) // TODO: remove check when hash and output check at same time is supported for Compound output
             RawFrame.Process();
+    }
+
+    // Directories, as unzip: created if missing (e.g. empty directories), file system metadata restored also on an existing directory,
+    // after the creation of their content and the deepest first (the restored modification time is not changed by the creation of
+    // a sub-directory, a read-only directory does not block the creation)
+    if (!Directories.empty() && !FrameWriter_Template->Mode[frame_writer::NoWrite])
+    {
+        for (const auto& Directory : Directories)
+            if (!Directory.Name.empty())
+                FrameWriter_Template->MakeDirectory(Directory.Name);
+        sort(Directories.begin(), Directories.end(), [](const directory& l, const directory& r) { return l.Name > r.Name; }); // A sub-directory before its parent
+        for (const auto& Directory : Directories)
+            if (!Directory.Name.empty() && Directory.Metadata)
+                FrameWriter_Template->WriteMetadata(Directory.Name, Directory.Metadata);
+        Directories.clear();
     }
 }
 

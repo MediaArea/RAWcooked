@@ -192,6 +192,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileIO.h \
+    $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.h \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.h \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.h \
@@ -273,6 +274,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileIO.cpp \
+    $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.cpp \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.cpp \

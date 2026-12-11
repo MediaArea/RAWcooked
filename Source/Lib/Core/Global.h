@@ -62,6 +62,7 @@ public:
     bool                        OutputFileName_IsProvided = false;
     bool                        Decoder_IsProvided = false;
     bool                        Quiet = false;
+    bool                        RestoreOwner = false; // Decoding: user and group of the files restored (POSIX), as "unzip -X"
     bool                        ShowStats = false;
     bitset<Action_Max>          Actions;
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder

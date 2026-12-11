@@ -476,6 +476,8 @@ void input_base_uncompressed::ParseRAWcooked(parse_params& Params)
             Params.HashValue = &HashValue;
         }
         Params.InputFile_Name = FileName;
+        if (FileMetadata)
+            Params.InputFile_Metadata = &FileMetadata;
     }
 
     RAWcooked->Parse(Params, Index);

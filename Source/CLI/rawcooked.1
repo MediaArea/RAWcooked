@@ -97,6 +97,9 @@ The default name is \fI${Input}.rawcooked_reversibility_data\fR, with the proces
 .br
 \fBNote:\fR Not yet implemented for decoding.
 .TP
+.B --restore-owner
+When decoding, restore the user and group of the created files (POSIX systems, usually needs administrator rights), as \fBunzip -X\fR.
+.TP
 .B --decoder \fIvalue\fR
 Set the FFV1 decoder used for decoding and checking to \fIvalue\fR.
 .br
@@ -209,6 +212,8 @@ This is default, but may change in the future.
 .TP
 .B --decode
 Decode a compressed stream into audio-visual RAW data.
+.br
+The modification and access times, the permissions (Windows attributes) and the creation time (Windows and macOS) of the files and directories are restored, as by ZIP archivers (see --restore-owner for their user and group).
 .br
 This is default.
 .TP

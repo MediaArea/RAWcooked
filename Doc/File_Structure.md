@@ -1,6 +1,6 @@
 # Structure of RAWcooked reversibility data
 
-To guarantee the reversibility to the original files, RAWcooked stores sidecar data, the reversibility data, next to the FFV1 and FLAC (or PCM) streams. It contains everything which is not in the audio-visual streams: the names of the files, their headers and trailers, the bytes the codecs do not keep, the content of the other files, hashes...
+To guarantee the reversibility to the original files, RAWcooked stores sidecar data, the reversibility data, next to the FFV1 and FLAC (or PCM) streams. It contains everything which is not in the audio-visual streams: the names of the files, their headers and trailers, the bytes the codecs do not keep, the content of the other files, their file system metadata (times, owner, permissions), hashes...
 
 The reversibility data is built for each specific file, with specific options. It is designed to be still usable after a remux (for example from Matroska .mkv to QuickTime .mov with the reversibility data in a sidecar file) or after a transcode (such as FFV1 version 1 to FFV1 version 3, keeping the same tracks in the same order), this is not guaranteed for all cases. RAWcooked currently reads it only from Matroska files, see [Storage of the reversibility data](#storage-of-the-reversibility-data).
 
@@ -12,7 +12,8 @@ After the EBML header, it contains a sequence of top level elements:
 - RawCookedSegment: information about the whole package, written first,
 - RawCookedTrack: information about a track, in the order of the tracks of the container (by position, whatever their track numbers),
 - RawCookedBlock: information about a file of the track of the previous RawCookedTrack element, one per frame in the order of the frames of the track,
-- RawCookedAttachment: information about a file which is not in a track, anywhere after RawCookedSegment.
+- RawCookedAttachment: information about a file which is not in a track, anywhere after RawCookedSegment,
+- RawCookedDirectory: information about a directory of the package, written after the other elements.
 
 ```
 EBML header (DocType "rawcooked")
@@ -25,6 +26,8 @@ RawCookedAttachment             e.g. a file which is not audio-visual content
 RawCookedTrack                  second track
     RawCookedBlock
     ...
+RawCookedDirectory              e.g. the directory of the package
+RawCookedDirectory              e.g. a sub-directory
 ```
 
 A reader skips the elements it does not know.
@@ -39,6 +42,7 @@ IDs are given as numbers. As in EBML, an ID is written as an EBML variable-size 
 | 0x7274 | RawCookedTrack        | top level                                                           | Master           |
 | 0x7262 | RawCookedBlock        | top level                                                           | Master           |
 | 0x7261 | RawCookedAttachment   | top level                                                           | Master           |
+| 0x7264 | RawCookedDirectory    | top level                                                           | Master           |
 | 0x7263 | RawCooked             | root, version 2 storage only                                        | Master           |
 | 0x01   | BeforeData            | RawCookedTrack, RawCookedBlock                                      | Compressed       |
 | 0x02   | AfterData             | RawCookedTrack, RawCookedBlock                                      | Compressed       |
@@ -49,11 +53,18 @@ IDs are given as numbers. As in EBML, an ID is written as an EBML variable-size 
 | 0x05   | InData                | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment | Compressed     |
 | 0x06   | MaskBaseInData        | RawCookedTrack (not written by RAWcooked)                           | Compressed       |
 | 0x06   | MaskAdditionInData    | RawCookedBlock (not written by RAWcooked)                           | Compressed       |
-| 0x10   | FileName              | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment | Compressed     |
+| 0x10   | FileName              | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Compressed |
 | 0x11   | MaskBaseFileName      | RawCookedTrack                                                      | Compressed       |
 | 0x11   | MaskAdditionFileName  | RawCookedBlock                                                      | Compressed       |
 | 0x20   | FileHash              | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment | Hash           |
 | 0x30   | FileSize              | RawCookedSegment, RawCookedBlock, RawCookedAttachment               | Unsigned integer |
+| 0x40   | ModificationTime      | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Signed integer |
+| 0x41   | AccessTime            | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Signed integer |
+| 0x42   | CreationTime          | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Signed integer |
+| 0x43   | UserId                | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Unsigned integer |
+| 0x44   | GroupId               | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Unsigned integer |
+| 0x45   | Permissions           | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Unsigned integer |
+| 0x46   | Attributes            | RawCookedSegment, RawCookedTrack, RawCookedBlock, RawCookedAttachment, RawCookedDirectory | Unsigned integer |
 | 0x70   | LibraryName           | RawCookedSegment                                                    | String           |
 | 0x71   | LibraryVersion        | RawCookedSegment                                                    | String           |
 | 0x72   | PathSeparator         | RawCookedSegment                                                    | String           |
@@ -65,6 +76,10 @@ The same ID has a different meaning in RawCookedTrack (MaskBase) and in RawCooke
 #### Unsigned integer
 
 Big-endian value, 1 to 8 bytes (RAWcooked writes the smallest count of bytes).
+
+#### Signed integer
+
+Big-endian two's complement value, 1 to 8 bytes (RAWcooked writes the smallest count of bytes).
 
 #### String
 
@@ -100,7 +115,7 @@ RAWcooked uses masks for FileName, BeforeData and AfterData of the files of the 
 ## Generic reconstructed file related elements
 
 These elements describe a file to rebuild. They may be found in RawCookedBlock (a file of a track, e.g. an image of a sequence), RawCookedTrack (the unique file of a track, e.g. a WAV file), RawCookedSegment (a container file, e.g. an AVI file) and RawCookedAttachment (a file which is not in a track).  
-FileName is the first one, the other elements after it are related to this file.
+FileName is the first one, the other elements after it are related to this file. The [file system metadata elements](#file-system-metadata-elements) are some of them.
 
 #### FileName
 
@@ -152,6 +167,96 @@ Size of the whole file in bytes, written when the encoder knows it is needed (e.
 For an attachment in the version 1 storage, the content of the file is in a container attachment with the same name; a file with a size of 0 has no container attachment, a reader creates it empty.
 
 Type: Unsigned integer.
+
+## File system metadata elements
+
+Metadata of the original file or directory in its file system: times, owner and permissions. These elements carry the information stored by ZIP archivers (Info-ZIP zip and unzip, see the PKWARE APPNOTE.TXT specification of the ZIP format), with a finer time precision and without the year 2038 limit of some ZIP fields.
+
+They may be found where the other [file related elements](#generic-reconstructed-file-related-elements) are, and in [RawCookedDirectory](#rawcookeddirectory). They are related to the file or directory named by the previous FileName element. RAWcooked writes them just after the FileName (or MaskAdditionFileName) element, so a reader knows them before it writes the content of the file (e.g. the content of an attachment, in the same RawCookedAttachment element).
+
+Each element is optional and appears at most once per file. An absent element means that the value is unknown, it is not restored. RAWcooked writes the values provided by the system of the encoding.
+
+They are neither masked nor compressed, each file has its own values (about 40 bytes per file).
+
+A reader ignores an element with a size of 0 or above 8 bytes (see [Types](#types)), and a value out of the range of its field.
+
+### Times
+
+Times are counts of nanoseconds since 1970-01-01T00:00:00 UTC without leap seconds (POSIX time), negative before 1970, so from 1677-09-21 to 2262-04-11. A time out of this range is not written.  
+The precision is the one of the file system: e.g. 1 ns on most POSIX file systems, 100 ns on NTFS, 2 s for the modification time on FAT.
+
+#### ModificationTime
+
+Time of the last modification of the content of the file (POSIX st_mtime, Windows last write time).  
+ZIP: "last mod file time" and "last mod file date" of the headers (MS-DOS format, local time, 2 s precision), Mtime of the NTFS extra field (0x000A, 100 ns precision), ModTime of the extended timestamp extra field (0x5455, 1 s precision, 32-bit).
+
+Type: Signed integer.
+
+#### AccessTime
+
+Time of the last access to the file (POSIX st_atime, Windows last access time). RAWcooked reads it before opening the file, so the encoding does not change the stored value.  
+ZIP: Atime of the NTFS extra field, AcTime of the extended timestamp extra field.
+
+Type: Signed integer.
+
+#### CreationTime
+
+Time of the creation of the file (Windows creation time, macOS st_birthtime, Linux statx btime if the file system provides it). This is not the POSIX st_ctime (time of the last change of the status of the file), which can not be restored.  
+ZIP: Ctime of the NTFS extra field.
+
+Type: Signed integer.
+
+#### UserId
+
+POSIX identifier of the user owning the file (st_uid), 32-bit, written on POSIX systems.  
+ZIP: UID of the Info-ZIP Unix extra field (0x7875).
+
+Type: Unsigned integer.
+
+#### GroupId
+
+POSIX identifier of the group owning the file (st_gid), 32-bit, written on POSIX systems.  
+ZIP: GID of the Info-ZIP Unix extra field (0x7875).
+
+Type: Unsigned integer.
+
+#### Permissions
+
+POSIX mode bits of the file without its type (st_mode & 07777): permissions of the owner, of the group and of the others (0777), set-user-ID (04000), set-group-ID (02000) and sticky (01000) bits. Written on POSIX systems.  
+ZIP: high 16 bits of the "external file attributes" when the host of "version made by" is 3 (Unix), which also contain the type of the file.
+
+Type: Unsigned integer, 07777 at most.
+
+#### Attributes
+
+Windows attributes of the file, only read-only (0x01), hidden (0x02), system (0x04) and archive (0x20); a reader ignores the other bits. Written on Windows.  
+ZIP: low byte of the "external file attributes" (MS-DOS attributes) when the host of "version made by" is 0 (MS-DOS) or 10 (Windows NTFS).
+
+Type: Unsigned integer.
+
+As the host of "version made by" in ZIP, the presence of Permissions or of Attributes tells if the file comes from a POSIX system or from Windows; RAWcooked writes one of them.
+
+### Restoration
+
+When RAWcooked creates (or replaces) a file during the decoding, it restores this metadata as unzip does, whatever the system of the encoding:
+
+| Element                  | Decoding on a POSIX system | Decoding on Windows |
+|--------------------------|----------------------------|---------------------|
+| ModificationTime         | Restored | Restored |
+| AccessTime               | Restored | Restored |
+| CreationTime             | Restored on macOS, not on the other POSIX systems (no system interface for it) | Restored |
+| UserId, GroupId          | Restored only with --restore-owner (as unzip -X), usually needs administrator rights | Ignored |
+| Permissions              | Restored without the set-user-ID, set-group-ID and sticky bits (as unzip without -K) | Read-only attribute set if the owner has no write permission (0200) |
+| Attributes               | Write permissions removed if the file is read-only, else the default permissions of a new file | Restored |
+
+The metadata is restored after the content is written and the file is closed. It is not restored on a file which exists with the same content (the file is not modified), nor when the decoding only checks the files.  
+A failure is reported as a warning ("file system metadata ... not restored") with the name of the file, the other fields are still restored and the decoding continues.
+
+The metadata of the directories is restored too, see [RawCookedDirectory](#rawcookeddirectory).
+
+Not stored, as for a ZIP archive created with the default options:
+- the metadata of the symbolic links: RAWcooked reads the file they point to, its metadata is stored,
+- the access control lists and the extended attributes.
 
 ## RawCookedSegment
 
@@ -206,7 +311,19 @@ Type: Compressed.
 
 ## RawCookedAttachment
 
-Information about a file which is not in a track (e.g. a text file or a hash file in the package), with its [file related elements](#generic-reconstructed-file-related-elements): FileName, then FileSize (version 1 storage, the content is in a container attachment) or InData (version 2 storage, the content of the file), and FileHash if hashes are requested.
+Information about a file which is not in a track (e.g. a text file or a hash file in the package), with its [file related elements](#generic-reconstructed-file-related-elements): FileName, then the [file system metadata elements](#file-system-metadata-elements), FileSize (version 1 storage, the content is in a container attachment) or InData (version 2 storage, the content of the file), and FileHash if hashes are requested.
+
+## RawCookedDirectory
+
+Information about a directory of the package: the directory given as input of the encoding and each of its sub-directories, including the empty ones, as a ZIP archive created with the default options has an entry for each directory. RAWcooked writes these elements after the other ones; they are not related to a track and they do not change the track the next RawCookedBlock elements are related to.
+
+It contains a FileName element, the name of the directory (relative to the directory of the package, with "/" as path separator and without it at the end), then the [file system metadata elements](#file-system-metadata-elements) of the directory.
+
+A reader handles the name as the names of the files (leading path separators and ".." parts removed, characters not allowed on Windows replaced by "_"), and ignores the element if nothing remains. When decoding (not when only checking the files), after all the files are written, it:
+- creates the directory and its parents if they do not exist, so the empty directories are rebuilt,
+- restores the file system metadata of the directory as for a file (see [Restoration](#restoration)), also if the directory existed before the decoding, the sub-directories before their parent: the creation of the content does not change the restored modification time, and a read-only directory does not prevent the creation of its content.
+
+Readers which do not know this element skip it: they rebuild the files as before, without the empty directories and without the metadata of the directories.
 
 ## Storage of the reversibility data
 

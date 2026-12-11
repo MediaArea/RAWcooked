@@ -175,6 +175,7 @@ struct parse_info
 {
     string* Name = {};
     filemap FileMap;
+    file_metadata FileMetadata; // File system metadata, read before the opening of the file (encoding only)
     vector<FileEntry> RemovedFiles;
     string FileName_Template;
     string FileName_StartNumber;
@@ -252,6 +253,10 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, metadata* Metadata)
 {
     const auto& Name = RemovedFiles[i].FileName;
+    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
+        S.FileMetadata.Read(Name); // Before the reading of the file (access time)
+    else
+        S.FileMetadata.Clear();
     if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir)) {
         return true;
     }
@@ -443,6 +448,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
     SingleFile.FileName = Name->substr(Global.Path_Pos_Global);
     FormatPath(SingleFile.FileName);
+    SingleFile.FileMetadata = FileMetadata;
 
     // Parse
     if (Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]))
@@ -876,6 +882,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->ProgressIndicator_Summary = !Global.ShowStats; // Speed in the stats
         M->ProgressIndicator_Shares = Global.ShowStats;
         M->NoOutputCheck = NoOutputCheck;
+        M->RestoreOwner = Global.RestoreOwner;
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
         if (FileOpenName)
@@ -1121,6 +1128,10 @@ int core::ParseFile(size_t Files_Pos)
     parse_info ParseInfo(*this);
     ParseInfo.Name = &Input.Files[Files_Pos].FileName;
 
+    // File system metadata, before the reading of the file (access time)
+    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
+        ParseInfo.FileMetadata.Read(*ParseInfo.Name);
+
     // Open file
     if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled))
         return 1;
@@ -1208,6 +1219,23 @@ int core::Run(const char* argv[], int argc)
         if (Value || Global.Stop_Requested)
             break;
     }
+
+    // Directories of the input directory, with their file system metadata, as ZIP archivers (the decoding creates the empty ones and restores the metadata after the creation of the files)
+    if (!Value && !Global.Cancel && !Global.Stop_Requested)
+        for (const auto& Directory : Input.Directories)
+        {
+            RAWcooked.ResetTrack(); // Not a file of the last track
+            if (Directory.Name.size() <= Global.Path_Pos_Global)
+                continue; // Not in the stored part of the names
+            parse_params Params;
+            Params.Unique = true;
+            Params.IsDirectory = true;
+            Params.InputFile_Name = Directory.Name.substr(Global.Path_Pos_Global);
+            FormatPath(Params.InputFile_Name);
+            if (Directory.Metadata)
+                Params.InputFile_Metadata = &Directory.Metadata;
+            RAWcooked.Parse(Params);
+        }
     if (Global.Cancel)
         Value = 1; // The run fails and nothing more is run or written (also tested before the next steps)
     RAWcooked.Close();

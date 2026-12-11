@@ -35,6 +35,7 @@ struct output_item
     buffer                      AfterData;
     buffer                      InData;
     string                      OutputFileName;
+    file_metadata               Metadata; // File system metadata
     uint64_t                    FileSize = 0;
     bool                        HasFrameData = false;
 
@@ -146,6 +147,7 @@ bool track_info::Init(const uint8_t* BaseData)
     {
         FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
         FormatPath(FrameWriter->OutputFileName);
+        FrameWriter->Metadata = ReversibilityData->FileMetadata();
 
         FrameWriter->Mode[frame_writer::IsNotEnd] = true;
         RawFrame->Process();
@@ -168,6 +170,7 @@ bool track_info::Process(const uint8_t* Data, size_t Size, data_holder* Holder)
         RawFrame->SetIn(ReversibilityData->Data(reversibility::element::InData));
         FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
         FormatPath(FrameWriter->OutputFileName);
+        FrameWriter->Metadata = ReversibilityData->FileMetadata();
         if (FrameWriter->OutputFileName.empty() && ReversibilityData->Count())
             Undecodable(reversibility_issue::undecodable::ReversibilityData_FrameCount);
     }
@@ -237,6 +240,7 @@ bool track_info::Process_Split(const uint8_t* Data, size_t Size, data_holder* Ho
     }
     if (Item->HasFrameData)
     {
+        Item->Metadata = ReversibilityData->FileMetadata();
         Item->BeforeData = ReversibilityData->Data(reversibility::element::BeforeData);
         Item->AfterData = ReversibilityData->Data(reversibility::element::AfterData);
         Item->InData = ReversibilityData->Data(reversibility::element::InData);
@@ -393,6 +397,7 @@ void track_info::Output(output_item* Item, frame_writer* Writer)
         Frame->SetPost(buffer_or_view(Item->AfterData));
         Frame->SetIn(buffer_or_view(Item->InData));
         Writer->OutputFileName = Item->OutputFileName;
+        Writer->Metadata = Item->Metadata;
     }
     if (Item->Error)
         Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Issue, Item->OutputFileName);
@@ -649,6 +654,7 @@ void track_info::UpdateReversibility(reversibility* ContainerReversibility, inpu
     Output_Wait();
     FrameWriter->OutputFileName = ContainerReversibility->Data(reversibility::element::FileName);
     FormatPath(FrameWriter->OutputFileName);
+    FrameWriter->Metadata = ContainerReversibility->FileMetadata();
     FrameWriter->Compound = Compound;
     RawFrame->Flavor = Flavor;
     if (Output_Pending)
