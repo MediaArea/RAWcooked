@@ -133,7 +133,7 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
       - name: MSVC
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ./.github/actions/setup-msvc
       - name: Compile
         shell: cmd # link of Git Bash would be found before the linker of MSVC
         run: |
