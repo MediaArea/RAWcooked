@@ -12,6 +12,8 @@
 //---------------------------------------------------------------------------
 #include "Lib/Utils/Errors/Errors.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
+#include <mutex>
+#include <set>
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -124,6 +126,18 @@ private:
     void                        Header_Buffer_Free();
 };
 
+// Directories created by the writing of files, usable by several threads
+class created_directories
+{
+public:
+    void                        Add(const string& Name);
+    bool                        Contains(const string& Name) const; // Name with the same base as the created one, the path separator may be different
+
+private:
+    set<string>                 Names; // With "/" as path separator
+    mutable mutex               Mutex;
+};
+
 class file
 {
 public:
@@ -140,8 +154,8 @@ public:
         Error_FileWrite,
         Error_Seek,
     };
-    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false); // The missing directories are created
-    static bool                 CreateDirectories(const string& Name); // Directory and its missing parents, true if the directory exists
+    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false, created_directories* CreatedDirectories = nullptr); // The missing directories are created, and added to CreatedDirectories
+    static bool                 CreateDirectories(const string& Name, created_directories* CreatedDirectories = nullptr); // Directory and its missing parents (added to CreatedDirectories), true if the directory exists
     bool                        IsOpen() { return Private == (void*)-1 ? false : true; }
     return_value                Write(const uint8_t* Buffer, size_t Size);
     return_value                Write(const buffer_base& Buffer) { return Write(Buffer.Data(), Buffer.Size()); }
