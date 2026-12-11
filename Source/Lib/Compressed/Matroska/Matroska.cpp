@@ -53,6 +53,7 @@ static const char* MessageText[] =
     "Unreadable output file header",
     "RAWcooked reversibility data (path separator other than / is not supported)",
     "RAWcooked reversibility data (version not supported)",
+    "element end offset is bigger than the one of its parent or than file size, maybe due to truncated or corrupted file",
 };
 
 enum code : uint8_t
@@ -63,6 +64,7 @@ enum code : uint8_t
     ReversibilityData_UnreadableFrameHeader,
     ReversibilityData_PathSeparator,
     ReversibilityData_Version,
+    BiggerSizeElement,
     Max
 };
 
@@ -443,6 +445,14 @@ void matroska::ParseBuffer()
         Element_Begin_Offset = Buffer_Offset;
         uint64_t Name = Get_EB();
         uint64_t Size = Get_EB();
+        if (Buffer_Offset > Levels[Level - 1].Offset_End)
+        {
+            // Element header (ID and size) beyond the end of its parent: corrupted, ignored
+            Buffer_Offset = Levels[Level - 1].Offset_End;
+            Name = 0;
+            Size = 0;
+            BiggerSize();
+        }
         if (Size <= Levels[Level - 1].Offset_End - Buffer_Offset)
             Levels[Level].Offset_End = Buffer_Offset + Size;
         else if (UnknownSize(Name, Size))
@@ -1762,20 +1772,36 @@ bool matroska::UnknownSize(uint64_t Name, uint64_t Size)
 {
     if (Name == 0x8538067) // Segment
     {
+        SetDetected(); // Not yet parsed, else the error is ignored
         if (Size == (uint64_t)-1)
             Undecodable(undecodable::UnknownSizeSegment);
         else
+        {
             Undecodable(undecodable::BiggerSizeSegment);
+            BiggerSize_IsReported = true; // Its last elements are also truncated, reported only once
+        }
         if (Actions[Action_QuickCheckAfterEncode]) // Quick check after encoding
         {
             Buffer_Offset = Buffer.Size();
             return true;
         }
     }
+    else if (Size != (uint64_t)-1)
+        BiggerSize();
 
     // Continue
     Levels[Level].Offset_End = Levels[Level - 1].Offset_End;
     return false;
+}
+
+//---------------------------------------------------------------------------
+// Element not complete in its parent (or in the file), reported only once: its last sub-elements are also not complete
+void matroska::BiggerSize()
+{
+    if (BiggerSize_IsReported || !IsDetected()) // The error is ignored if not detected
+        return;
+    BiggerSize_IsReported = true;
+    Undecodable(undecodable::BiggerSizeElement);
 }
 
 //---------------------------------------------------------------------------
