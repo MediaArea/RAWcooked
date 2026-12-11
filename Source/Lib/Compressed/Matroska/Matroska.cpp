@@ -462,6 +462,12 @@ void matroska::ParseBuffer()
         }
         if (!IsList)
             Buffer_Offset = Levels[Level].Offset_End;
+        if (Buffer_Offset <= Element_Begin_Offset)
+        {
+            // Element header (ID and size) not complete at the end of the buffer (truncated or corrupted file, the error is reported), nothing
+            // is read: end of the readable content, else the same element would be parsed again forever
+            Buffer_Offset = Buffer.Size();
+        }
         if (Buffer_Offset < Levels[Level].Offset_End)
             Level++;
         else
