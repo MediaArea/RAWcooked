@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include <algorithm>
+#include <cerrno>
 #include <iostream>
 #if defined(_WIN32) || defined(_WINDOWS)
     #include "windows.h"
@@ -438,8 +439,9 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs);
-void DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, bool IsHidden, vector<FileEntry>& Files, vector<DirEntry>* Dirs, int IsDirFromFileRead, uintmax_t FileSize = 0)
+// All files, also the hidden ones, as ZIP archivers. Returns true if a directory can not be read (error displayed)
+static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs);
+static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, bool IsDirFromFileRead, uintmax_t FileSize = 0)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
@@ -449,21 +451,20 @@ void DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, bool IsHidden
         if (Dir_Name[Dir_Name.size() - 1] != PathSeparator)
             Dir_Name += PathSeparator;
         File_Name_Complete += File_Name;
-#if defined(_WIN32) || defined(_WINDOWS)
-        if (IsDirFromFileRead < 0)
-            IsDirFromFileRead = IsDir(File_Name_Complete.c_str());
-#endif
-        if (IsDirFromFileRead != 0)
-            DetectSequence_FromDir(File_Name_Complete.c_str(), Files, Dirs);
-        else if (!IsHidden && (File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29))
+        if (IsDirFromFileRead)
+            return DetectSequence_FromDir(File_Name_Complete.c_str(), Files, Dirs);
+        if (File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
             Files.push_back({File_Name_Complete, FileSize});
     }
+    return false;
 }
 
 //---------------------------------------------------------------------------
-void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs)
+static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs)
 {
     string Dir_Name2 = Dir_Name;
+    bool HasError = false; // Of this directory
+    bool HasError_Sub = false; // Of a sub-directory
 
     // Directory, with its file system metadata read before the listing of its content (access time)
     if (Dirs)
@@ -481,40 +482,59 @@ void DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vect
         WIN32_FIND_DATAW FindFileData;
         HANDLE hFind = FindFirstFileExW(WideFileName(Dir_Name2 + '*').c_str(), FindExInfoBasic, &FindFileData, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
         if (hFind == INVALID_HANDLE_VALUE)
-            return;
+            HasError = GetLastError() != ERROR_FILE_NOT_FOUND; // Not found if the root of a drive is empty, there is at least "." in the other directories
+        else
+        {
+            do {
+                uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
+                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
+                    HasError_Sub = true;
+            }
+            while (FindNextFileW(hFind, &FindFileData));
+            HasError = GetLastError() != ERROR_NO_MORE_FILES;
 
-        do {
-            uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-            DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN, Files, Dirs, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize);
+            FindClose(hFind);
         }
-        while (FindNextFileW(hFind, &FindFileData));
-
-        FindClose(hFind);
     #else //WINDOWS
         DIR* Dir = opendir(Dir_Name2.c_str());
         if (!Dir)
-            return;
-        struct dirent *DirEnt;
-
-        while ((DirEnt = readdir(Dir)) != NULL)
+            HasError = true;
+        else
         {
-            //A file
-            string File_Name(DirEnt->d_name);
-            int isDir;
-#if defined(DT_DIR)
-            if (DirEnt->d_type != DT_UNKNOWN) {
-                isDir = (DirEnt->d_type == DT_DIR);
-            }
-            else
-#endif
+            for (;;)
             {
-                isDir = -1; // Unknown, will be determined later
-            }
-            DetectSequence_FromDir_Sub(Dir_Name2, File_Name, DirEnt->d_name[0]=='.', Files, Dirs, isDir);
-        }
+                errno = 0;
+                struct dirent *DirEnt = readdir(Dir);
+                if (!DirEnt)
+                {
+                    HasError = errno != 0;
+                    break;
+                }
 
-        closedir(Dir);
+                //A file
+                string File_Name(DirEnt->d_name);
+                bool isDir;
+#if defined(DT_DIR)
+                if (DirEnt->d_type != DT_UNKNOWN) {
+                    isDir = (DirEnt->d_type == DT_DIR);
+                }
+                else
+#endif
+                {
+                    struct stat Stat;
+                    isDir = !lstat((Dir_Name2 + PathSeparator + File_Name).c_str(), &Stat) && S_ISDIR(Stat.st_mode); // A link is not a directory, as when the type is known
+                }
+                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, isDir))
+                    HasError_Sub = true;
+            }
+
+            closedir(Dir);
+        }
     #endif
+
+    if (HasError)
+        cerr << "Error: directory " << Dir_Name << " can not be read." << endl;
+    return HasError || HasError_Sub;
 }
 
 //---------------------------------------------------------------------------
@@ -537,7 +557,8 @@ int input::AnalyzeInputs(global& Global)
             }
             Global.HasAtLeastOneDir = true;
 
-            DetectSequence_FromDir(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr);
+            if (DetectSequence_FromDir(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
+                return 1; // Its content would be silently missing
         }
         else
         {
