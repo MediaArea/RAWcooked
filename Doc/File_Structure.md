@@ -321,7 +321,7 @@ It contains a FileName element, the name of the directory (relative to the direc
 
 A reader handles the name as the names of the files (leading path separators and ".." parts removed, characters not allowed on Windows replaced by "_"), and ignores the element if nothing remains. When decoding (not when only checking the files), after all the files are written, it:
 - creates the directory and its parents if they do not exist, so the empty directories are rebuilt,
-- restores the file system metadata of the directory as for a file (see [Restoration](#restoration)), also if the directory existed before the decoding, the sub-directories before their parent: the creation of the content does not change the restored modification time, and a read-only directory does not prevent the creation of its content.
+- restores the file system metadata of the directory as for a file (see [Restoration](#restoration)) if the decoding created it, the sub-directories before their parent: the creation of the content does not change the restored modification time, and a read-only directory does not prevent the creation of its content. As with unzip, the metadata of a directory which existed before the decoding is not changed.
 
 Readers which do not know this element skip it: they rebuild the files as before, without the empty directories and without the metadata of the directories.
 

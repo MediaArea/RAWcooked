@@ -1939,7 +1939,7 @@ void matroska::End()
             RawFrame.Process();
     }
 
-    // Directories, as unzip: created if missing (e.g. empty directories), file system metadata restored also on an existing directory,
+    // Directories, as unzip: created if missing (e.g. empty directories), file system metadata restored only on the created ones,
     // after the creation of their content and the deepest first (the restored modification time is not changed by the creation of
     // a sub-directory, a read-only directory does not block the creation)
     if (!Directories.empty() && !FrameWriter_Template->Mode[frame_writer::NoWrite])
@@ -1949,7 +1949,7 @@ void matroska::End()
                 FrameWriter_Template->MakeDirectory(Directory.Name);
         sort(Directories.begin(), Directories.end(), [](const directory& l, const directory& r) { return l.Name > r.Name; }); // A sub-directory before its parent
         for (const auto& Directory : Directories)
-            if (!Directory.Name.empty() && Directory.Metadata)
+            if (!Directory.Name.empty() && Directory.Metadata && FrameWriter_Template->IsCreatedDirectory(Directory.Name))
                 FrameWriter_Template->WriteMetadata(Directory.Name, Directory.Metadata);
         Directories.clear();
     }

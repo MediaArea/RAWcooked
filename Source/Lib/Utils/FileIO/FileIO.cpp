@@ -8,6 +8,7 @@
 #ifndef _GNU_SOURCE
     #define _GNU_SOURCE // Needed for ftruncate on GNU compiler
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -1252,8 +1253,29 @@ int filemap::Close()
 }
 
 //---------------------------------------------------------------------------
+// created_directories
+
+static string CreatedDirectory_Key(string Name)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+    replace(Name.begin(), Name.end(), '\\', '/');
+    #endif
+    return Name;
+}
+void created_directories::Add(const string& Name)
+{
+    lock_guard<mutex> Lock(Mutex);
+    Names.insert(CreatedDirectory_Key(Name));
+}
+bool created_directories::Contains(const string& Name) const
+{
+    lock_guard<mutex> Lock(Mutex);
+    return Names.find(CreatedDirectory_Key(Name)) != Names.end();
+}
+
+//---------------------------------------------------------------------------
 // Parent directories of Name (the parts before each path separator), true if they exist
-static bool CreateParentDirectories(const string& Name)
+static bool CreateParentDirectories(const string& Name, created_directories* CreatedDirectories)
 {
     size_t i = 0;
     #if defined(_WIN32) || defined(_WINDOWS)
@@ -1287,26 +1309,29 @@ static bool CreateParentDirectories(const string& Name)
         if (access(t.c_str(), 0))
         {
             #if defined(_WIN32) || defined(_WINDOWS)
-            if (mkdir(t.c_str()) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
+            bool IsCreated = !mkdir(t.c_str());
             #else
-            if (mkdir(t.c_str(), S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
+            bool IsCreated = !mkdir(t.c_str(), S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
             #endif
+            if (!IsCreated && access(t.c_str(), 0)) // Directory may be created by another thread in the meantime
                 return false;
+            if (IsCreated && CreatedDirectories)
+                CreatedDirectories->Add(t);
         }
     }
     return true;
 }
 
 //---------------------------------------------------------------------------
-bool file::CreateDirectories(const string& Name)
+bool file::CreateDirectories(const string& Name, created_directories* CreatedDirectories)
 {
-    return CreateParentDirectories(Name + '/');
+    return CreateParentDirectories(Name + '/', CreatedDirectories);
 }
 
 //---------------------------------------------------------------------------
 // file
 
-file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate)
+file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate, created_directories* CreatedDirectories)
 {
     Close();
 
@@ -1325,7 +1350,7 @@ file::return_value file::Open_WriteMode(const string& BaseDirectory, const strin
     if (P == -1)
 #endif
     {
-        if (!CreateParentDirectories(FullName))
+        if (!CreateParentDirectories(FullName, CreatedDirectories))
         {
             Private = (void*)-1;
             return Error_CreateDirectory;

@@ -123,7 +123,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         if (!Mode[NoWrite])
         {
             // Open output file in writing mode only if the file does not exist
-            file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, true);
+            file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, true, false, CreatedDirectories.get());
             switch (Result)
             {
                 case file::OK:
@@ -259,7 +259,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
             }
             if (NewMode == AlwaysYes)
             {
-                if (file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, false))
+                if (file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, false, false, CreatedDirectories.get()))
                 {
                     if (Errors)
                         switch (Result)
@@ -356,11 +356,17 @@ void frame_writer::WriteMetadata(const string& FileName, const file_metadata& Fi
 //---------------------------------------------------------------------------
 bool frame_writer::MakeDirectory(const string& Name)
 {
-    if (file::CreateDirectories(BaseDirectory + Name))
+    if (file::CreateDirectories(BaseDirectory + Name, CreatedDirectories.get()))
         return true;
     if (Errors)
         Errors->Error(IO_FileWriter, error::type::Undecodable, (error::generic::code)filewriter_issue::undecodable::CreateDirectory, Name);
     return false;
+}
+
+//---------------------------------------------------------------------------
+bool frame_writer::IsCreatedDirectory(const string& Name) const
+{
+    return CreatedDirectories->Contains(BaseDirectory + Name);
 }
 
 //---------------------------------------------------------------------------

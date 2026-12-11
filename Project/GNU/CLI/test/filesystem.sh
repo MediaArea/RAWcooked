@@ -28,12 +28,15 @@ set_times() {
 }
 
 # metadata of each path of ${paths} in ${1} compared with the expected one, ${2} is the step for the messages,
-# only the directories and the file ${3} if ${3} is set (the decoding reads the existing files, it changes their access time)
+# only the paths after ${2} if any
 check_metadata() {
-    local i result
+    local i result only
     for ((i = 0; i < ${#paths[@]}; i++)) ; do
-        if [ -n "${3}" ] && [ ! -d "${1}/${paths[i]}" ] && [ "${paths[i]}" != "${3}" ] ; then
-            continue
+        if [ ${#} -gt 2 ] ; then
+            for only in "${@:3}" "" ; do
+                [ "${paths[i]}" = "${only}" ] && break
+            done
+            [ -n "${only}" ] || continue
         fi
         result="$(fs_stat "${1}/${paths[i]}")"
         if [ "${result}" != "${expected[i]}" ] ; then
@@ -104,16 +107,29 @@ pushd "${files_path}" >/dev/null 2>&1
             check_directories "${file}" "${file}.mkv.RAWcooked" -n
         fi
 
-        # decoding in existing directories: their metadata is restored too (the existing files with the same content are not modified)
+        # decoding in existing directories: their metadata is not restored (the existing files with the same content are not modified), it is restored on the missing ones
         allow_write "${file}.mkv.RAWcooked"
         rm -f "${file}.mkv.RAWcooked/${file}/images/frame_0002.dpx"
         chmod 777 "${file}.mkv.RAWcooked/${file}/empty"
         set_times "${file}.mkv.RAWcooked/${file}/empty" "2020-01-01T00:00:00" "2020-01-01T00:00:00"
-        set_times "${file}.mkv.RAWcooked/${file}/images" "2020-01-01T00:00:00" "2020-01-01T00:00:00"
-        set_times "${file}.mkv.RAWcooked/${file}/read_only" "2020-01-01T00:00:00" "2020-01-01T00:00:00"
+        set_times "${file}.mkv.RAWcooked/${file}/docs/empty_nested" "2020-01-01T00:00:00" "2020-01-01T00:00:00"
+        rm -fr "${file}.mkv.RAWcooked/${file}/read_only" # created again, with its file
+        existing=("docs/empty_nested" "empty") # without creation of a content, so without a change of their modification time
+        for i in "${!existing[@]}" ; do
+            existing_expected[i]="$(fs_stat "${file}.mkv.RAWcooked/${file}/${existing[i]}")"
+        done
         run_rawcooked --decode "${file}.mkv"
         if check_success "decoding in existing directories failed" "decoded in existing directories" ; then
-            check_metadata "${file}.mkv.RAWcooked/${file}" "decoded in existing directories" "images/frame_0002.dpx"
+            for i in "${!existing[@]}" ; do
+                result="$(fs_stat "${file}.mkv.RAWcooked/${file}/${existing[i]}")"
+                if [ "${result}" != "${existing_expected[i]}" ] ; then
+                    echo "NOK: ${test}/${existing[i]}, existing directory, file system metadata is '${result}' instead of '${existing_expected[i]}'" >&${fd}
+                    status=1
+                else
+                    echo "OK: ${test}/${existing[i]}, existing directory, file system metadata not modified" >&${fd}
+                fi
+            done
+            check_metadata "${file}.mkv.RAWcooked/${file}" "decoded in existing directories" "images/frame_0002.dpx" "read_only" "read_only/file.txt"
         fi
 
         # check only: nothing is created

@@ -14,6 +14,7 @@
 #include "Lib/Utils/FileIO/FileIO.h"
 #include "Lib/Utils/FileIO/FileMetadata.h"
 #include <bitset>
+#include <memory>
 class matroska;
 struct file_output;
 class input_base_uncompressed_compound;
@@ -33,7 +34,8 @@ public:
         UserMode(UserMode_Soure),
         Ask_Callback(Ask_Callback_Source),
         M(M_Source),
-        Errors(Errors_Source)
+        Errors(Errors_Source),
+        CreatedDirectories(make_shared<created_directories>())
     {
     }
     frame_writer(const frame_writer& Source) :
@@ -45,6 +47,7 @@ public:
         Ask_Callback(Source.Ask_Callback),
         M(Source.M),
         Errors(Source.Errors),
+        CreatedDirectories(Source.CreatedDirectories),
         SizeOnDisk(Source.SizeOnDisk)
     {
     }
@@ -80,6 +83,9 @@ public:
     // Directory and its missing parents in the base directory of this writer, error reported if it can not be created
     bool                        MakeDirectory(const string& Name);
 
+    // True if the directory did not exist: created by this writer or by a writer copied from the same writer
+    bool                        IsCreatedDirectory(const string& Name) const;
+
 private:
     // Actions
     void                        FrameCall(raw_frame* RawFrame);
@@ -93,6 +99,7 @@ private:
     ask_callback                Ask_Callback;
     matroska*                   M;
     errors*                     Errors;
+    shared_ptr<created_directories> CreatedDirectories; // Shared by the copies of a writer
     size_t                      SizeOnDisk;
 };
 
