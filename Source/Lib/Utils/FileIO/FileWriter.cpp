@@ -120,6 +120,15 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         // The previous file of this writer may be still open (checked and same), the new file must not be compared with it
         Output->Read.Close();
 
+        // Never out of the base directory, whatever the source of the name (reversibility data, container attachment)
+        FileName_Sanitize(OutputFileName);
+        if (OutputFileName.empty())
+        {
+            if (Errors)
+                Errors->Error(IO_FileWriter, error::type::Undecodable, (error::generic::code)filewriter_issue::undecodable::FileCreate, OutputFileName);
+            return;
+        }
+
         if (!Mode[NoWrite])
         {
             // Open output file in writing mode only if the file does not exist
@@ -347,15 +356,27 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
 }
 
 //---------------------------------------------------------------------------
-void frame_writer::WriteMetadata(const string& FileName, const file_metadata& FileMetadata)
+void frame_writer::WriteMetadata(const string& FileName_Source, const file_metadata& FileMetadata)
 {
+    // Never out of the base directory, whatever the source of the name
+    auto FileName = FileName_Source;
+    FileName_Sanitize(FileName);
+    if (FileName.empty())
+        return; // Never the base directory itself
+
     if (!FileMetadata.Write(BaseDirectory + FileName, Mode[RestoreOwner]) && Errors)
         Errors->Error(IO_FileWriter, error::type::Incoherent, (error::generic::code)filewriter_issue::incoherent::FileMetadata, FileName);
 }
 
 //---------------------------------------------------------------------------
-bool frame_writer::MakeDirectory(const string& Name)
+bool frame_writer::MakeDirectory(const string& Name_Source)
 {
+    // Never out of the base directory, whatever the source of the name
+    auto Name = Name_Source;
+    FileName_Sanitize(Name);
+    if (Name.empty())
+        return true; // Base directory
+
     if (file::CreateDirectories(BaseDirectory + Name, CreatedDirectories.get()))
         return true;
     if (Errors)
@@ -364,9 +385,11 @@ bool frame_writer::MakeDirectory(const string& Name)
 }
 
 //---------------------------------------------------------------------------
-bool frame_writer::IsCreatedDirectory(const string& Name) const
+bool frame_writer::IsCreatedDirectory(const string& Name_Source) const
 {
-    return CreatedDirectories->Contains(BaseDirectory + Name);
+    auto Name = Name_Source;
+    FileName_Sanitize(Name);
+    return !Name.empty() && CreatedDirectories->Contains(BaseDirectory + Name);
 }
 
 //---------------------------------------------------------------------------

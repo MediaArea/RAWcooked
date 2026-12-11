@@ -239,6 +239,59 @@ void FileName_FromStored(string& Name)
     #endif
 }
 
+//---------------------------------------------------------------------------
+void FileName_Sanitize(string& Name)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        auto IsSeparator = [](char Char) { return Char == '/' || Char == '\\'; };
+
+        // Characters not allowed in file names, and spaces at the beginning or at the end of a part or before a dot
+        for (size_t i = 0; i < Name.size(); i++)
+        {
+            auto& Char = Name[i];
+            if (Char == ':'
+                || Char == '<'
+                || Char == '>'
+                || Char == '|'
+                || Char == '\"'
+                || Char == '?'
+                || Char == '*'
+                || (Char == ' ' && (i + 1 >= Name.size() || Name[i + 1] == '.' || IsSeparator(Name[i + 1]) || !i || IsSeparator(Name[i - 1]))))
+                Char = '_';
+        }
+    #else
+        auto IsSeparator = [](char Char) { return Char == '/'; };
+    #endif
+
+    // Parts without the empty ones (leading or repeated path separators), "." and ".." (on Windows any part with only dots, the system removes
+    // the trailing dots of a part)
+    string Result;
+    Result.reserve(Name.size());
+    for (size_t Begin = 0; Begin < Name.size();)
+    {
+        auto End = Begin;
+        while (End < Name.size() && !IsSeparator(Name[End]))
+            End++;
+        auto Size = End - Begin;
+        auto IsDotsOnly = Size != 0;
+        for (auto i = Begin; i < End && IsDotsOnly; i++)
+            if (Name[i] != '.')
+                IsDotsOnly = false;
+        #if !defined(_WIN32) && !defined(_WINDOWS)
+            if (Size > 2)
+                IsDotsOnly = false; // Valid name, not a directory traversal
+        #endif
+        if (Size && !IsDotsOnly)
+        {
+            if (!Result.empty())
+                Result += '/';
+            Result.append(Name, Begin, Size);
+        }
+        Begin = End + 1;
+    }
+    Name = std::move(Result);
+}
+
 #if defined(_WIN32) || defined(_WINDOWS)
 
 //---------------------------------------------------------------------------

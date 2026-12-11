@@ -123,7 +123,7 @@ Name of the file, relative to the directory of the package, with "/" as path sep
 
 Known issue: on Windows, RAWcooked versions before 26.11 stored the file names in the ANSI code page of the system (e.g. Windows-1252 or Shift-JIS) instead of UTF-8, and the code page used was not stored. Since version 26.11, a reader handles a name which is not valid UTF-8 as such a name and converts it to UTF-8 from the ANSI code page of the system on Windows, and from Windows-1252 on other platforms; the characters are wrong if the file was written with another code page. A name in ASCII only is not affected.
 
-A reader removes from the name the leading path separators and the ".." parts (so a file is never written outside the output directory), and on Windows it replaces the characters not allowed in file names by "_".
+A reader removes from the name the leading path separators and the empty, "." and ".." parts, with "/" and on Windows also "\" as path separators, so a file is never written outside the output directory; on Windows it also removes the parts with only dots, and it replaces the characters not allowed in file names by "_". The names of the container attachments (version 1 storage) are handled the same way.
 
 Type: Compressed.
 
@@ -319,7 +319,7 @@ Information about a directory of the package: the directory given as input of th
 
 It contains a FileName element, the name of the directory (relative to the directory of the package, with "/" as path separator and without it at the end), then the [file system metadata elements](#file-system-metadata-elements) of the directory.
 
-A reader handles the name as the names of the files (leading path separators and ".." parts removed, characters not allowed on Windows replaced by "_"), and ignores the element if nothing remains. When decoding (not when only checking the files), after all the files are written, it:
+A reader handles the name as the names of the files (leading path separators, empty, "." and ".." parts removed, "\" also as path separator and parts with only dots also removed on Windows, characters not allowed on Windows replaced by "_"), and ignores the element if nothing remains. When decoding (not when only checking the files), after all the files are written, it:
 - creates the directory and its parents if they do not exist, so the empty directories are rebuilt,
 - restores the file system metadata of the directory as for a file (see [Restoration](#restoration)) if the decoding created it, the sub-directories before their parent: the creation of the content does not change the restored modification time, and a read-only directory does not prevent the creation of its content. As with unzip, the metadata of a directory which existed before the decoding is not changed.
 
