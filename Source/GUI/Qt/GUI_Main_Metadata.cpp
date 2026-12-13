@@ -1174,6 +1174,7 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     setTabOrder(Tree, Filter);
     setTabOrder(Filter, Violations);
     setTabOrder(Violations, Templates);
+    connect(this, &GUI_Main_Metadata::Modified, this, &GUI_Main_Metadata::Help_Update); // Modified fields change what the hint says about the reading of all the files
 
     Filter_Apply(); // Text of the empty view
 }
@@ -1207,7 +1208,7 @@ void GUI_Main_Metadata::Refresh()
     Tree->setUpdatesEnabled(false);
     Tree->clear();
     QTreeWidgetItem* Current = nullptr;
-    bool HasEditable = false;
+    HasEditable = false;
     QFont Bold;
     Bold.setBold(true);
     const QPalette Palette = Tree->palette();
@@ -1323,7 +1324,7 @@ void GUI_Main_Metadata::Refresh()
             Item_T->child(j)->setFirstColumnSpanned(true);
     }
     Filter_Apply();
-    Help->setText(HasEditable ? tr("Double-click a value to edit it") : QString()); // Not hidden: it keeps the filter at the left
+    Help_Update();
 
     // Back to what the user was looking at
     if (Current && !Current->isHidden())
@@ -1335,6 +1336,33 @@ void GUI_Main_Metadata::Refresh()
 
     Columns_Measure();
     Columns_Fit();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Help_Update()
+{
+    // The view reads all the files of a package which had a quick analysis, except while it is encoded or has modified fields
+    QString Text;
+    for (size_t i = 0; i < Main->Packages.size(); i++)
+    {
+        const gui_package& Package = Main->Packages[i];
+        bool IsPartial = false;
+        for (const gui_track& Track : Package.Tracks)
+            IsPartial |= Track.IsMetadataPartial;
+        if (Package.Kind != gui_package::Kind_Uncompressed || !IsPartial)
+            continue;
+        if (Package.IsModified())
+        {
+            Text = tr("First and last files only: the other files are read after the save of the modified values");
+            break;
+        }
+        if (Main->IsEncoding(i))
+            Text = tr("First and last files only: the other files are read when this view is shown after the encoding");
+    }
+    Help->setToolTip(Text); // It may not have the place for the whole text
+    if (Text.isEmpty() && HasEditable)
+        Text = tr("Double-click a value to edit it");
+    Help->setText(Text); // Not hidden: it keeps the filter at the left
 }
 
 //---------------------------------------------------------------------------

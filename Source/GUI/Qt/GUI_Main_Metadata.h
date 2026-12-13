@@ -48,6 +48,9 @@ public:
     // Before an action: the value being typed is taken and its editor closed; false if it is not valid (the editor stays open)
     bool                        Editor_Close();
 
+    // Hint over the values: how to edit them, or why a package which had a quick analysis is not read in full
+    void                        Help_Update();
+
 Q_SIGNALS:
     void                        Modified(); // A value was edited or reverted
 
@@ -74,6 +77,7 @@ private:
     int                         Columns_Wanted_Files = 0; // Width the last column needs for the fields and for the tracks
     int                         Columns_Wanted_Files_Fields = 0; // Width the last column needs for the fields only
     bool                        Updating = false;       // The tree is changed by the view, not by the user
+    bool                        HasEditable = false;    // A field shown can be edited
     size_t                      Generation = 0;         // Count of refreshes: the items of the tree are other ones after a refresh
 
     // Content of an item, nullptr if it is not the one of the last refresh

@@ -429,6 +429,7 @@ void GUI_Main::View_Refresh(view View_New)
     // Another view is shown: the views have their content
     if (View_New != View_None)
     {
+        const bool IsMetadata = Views->currentWidget() == Metadata;
         switch (View_New)
         {
             case View_Metadata  : Views->setCurrentWidget(Metadata); Menu_View_Metadata->setChecked(true); break;
@@ -441,6 +442,10 @@ void GUI_Main::View_Refresh(view View_New)
                                   Views->setCurrentWidget(Files);
                                   Menu_View_Files->setChecked(true);
         }
+        if (View_New != View_Metadata)
+            Metadata_Analyzed.clear(); // Shown again later: a package which is still not read in full is analyzed again
+        else if (!IsMetadata)
+            Metadata_Analyze();
         return;
     }
 
@@ -451,6 +456,31 @@ void GUI_Main::View_Refresh(view View_New)
 
     // Menu
     Menu_Update();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Metadata_Analyze()
+{
+    // The rule violations need all the files: once per package while the view is shown, no new run after a failure or a cancellation.
+    // Not the packages being encoded nor the ones with modified fields, which Analyze again skips or asks about: the view says it
+    Metadata->Help_Update();
+    if (IsBusy() || Views->currentWidget() != Metadata)
+        return;
+    std::vector<size_t> List;
+    for (const size_t Pos : Idle(All()))
+    {
+        const gui_package& Package = Packages[Pos];
+        if (Package.Kind != gui_package::Kind_Uncompressed || Package.IsModified() || Metadata_Analyzed.contains(Package.Id)
+         || std::none_of(Package.Tracks.begin(), Package.Tracks.end(), [](const gui_track& Track) { return Track.IsMetadataPartial; }))
+            continue;
+        Metadata_Analyzed.insert(Package.Id);
+        List.push_back(Pos);
+    }
+    if (List.empty())
+        return;
+    Operations_Begin(tr("analyzing all the files"), tr("Analysis of all the files finished"));
+    Operations_Add(operation::Analyze, List);
+    Operations_Start();
 }
 
 //---------------------------------------------------------------------------
@@ -1940,6 +1970,8 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
 {
     // After an edit which was started: the files may have the new values
     const bool IsEdited = Operation.Modified_Keep && std::find(Edits_Started.begin(), Edits_Started.end(), Operation.Package) != Edits_Started.end();
+    if (Operation.FirstLast)
+        Metadata_Analyzed.remove(Package.Id); // Opened or saved by the user: the Metadata view reads all the files again
 
     if (Result == Result_Canceled)
     {
@@ -2410,10 +2442,19 @@ void GUI_Main::Operations_End()
     if ((Saved_Window || !Saved.empty()) && !Errors && !Canceled && !Modified_Count(Saved))
     {
         if (Saved_Window)
+        {
             QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Not from here, as above
-        else if (Close(Saved))
+            return;
+        }
+        if (Close(Saved))
             View_Refresh();
     }
+
+    // The Metadata view, if shown, needs all the files of the packages which were just read quickly; not after a cancellation
+    if (!Canceled)
+        Metadata_Analyze();
+    if (Operations_Count)
+        Operations_Note = Note; // Said again with the result of this analysis
 }
 
 //---------------------------------------------------------------------------

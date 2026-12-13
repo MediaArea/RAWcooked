@@ -21,6 +21,7 @@
 #include <QPointer>
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <deque>
 #include <utility>
@@ -188,6 +189,8 @@ private:
     GUI_Main_Output_Log*        Log;
     bool                        Files_IsOutdated = false; // Fields were modified since the Files view was filled
     void                        View_Refresh(view View_New = View_None); // Content of the views; with a view: this view is shown, the content of the views is not read again
+    QSet<quint64>               Metadata_Analyzed; // Packages (gui_package::Id) read in full for the Metadata view since it is shown, not read again automatically
+    void                        Metadata_Analyze(); // The Metadata view shows the values of all the files: its packages which had a quick analysis are analyzed again
     QPointer<QWidget>           Help;           // Help window, if it is open
 
     // Status bar
