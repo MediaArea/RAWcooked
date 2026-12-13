@@ -122,6 +122,7 @@ static const char* MessageText[] =
     "ditto key is set to \"same as the previous frame\" but header data differs",
     "number of image elements",
     "packing field value",
+    "offset to data of the image element, not set",
 };
 
 enum code : uint8_t
@@ -133,6 +134,7 @@ enum code : uint8_t
     DittoKey_NotSame,
     NumberOfElements,
     Packing,
+    OffsetToData,
     Max
 };
 
@@ -852,7 +854,7 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
     if (End)
     {
         auto OffsetToData = End >= 812 ? (uint32_t)Metadata_Unsigned(Data + 808, 4, File_IsBigEndian) : 0; // The one of the image element else the one of the file, as when parsing
-        if (!OffsetToData)
+        if (!OffsetToData || OffsetToData == (uint32_t)-1) // Not set
             OffsetToData = (uint32_t)Metadata_Unsigned(Data + 4, 4, File_IsBigEndian);
 
         // User defined data: its length is set, with at least the user identification, and it is before the image data and the end of the file
@@ -1496,7 +1498,8 @@ void dpx::ParseBuffer()
     Buffer_Offset = 768;
     uint16_t Orientation = Get_X2();
     FrameOrientation = Orientation;
-    if (Get_X2() != 1)
+    const auto NumberOfElements = Get_X2();
+    if (NumberOfElements != 1)
         Unsupported(unsupported::NumberOfElements);
     uint32_t Width = Get_X4();
     uint32_t Height = Get_X4();
@@ -1522,15 +1525,20 @@ void dpx::ParseBuffer()
     if (Encoding)
         Unsupported(unsupported::Encoding);
     uint32_t OffsetToData = Get_X4();
-    if (OffsetToData)
+    if (!OffsetToData || OffsetToData == (uint32_t)-1)
+    {
+        // Not set: with only 1 image element its data is at the offset to image data of the file (non-conforming, see ConformanceCheck), if this one is in the file after the generic header
+        OffsetToData = OffsetToImageData;
+        if (NumberOfElements != 1 || OffsetToData < 1664 || OffsetToData > Buffer.Size())
+            Undecodable(undecodable::OffsetToData);
+    }
+    else
     {
         if (OffsetToData < 1664 || OffsetToData > Buffer.Size())
             Undecodable(undecodable::OffsetToData);
         if (OffsetToImageData != OffsetToData)
             Unsupported(unsupported::OffsetToImageData); // FFmpeg specific, it prioritizes OffsetToImageData over OffsetToData. TODO: remove this limitation when future internal encoder is used
     }
-    else
-        OffsetToData = OffsetToImageData;
     if (Get_X4() != 0)
         Unsupported(unsupported::EolPadding);
     bool IsAltern = Info.BitDepth == 10
@@ -1849,7 +1857,9 @@ void dpx::ConformanceCheck()
         if (!HasEncoding && Encoding)
             HasEncoding = true;
         uint32_t OffsetToData = Get_X4();
-        if (OffsetToData < 1664 || OffsetToData > Buffer.Size())
+        if (!i && (!OffsetToData || OffsetToData == (uint32_t)-1))
+            Invalid(invalid::OffsetToData); // Not set, the offset to image data of the file is used if there is only 1 image element
+        else if (OffsetToData < 1664 || OffsetToData > Buffer.Size())
         {
             if (i) // if EOL_i == 0, already signaled in the common parsing
                 Undecodable(undecodable::OffsetToData);
@@ -1920,7 +1930,7 @@ static size_t Header_End(const buffer_view& Buffer, filemap* FileMap)
         return File_IsBigEndian ? btoh32(Value) : ltoh32(Value);
     };
     auto OffsetToData = End >= 812 ? Get4(808) : 0; // The one of the image element else the one of the file, as when parsing
-    if (!OffsetToData)
+    if (!OffsetToData || OffsetToData == (uint32_t)-1) // Not set
         OffsetToData = Get4(4);
     return min(End, (size_t)OffsetToData);
 }
