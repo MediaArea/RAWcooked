@@ -311,6 +311,7 @@ void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
     Track_FileCount = Parser.Track_FileCount;
     Edits_RuleSets = Parser.Edits_RuleSets;
     RuleExceptions = Parser.RuleExceptions;
+    Edits_Rewrite = Parser.Edits_Rewrite;
     CustomRules = Parser.CustomRules;
     CustomRules_Fields = Parser.CustomRules_Fields;
     CustomRules_Offset = Parser.CustomRules_Offset;
@@ -400,6 +401,49 @@ static size_t Edit_Variable_Find(const string& Value, size_t Pos)
         if (!Value.compare(Pos, strlen(Edit_Variable_Names[i]), Edit_Variable_Names[i]))
             return i;
     return Edit_Variable_Count;
+}
+
+//---------------------------------------------------------------------------
+string input_base_uncompressed::Edit_Escape(const string& Value)
+{
+    string Result;
+    Result.reserve(Value.size());
+    for (const auto Char : Value)
+        switch (Char)
+        {
+        case '\\': Result += "\\\\"; break;
+        case '\n': Result += "\\n"; break;
+        case '\r': Result += "\\r"; break;
+        case '\t': Result += "\\t"; break;
+        default: Result += Char;
+        }
+    return Result;
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::Edit_Unescape(string& Value)
+{
+    size_t Out = 0;
+    for (size_t Pos = 0; Pos < Value.size(); Pos++)
+    {
+        auto Char = Value[Pos];
+        if (Char == '\\')
+        {
+            if (++Pos == Value.size())
+                return false;
+            switch (Value[Pos])
+            {
+            case '\\': break;
+            case 'n': Char = '\n'; break;
+            case 'r': Char = '\r'; break;
+            case 't': Char = '\t'; break;
+            default: return false;
+            }
+        }
+        Value[Out++] = Char;
+    }
+    Value.resize(Out);
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -740,8 +784,13 @@ void input_base_uncompressed::CheckRules(const vector<string>& Values, const rul
 }
 
 //---------------------------------------------------------------------------
-bool input_base_uncompressed::CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
+bool input_base_uncompressed::CheckRule(const string& Name, const string& Value_Edit, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
 {
+    // The rules are about the value as it is in the file
+    auto Value = Value_Edit;
+    if (Edit_IsEscapedParser(Name) && !Edit_Unescape(Value))
+        Value = Value_Edit;
+
     if (CheckRuleParser(Name, Value, RuleSets, Metadata_Common_Count, Rule, File))
         return true;
     if (!(RuleSets & (1 << RuleSet_Custom)) || CustomRules_Fields.empty())

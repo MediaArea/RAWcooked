@@ -38,6 +38,15 @@ void FileName_FromStored(string& Name);
 void FileName_Sanitize(string& Name);
 // Name of a file which does not exist in the temporary directory of the system (Prefix, identifier of the process, Suffix), empty if no usable temporary directory
 string TempFileName(const string& Prefix, const string& Suffix);
+// File To replaced by the file From (same directory), in one step: To is the previous file or the new one, whatever happens; not 0 if not done (From is kept)
+// Attributes, permissions, owner (if possible), extended attributes and ACLs (Linux, macOS) and creation time (Windows, macOS) of To are kept; refused if File_Replace_Check() refuses To
+int File_Replace(const string& From, const string& To);
+// 0 if the file can be replaced, 1 if it is a symbolic link or a reparse point, 2 if it has several hard links (the other names would not be replaced), 3 if not found
+// With Target: a symbolic link is resolved, Target is the path of the file it points to (else To) and the result is about this file; 4 if the link can not be resolved (dangling link, loop)
+int File_Replace_Check(const string& To, string* Target = nullptr);
+// File content replaced in place (same file, its other names see the change): Data1 then Data2 from the beginning, then end of file, written to the disk; not 0 if not done
+int File_WriteInPlace(const string& FileName, const uint8_t* Data1, size_t Size1, const uint8_t* Data2 = nullptr, size_t Size2 = 0);
+int File_Delete(const string& FileName); // Not 0 if not done
 
 // Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()
 int SystemError();
@@ -196,6 +205,7 @@ public:
     };
     return_value                Seek(int64_t Offset, seek_value Method = Begin);
     return_value                SetEndOfFile();
+    return_value                Flush(); // Data written to the disk
     return_value                Close();
 
 private:

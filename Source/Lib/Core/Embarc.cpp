@@ -7,7 +7,9 @@
 //---------------------------------------------------------------------------
 #include "Lib/Core/Embarc.h"
 #include "Lib/Utils/FileIO/FileIO.h"
+#include "Lib/Utils/FileIO/Input_Base.h"
 #include "Lib/Utils/Json/Json.h"
+#include <cctype>
 #include <cstring>
 //---------------------------------------------------------------------------
 
@@ -198,7 +200,11 @@ bool Embarc_Edits_Parse(const char* Data, size_t Size, vector<pair<string, strin
             default:
                 FieldName = Member.first; // Checked as the key of any edit
         }
-        Edits.emplace_back(FieldName, Member.second.Text);
+        // In the user defined data, the line ends and the backslashes of an edit are escape sequences
+        auto IsEscaped = FieldName.size() == 17;
+        for (size_t i = 0; IsEscaped && i < 17; i++)
+            IsEscaped = tolower((unsigned char)FieldName[i]) == "user defined data"[i];
+        Edits.emplace_back(FieldName, IsEscaped ? input_base_uncompressed::Edit_Escape(Member.second.Text) : Member.second.Text);
     }
     return true;
 }

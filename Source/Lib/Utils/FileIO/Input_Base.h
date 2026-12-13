@@ -15,8 +15,10 @@
 #include "Lib/Utils/FileIO/FileIO.h"
 #include <bitset>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 using namespace std;
@@ -88,6 +90,8 @@ struct metadata_field
     {
         Editable    = 1 << 0, // With the name of the field as key, and without value for a field not set; a field which is not editable is only read
         Structural  = 1 << 1, // The content can not be read with a wrong value
+        Escaped     = 1 << 2, // The value of an edit has escape sequences (see Edit_Unescape()), the value which is read has not
+        Addable     = 1 << 3, // An edit gives a place to the field in a file which has none
     };
     const char*                 Group;          // Part of the format having the field
     const char*                 Name;           // Also the key for editing if editable. Unique in its group and among the editable fields, not in the whole list (a field of the format may have the name of a common field)
@@ -312,6 +316,16 @@ public:
     static bool                 Edit_HasVariable(const string& Value); // True if the value of an edit has a variable, replaced for each file: %FileName% (name of the file without directory), %FramePosition% (position of the file in its track, first is 1), %FrameCount% (count of files of the track)
     static string               Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount); // Value of an edit with its variables replaced, FileName with or without directory
     uint64_t                    Track_FileCount = 0; // Count of files of the track of the file, for the variables of the edits; before AddEdits()
+    const string*               FilePath = nullptr; // Name of the parsed file, as it is opened: needed by an edit which rewrites the file; before the parsing
+    struct edits_rewrite // Shared by the parsers of the files of a track
+    {
+        mutex                   Mutex;
+        uint8_t                 Answer = 0; // 0 not asked, 1 accepted, 2 refused
+        function<bool(const string&)> Question; // False: the files are not rewritten
+    };
+    shared_ptr<edits_rewrite>   Edits_Rewrite; // Question asked once, before the first file is rewritten by an edit; rewritten without question if not set; before AddEdits()
+    static string               Edit_Escape(const string& Value); // Value of an edit with escape sequences (field with metadata_field::Escaped) from a value as it is read
+    static bool                 Edit_Unescape(string& Value); // The opposite, with backslash + n (line feed), r (carriage return), t (tab) or backslash; false if a backslash is before another character
     int                         ListEdits();
     void                        ListMetadata(vector<metadata_field>& Fields); // Fields of the format, same list for all files
     static size_t               ListMetadata_CommonCount(); // Count of fields of ListMetadata() which are common to all formats (the first ones), a format having no field of its own has only them
@@ -346,6 +360,7 @@ protected:
     virtual void                GetMetadataParser(vector<string>& /*Values*/, vector<bool>* /*Missing*/) {}
     virtual void                ListRulesParser(vector<metadata_rule>& /*Rules*/, size_t /*Fields_Offset*/) {} // Fields_Offset: position of the first field of the parser in the list of ListMetadata()
     virtual void                CheckRulesParser(const vector<string>& /*Values*/, size_t /*Fields_Offset*/, const rule_file& /*File*/, rule_sets /*RuleSets*/, vector<uint16_t>& /*Violations*/) {}
+    virtual bool                Edit_IsEscapedParser(const string& /*Name*/) { return false; } // True if the value of an edit of the field having this name has escape sequences
     virtual bool                CheckRuleParser(const string& /*Name*/, const string& /*Value*/, rule_sets /*RuleSets*/, size_t /*Fields_Offset*/, metadata_rule& /*Rule*/, const rule_file* /*File*/) { return false; }
     virtual string              ListRulesParser_Help() { return string(); } // Empty if the format has no rule
     void                        RegisterAsAttachment();

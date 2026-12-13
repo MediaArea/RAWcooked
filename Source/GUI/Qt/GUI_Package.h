@@ -53,6 +53,7 @@ struct gui_field
     int                         Size = 0;           // Bytes of the field in the files (maximum for a text, a number must fit in them), 0 if not a field of the files
     bool                        IsEditable = false;
     bool                        IsStructural = false; // The content can not be read with a wrong value
+    bool                        IsEscaped = false;  // A new value has escape sequences (backslash + n, r, t or backslash), the values which are read have not
     QString                     First;              // Value in the first file, empty if not set
     QString                     Last;               // Value in the last file
     kind                        Kind = Kind_Same;

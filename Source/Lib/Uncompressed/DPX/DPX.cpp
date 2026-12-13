@@ -36,6 +36,8 @@ static const char* MessageText[] =
     "field after the header of the file (edit)",
     "value too long or not a number for the file (edit)",
     "value violating a rule for the file (edit)",
+    "file not written again for the user defined data, refused (edit)",
+    "temporary file (.rawcooked.tmp) can not be created or is already there (edit)",
 };
 
 enum code : uint8_t
@@ -49,6 +51,8 @@ enum code : uint8_t
     EditNotInHeader,
     EditValue,
     EditRule,
+    EditRewrite,
+    EditTemp,
     Max
 };
 
@@ -275,6 +279,7 @@ void dpx::CopyCommonParser(const input_base_uncompressed& Parser)
     Edits = DPX.Edits;
     Edits_Variable = DPX.Edits_Variable;
     Edits_IsBigEndian = DPX.Edits_IsBigEndian;
+    Edits_UserDefined = DPX.Edits_UserDefined;
 
     // Temp
     In = DPX.In;
@@ -317,6 +322,7 @@ struct edit_list {
 static const unsigned ImageElement_Offset = 780; // Of the first image element
 static const unsigned ImageElement_Size = 72;
 static const unsigned ImageElement_Max = 8;
+static const unsigned Generic_Size = 1664; // Generic header, before the industry specific header
 static const unsigned UserDefined_Offset = 2048; // After the generic and industry specific headers
 static const unsigned UserDefined_Id_Size = 32; // User identification, before the user defined data
 static const unsigned UserDefined_Data_MaxSize = 0x100000; // Maximum of the standard, bigger user defined data is not read
@@ -414,15 +420,27 @@ static edit_list EditList[] = {
 
     // 7 User defined data
     { 2048,   32, Edit_S,   "User identification", nullptr },
-    { 2080,    0, Edit_D,   "User defined data", nullptr },
+    { 2080,    0, Edit_D,   "User defined data", "text, with \\n \\r \\t \\\\ for line feed, carriage return, tab, backslash; the file is rewritten if it has no room for the value" },
 };
 
 //---------------------------------------------------------------------------
 // Field which is read and not edited
 static bool EditList_IsReadOnly(unsigned Offset)
 {
-    return Offset < 8 // Magic number, Offset to image data
-        || Offset >= UserDefined_Offset;
+    return Offset < 8; // Magic number, Offset to image data
+}
+
+//---------------------------------------------------------------------------
+// Text which is read back as it is: no byte reserved for a field which is not set, no control character but the ones of lines
+static bool UserDefined_IsText(const string& Text)
+{
+    for (const auto Char : Text)
+    {
+        const auto Byte = (uint8_t)Char;
+        if ((Byte < 0x20 && Byte != '\r' && Byte != '\n' && Byte != '\t') || Byte == 0x7F || Byte == 0xFF)
+            return false;
+    }
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -493,6 +511,23 @@ void dpx::AddEditsParser(map<string, string>& Edits)
                 NameFound = true;
                 if (EditList_IsReadOnly(EditInfo.Offset)) {
                     it->second = "can not be edited (read only field)";
+                    break;
+                }
+                if (EditInfo.Offset >= UserDefined_Offset) {
+                    // The content of the user defined header is created for each file, its size may change
+                    auto Value = it->second;
+                    const auto Size_Max = EditInfo.Type == Edit_D ? UserDefined_Data_MaxSize : EditInfo.Size;
+                    if (EditInfo.Type == Edit_D && !Edit_Unescape(Value))
+                        it->second = "invalid text value (\\ is for \\n, \\r, \\t and \\\\ only)";
+                    else if (!UserDefined_IsText(Value))
+                        it->second = "invalid text value (control character or byte 0xFF)";
+                    else if (!Edit_HasVariable(Value) && Value.size() > Size_Max)
+                        it->second = "value is too long, max is " + to_string(Size_Max);
+                    else {
+                        Edits_UserDefined[EditInfo.Offset] = Value;
+                        it = Edits.erase(it);
+                        Found = true;
+                    }
                     break;
                 }
                 if (Edit_HasVariable(it->second) && (EditInfo.Type == Edit_S || EditInfo.Type == Edit_U)) {
@@ -706,6 +741,10 @@ static uint8_t EditList_Flags(unsigned Offset)
     case  812: // End-of-line padding
     case  816: // End-of-image padding
         return metadata_field::Structural;
+    case 2048: // User identification
+        return metadata_field::Addable;
+    case 2080: // User defined data
+        return metadata_field::Addable | metadata_field::Escaped;
     default:
         return 0;
     }
@@ -1878,9 +1917,307 @@ static size_t Header_End(const buffer_view& Buffer, filemap* FileMap)
 }
 
 //---------------------------------------------------------------------------
+// Change of the user defined header of a file (user identification, then user defined data)
+struct dpx_userdefined
+{
+    bool                        HasChange = false;
+    bool                        Rewrite = false;        // The image data is moved: the file is written again, else the bytes are changed in place
+    bool                        IsBigEndian = false;
+    uint32_t                    Offset_Old = 0;         // Offset to image data
+    uint32_t                    Offset_New = 0;
+    uint32_t                    Size_New = 0;           // User-defined header length
+    string                      Content;                // New content from the beginning of the user defined header, with its padding
+    bool                        Extend = false;         // The header ends before the user defined header, the standard header (2048 bytes) is created
+    vector<pair<unsigned, const buffer*>> Fields;       // Other edits, written in the new header if the file is written again
+};
+
+//---------------------------------------------------------------------------
+static string UserDefined_SizeText(uint64_t Size)
+{
+    static const char* const Units[] = { "bytes", "KiB", "MiB", "GiB", "TiB" };
+    size_t Unit = 0;
+    auto Value = (double)Size;
+    for (; Value >= 1024 && Unit < 4; Unit++)
+        Value /= 1024;
+    char Text[32];
+    snprintf(Text, sizeof(Text), Unit ? "%.1f %s" : "%.0f %s", Value, Units[Unit]);
+    return Text;
+}
+
+//---------------------------------------------------------------------------
+bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
+{
+    if (Edits_UserDefined.empty() && !Plan.Extend)
+        return false;
+    const auto Fail = [&](undecodable::code Code) {
+        Undecodable(Code);
+        if (Errors)
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName); // Listed after the message, the files which are not edited
+        return true;
+    };
+
+    // Values for this file
+    string Values[2];
+    bool HasValue[2] = { false, false };
+    for (const auto& Edit : Edits_UserDefined) {
+        const auto IsData = Edit.first != UserDefined_Offset;
+        const auto HasVariable = Edit_HasVariable(Edit.second);
+        auto Value = HasVariable ? Edit_Variables(Edit.second) : Edit.second;
+        if (Value.size() > (IsData ? UserDefined_Data_MaxSize : UserDefined_Id_Size) || !UserDefined_IsText(Value))
+            return Fail(undecodable::EditValue);
+        if (HasVariable && Edits_RuleSets) {
+            metadata_rule Rule;
+            rule_file File;
+            const auto Name_Pos = FileName.find_last_of("/\\");
+            File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
+            if (FileMap)
+                File.Size = FileMap->Size();
+            if (CheckRule(IsData ? "User defined data" : "User identification", IsData ? Edit_Escape(Value) : Value, Edits_RuleSets, Rule, &File))
+                return Fail(undecodable::EditRule);
+        }
+        Values[IsData] = std::move(Value);
+        HasValue[IsData] = true;
+    }
+
+    // Header of the file: the user defined header is between the industry specific header and the image data
+    if (!FileMap)
+        return Fail(undecodable::Write);
+    auto Data = Buffer.Data();
+    auto End = min(Buffer.Size(), FileMap->Readable_End());
+    if (End < Generic_Size || (memcmp(Data, "SDPX", 4) && memcmp(Data, "XPDS", 4)))
+        return Fail(undecodable::EditNotInHeader);
+    Plan.IsBigEndian = !memcmp(Data, "SDPX", 4);
+    const auto Get4 = [&](size_t Offset) {
+        return (uint32_t)Metadata_Unsigned(Data + Offset, 4, Plan.IsBigEndian);
+    };
+    const uint64_t File_Size = FileMap->Size();
+    Plan.Offset_Old = Get4(4);
+    if (Plan.Offset_Old < Generic_Size || Plan.Offset_Old > File_Size)
+        return Fail(undecodable::EditNotInHeader);
+    if (Plan.Offset_Old < UserDefined_Offset) {
+        if (Plan.Offset_Old > End)
+            return Fail(undecodable::EditNotInHeader);
+        Plan.Extend = true; // No industry specific header or a part of it only, no user defined header
+    }
+    else
+        Plan.Extend = false; // Room for the fields, the header is only too short for them in another field (e.g. offset of the image element)
+    const auto ElementCount = ImageElement_Count(Metadata_Unsigned(Data + 770, 2, Plan.IsBigEndian));
+    for (unsigned i = 0; i < ElementCount; i++) {
+        const auto Element_Offset = Get4(ImageElement_Offset + ImageElement_Size * i + 28);
+        if (Element_Offset && Element_Offset != (uint32_t)-1 && Element_Offset < Plan.Offset_Old)
+            return Fail(undecodable::EditNotInHeader); // Image data before the end of the header
+    }
+    const auto Room = Plan.Extend ? 0 : Plan.Offset_Old - UserDefined_Offset;
+    const auto Size_Field = Get4(32);
+    const auto Size_Old = Size_Field != (uint32_t)-1 && Size_Field >= UserDefined_Id_Size && Size_Field <= Room ? Size_Field : 0; // 0 if there is none
+    if ((size_t)UserDefined_Offset + Size_Old > End) {
+        // Only the generic and industry specific headers may be in the buffer
+        FileMap->Header_Extend((size_t)UserDefined_Offset + Size_Old);
+        Buffer = *FileMap; // The content may be in another buffer, the previous one is no more used whatever the result
+        Data = Buffer.Data();
+        End = min(Buffer.Size(), FileMap->Readable_End());
+        if ((size_t)UserDefined_Offset + Size_Old > End)
+            return Fail(undecodable::BufferOverflow);
+    }
+
+    // New content, a field which is not edited is kept
+    auto& Content = Plan.Content;
+    Content.assign(UserDefined_Id_Size, '\0');
+    if (HasValue[0])
+        memcpy(&Content[0], Values[0].data(), Values[0].size());
+    else if (Size_Old)
+        memcpy(&Content[0], Data + UserDefined_Offset, UserDefined_Id_Size);
+    if (HasValue[1])
+        Content += Values[1];
+    else if (Size_Old)
+        Content.append((const char*)Data + UserDefined_Offset + UserDefined_Id_Size, Size_Old - UserDefined_Id_Size);
+    if (Content.find_first_not_of(string("\0\xFF", 2)) == string::npos)
+        Content.clear(); // No identification and no data: no user defined header
+
+    // In place if there is room for it, else the image data is moved; a smaller or removed user defined header does not move the image data, the freed bytes are zeros
+    Plan.Offset_New = Plan.Offset_Old;
+    if (Content.empty() && !Plan.Extend) {
+        Content.assign(Size_Old, '\0');
+        Plan.Size_New = Size_Old ? 0 : Size_Field;
+    }
+    else if (!Plan.Extend && Content.size() <= Room) {
+        Plan.Size_New = (uint32_t)Content.size();
+        if (Content.size() < Size_Old)
+            Content.resize(Size_Old);
+    }
+    else {
+        // The image data stays on a boundary of the same order (e.g. a sector of the storage)
+        uint32_t Alignment = Plan.Offset_Old & (~Plan.Offset_Old + 1);
+        if (Alignment > 4096)
+            Alignment = 4096;
+        Plan.Rewrite = true;
+        Plan.Offset_New = (uint32_t)((UserDefined_Offset + Content.size() + Alignment - 1) / Alignment * Alignment);
+        Plan.Size_New = Content.empty() ? (Size_Field == (uint32_t)-1 ? Size_Field : 0) : (uint32_t)Content.size();
+        Content.resize(Plan.Offset_New - UserDefined_Offset); // Padding, not in the size of the user defined header
+    }
+
+    if (!Plan.Rewrite) {
+        // The part to change is in the buffer
+        const auto Content_End = (size_t)UserDefined_Offset + Content.size();
+        if (Content_End > End) {
+            FileMap->Header_Extend(Content_End);
+            Buffer = *FileMap;
+            Data = Buffer.Data();
+            End = min(Buffer.Size(), FileMap->Readable_End());
+            if (Content_End > End)
+                return Fail(undecodable::BufferOverflow);
+        }
+        Plan.HasChange = Plan.Size_New != Size_Field || memcmp(Data + UserDefined_Offset, Content.data(), Content.size());
+        return false;
+    }
+
+    // The files are written again: it may be long, the user decides
+    if (!FilePath)
+        return Fail(undecodable::Write);
+    if (Edits_Rewrite) {
+        // One question for all files, from the first file which needs it
+        lock_guard<mutex> Lock(Edits_Rewrite->Mutex);
+        if (!Edits_Rewrite->Answer) {
+            Edits_Rewrite->Answer = 1;
+            if (Edits_Rewrite->Question) {
+                string Question = Edits_UserDefined.empty() ? "Edit: " : "User defined data: ";
+                if (Track_FileCount > 1)
+                    Question += "the header of the files has no room for it, up to " + to_string(Track_FileCount) + " files are written again with their image data (about " + UserDefined_SizeText(File_Size * Track_FileCount) + ")";
+                else
+                    Question += "the header of the file has no room for it, the file is written again with its image data (" + UserDefined_SizeText(File_Size) + ")";
+                Question += ". Continue?";
+                if (!Edits_Rewrite->Question(Question))
+                    Edits_Rewrite->Answer = 2;
+            }
+        }
+        if (Edits_Rewrite->Answer == 2)
+            return Fail(undecodable::EditRewrite);
+    }
+    Plan.HasChange = true;
+    return false;
+}
+
+//---------------------------------------------------------------------------
+void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
+{
+    if (!Plan.HasChange)
+        return;
+    const auto Put4 = [&](uint8_t* Data, uint32_t Value) {
+        for (unsigned i = 0; i < 4; i++)
+            Data[Plan.IsBigEndian ? 3 - i : i] = (uint8_t)(Value >> (8 * i));
+    };
+
+    if (!Plan.Rewrite) {
+        // In place, the user defined header is not bigger than the room for it
+        const auto Data = const_cast<uint8_t*>(Buffer.Data());
+        Put4(Data + 32, Plan.Size_New);
+        memcpy(Data + UserDefined_Offset, Plan.Content.data(), Plan.Content.size());
+        if (FileMap->Write(32, 36) || (!Plan.Content.empty() && FileMap->Write(UserDefined_Offset, UserDefined_Offset + Plan.Content.size())))
+            Undecodable(undecodable::Write);
+        return;
+    }
+
+    // New file next to the file: the header with the new user defined header, then the image data as it is
+    const auto Fail = [&]() {
+        Undecodable(undecodable::Write);
+        if (Errors)
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::Write, FileName); // Listed after the message, the files which are not edited
+    };
+    const size_t File_Size = FileMap->Size();
+    const auto Image_Size = File_Size - Plan.Offset_Old;
+    const auto Delta = (int64_t)Plan.Offset_New - (int64_t)Plan.Offset_Old;
+    vector<uint8_t> Header(Plan.Offset_New);
+    if (Plan.Extend) {
+        // Standard header: the missing part has the values "not set" of the standard
+        memcpy(Header.data(), Buffer.Data(), Plan.Offset_Old);
+        memset(Header.data() + Plan.Offset_Old, 0xFF, UserDefined_Offset - Plan.Offset_Old);
+        const auto Length = [&](size_t Offset, uint32_t Value) {
+            const auto Old = (uint32_t)Metadata_Unsigned(Header.data() + Offset, 4, Plan.IsBigEndian);
+            if (Old == (uint32_t)-1 || Old < Value)
+                Put4(Header.data() + Offset, Value);
+        };
+        Length(24, Generic_Size);
+        Length(28, UserDefined_Offset - Generic_Size);
+    }
+    else
+        memcpy(Header.data(), Buffer.Data(), UserDefined_Offset);
+    for (const auto& Field : Plan.Fields)
+        memcpy(Header.data() + Field.first, Field.second->Data(), Field.second->Size());
+    if (!Plan.Content.empty())
+        memcpy(Header.data() + UserDefined_Offset, Plan.Content.data(), Plan.Content.size());
+    const auto Shift4 = [&](size_t Offset, bool IsOffset) {
+        // Offsets to the image data and size of the file, if they are set
+        const auto Value = (uint32_t)Metadata_Unsigned(Header.data() + Offset, 4, Plan.IsBigEndian);
+        const auto Value_New = (int64_t)Value + Delta;
+        if (Value != (uint32_t)-1 && (!IsOffset || Value >= Plan.Offset_Old) && Value_New >= 0 && Value_New < (int64_t)(uint32_t)-1)
+            Put4(Header.data() + Offset, (uint32_t)Value_New);
+    };
+    Shift4(4, true);
+    Shift4(16, false);
+    Put4(Header.data() + 32, Plan.Size_New);
+    const auto ElementCount = ImageElement_Count(Metadata_Unsigned(Header.data() + 770, 2, Plan.IsBigEndian));
+    for (unsigned i = 0; i < ElementCount; i++)
+        Shift4(ImageElement_Offset + ImageElement_Size * i + 28, true);
+
+    // Image data from the memory map of the file if there is one, else from another one
+    filemap Source;
+    const uint8_t* Image = nullptr;
+    if (Buffer.Size() >= File_Size && FileMap->Readable_End() >= File_Size)
+        Image = Buffer.Data() + Plan.Offset_Old;
+    else if (!Source.Open_ReadMode(*FilePath) && Source.Size() == File_Size)
+        Image = Source.Data() + Plan.Offset_Old;
+    if (!Image)
+        return Fail();
+    const auto Temp = *FilePath + ".rawcooked.tmp";
+    static const size_t Chunk = 16 * 1024 * 1024;
+    auto IsWritten = false;
+    {
+        file Out;
+        if (Out.Open_WriteMode(string(), Temp, true, false)) {
+            // Not created, e.g. a file with this name is already there: it is not from this run, it is kept
+            Undecodable(undecodable::EditTemp);
+            if (Errors)
+                Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditTemp, FileName);
+            return;
+        }
+        IsWritten = !Out.Write(Header.data(), Header.size());
+        for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
+            IsWritten = !Out.Write(Image + Pos, min(Chunk, Image_Size - Pos));
+        if (Out.Close())
+            IsWritten = false;
+    }
+
+    // What is written is read back before it replaces the file: the header as it was built and the same image data
+    if (IsWritten) {
+        filemap Check;
+        IsWritten = !Check.Open_ReadMode(Temp) && Check.Size() == Header.size() + Image_Size && !memcmp(Check.Data(), Header.data(), Header.size());
+        for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
+            IsWritten = !memcmp(Check.Data() + Header.size() + Pos, Image + Pos, min(Chunk, Image_Size - Pos));
+    }
+    if (!IsWritten) {
+        File_Delete(Temp);
+        return Fail();
+    }
+
+    // The file is replaced in one step, after it is closed (a file which is open can not be replaced on Windows); then the new file is the parsed file
+    Source.Close();
+    FileMap->Close();
+    Buffer = *FileMap;
+    const auto IsReplaced = !File_Replace(Temp, *FilePath);
+    if (!IsReplaced)
+        File_Delete(Temp);
+    if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
+        FileMap->Open_ReadMode(*FilePath);
+    Buffer = *FileMap;
+    FileSize = Buffer.Size();
+    if (!IsReplaced)
+        Fail();
+}
+
+//---------------------------------------------------------------------------
 void dpx::Edit()
 {
-    if (Edits.empty() && Edits_Variable.empty())
+    if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
     if (FileMap && !FileMap->IsWritable()) { // Opened only for reading, it can not be written
         Undecodable(undecodable::Write);
@@ -1949,10 +2286,21 @@ void dpx::Edit()
     }
 
     // All fields must be in the header of this file (a field after a shorter header would be written in the image data), else nothing is written in the file
+    // A field after a header ending before the user defined header: the standard header is created (the file is written again)
+    dpx_userdefined UserDefined;
     const auto Header_Size = Header_End(Buffer, FileMap);
+    size_t Industry_End = 0; // End of the edited fields of the industry specific header
+    auto IsBeyond = false;
     for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile }) {
         for (const auto& Edit : *List) {
             auto Edit_End = Edit.first + Edit.second.Size();
+            if (Edit.first >= Generic_Size)
+                Industry_End = max(Industry_End, Edit_End);
+            if (Edit_End > Header_Size && Header_Size >= Generic_Size && Edit_End <= UserDefined_Offset) {
+                UserDefined.Extend = true;
+                IsBeyond = true;
+                continue;
+            }
             if (Edit_End > Buffer.Size() || (FileMap && Edit_End > FileMap->Readable_End())) {
                 Undecodable(undecodable::BufferOverflow);
                 return;
@@ -1966,9 +2314,42 @@ void dpx::Edit()
         }
     }
 
+    // User identification and user defined data, and creation of the standard header: checked before something is written
+    if (Edit_UserDefined_Prepare(UserDefined))
+        return;
+    if (UserDefined.Rewrite) {
+        // All edits are in the new header, nothing is written in the file
+        for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile })
+            for (const auto& Edit : *List)
+                UserDefined.Fields.emplace_back(Edit.first, &Edit.second);
+        Edit_UserDefined_Apply(UserDefined);
+        return;
+    }
+    if (IsBeyond) {
+        Undecodable(undecodable::EditNotInHeader);
+        if (Errors)
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditNotInHeader, FileName);
+        return;
+    }
+
+    // Fields of the industry specific header: its length covers them
+    map<unsigned, buffer> Lengths;
+    if (Industry_End && Buffer.Size() >= 32) {
+        uint32_t Length;
+        memcpy(&Length, Buffer.Data() + 28, 4);
+        Length = IsBigEndian ? btoh32(Length) : ltoh32(Length);
+        if (Length == (uint32_t)-1 || Length < Industry_End - Generic_Size) {
+            auto& Value = Lengths[28];
+            Value.Resize(4);
+            const uint32_t New = UserDefined_Offset - Generic_Size;
+            for (unsigned i = 0; i < 4; i++)
+                Value.Data()[IsBigEndian ? 3 - i : i] = (uint8_t)(New >> (8 * i));
+        }
+    }
+
     size_t Changed_Begin = (size_t)-1;
     size_t Changed_End = 0;
-    for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile }) {
+    for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile, (const map<unsigned, buffer>*)&Lengths }) {
         for (const auto& Edit : *List) {
             auto Edit_End = Edit.first + Edit.second.Size();
             if (memcmp((const void*)(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size())) {
@@ -1980,8 +2361,24 @@ void dpx::Edit()
     }
 
     // Only the header is in memory if the file is not memory mapped, one write for all edits
-    if (Changed_End && FileMap && FileMap->Write(Changed_Begin, Changed_End))
+    if (Changed_End && FileMap && FileMap->Write(Changed_Begin, Changed_End)) {
         Undecodable(undecodable::Write);
+        return;
+    }
+
+    Edit_UserDefined_Apply(UserDefined);
+}
+
+//---------------------------------------------------------------------------
+bool dpx::Edit_IsEscapedParser(const string& Name)
+{
+    static const char* const Escaped = "user defined data";
+    if (Name.size() != strlen(Escaped))
+        return false;
+    for (size_t i = 0; i < Name.size(); i++)
+        if (tolower((unsigned char)Name[i]) != Escaped[i])
+            return false;
+    return true;
 }
 
 //---------------------------------------------------------------------------

@@ -361,6 +361,8 @@ Options which do not apply to an edit, e.g. about encoding, decoding or output, 
 In the value of a text or unsigned integer field, %FileName% (name of the file, without directory), %FramePosition% (position of the file in its track, the first one is 1) and %FrameCount% (count of files of the track) are replaced for each file. A file whose value is then not valid is not edited.
 .br
 With the --rules-... options, a value violating a rule of these rule sets is refused, nothing is edited (with a variable in the value, the files whose value violates a rule are not edited).
+.br
+User identification and User defined data (DPX) are in a part of the header whose size changes: a file without room for the value is written again with its image data (in a temporary file next to it, which then replaces it), after a question (see -y and -n). A symbolic link is kept, the file it points to is written again. A file with several names (hard links) is copied to the temporary file, written again in place, then the copy is deleted: after an interruption, the temporary file has the original content. Same for a field of a part of the header (DPX) which a file does not have, the header is then completed. A smaller value, or no value for both, does not move the image data, the freed bytes are set to zero.
 .TP
 .B --edit-file \fIvalue\fR
 Same with the edits of the text file \fIvalue\fR: a key=value line per edit, lines beginning with # and empty lines are ignored (UTF-8).

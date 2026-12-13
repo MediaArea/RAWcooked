@@ -38,6 +38,11 @@
     #include <sys/mman.h>
     #if defined(__APPLE__)
         #include <mach/mach.h> // Available memory
+        #include <copyfile.h> // Metadata of a replaced file
+        #include <sys/time.h>
+    #endif
+    #if defined(__linux__)
+        #include <sys/xattr.h> // Extended attributes and ACLs of a replaced file
     #endif
 #endif
 #include "Lib/Utils/FileIO/FileIO.h"
@@ -1833,6 +1838,28 @@ file::return_value file::SetEndOfFile()
 //---------------------------------------------------------------------------
 // file
 
+file::return_value file::Flush()
+{
+    if (Private == (void*)-1)
+        return Error_FileWrite;
+
+#if defined(_WIN32) || defined(_WINDOWS)
+    HANDLE& P = (HANDLE&)Private;
+    if (!FlushFileBuffers(P))
+#else
+    int& P = (int&)Private;
+    if (fsync(P))
+#endif
+    {
+        return Error_FileWrite;
+    }
+
+    return OK;
+}
+
+//---------------------------------------------------------------------------
+// file
+
 file::return_value file::Close()
 {
     if (Private == (void*)-1)
@@ -1854,4 +1881,266 @@ file::return_value file::Close()
     Private = (void*)-1;
     OutputFileName.clear();
     return OK;
+}
+
+//---------------------------------------------------------------------------
+int File_Replace_Check(const string& To, string* Target)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    const auto To_W = WideFileName(To);
+    const auto Attributes = GetFileAttributesW(To_W.c_str());
+    if (Attributes == INVALID_FILE_ATTRIBUTES)
+        return 3;
+    auto IsLink = false;
+    if (Attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        // Only a symbolic link is resolved, other reparse points are refused
+        WIN32_FIND_DATAW Find;
+        const auto Find_Handle = FindFirstFileW(To_W.c_str(), &Find);
+        if (Find_Handle == INVALID_HANDLE_VALUE)
+            return 3;
+        FindClose(Find_Handle);
+        if (!Target || Find.dwReserved0 != IO_REPARSE_TAG_SYMLINK)
+            return 1;
+        IsLink = true;
+    }
+    const DWORD Share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const auto Handle = CreateFileW(To_W.c_str(), FILE_READ_ATTRIBUTES, Share, nullptr, OPEN_EXISTING, IsLink ? 0 : FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return IsLink ? 4 : 3;
+    BY_HANDLE_FILE_INFORMATION Info;
+    auto IsOk = GetFileInformationByHandle(Handle, &Info) != 0;
+    wstring Final;
+    if (IsOk && IsLink)
+    {
+        // Path of the file the link points to
+        auto Size = GetFinalPathNameByHandleW(Handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (Size)
+        {
+            Final.resize(Size);
+            Size = GetFinalPathNameByHandleW(Handle, &Final[0], Size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        }
+        if (!Size || Size >= Final.size())
+            IsOk = false;
+        else
+            Final.resize(Size);
+    }
+    CloseHandle(Handle);
+    if (!IsOk)
+        return IsLink ? 4 : 3;
+    if (Info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+        return 1;
+    if (Target)
+    {
+        if (IsLink)
+        {
+            // The name in the code page of the ANSI API must open the same file
+            *Target = NarrowFileName(Final.c_str());
+            const auto Handle2 = CreateFileW(WideFileName(*Target).c_str(), FILE_READ_ATTRIBUTES, Share, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (Handle2 == INVALID_HANDLE_VALUE)
+                return 4;
+            BY_HANDLE_FILE_INFORMATION Info2;
+            const auto IsOk2 = GetFileInformationByHandle(Handle2, &Info2);
+            CloseHandle(Handle2);
+            if (!IsOk2 || Info2.dwVolumeSerialNumber != Info.dwVolumeSerialNumber || Info2.nFileIndexHigh != Info.nFileIndexHigh || Info2.nFileIndexLow != Info.nFileIndexLow)
+                return 4;
+        }
+        else
+            *Target = To;
+    }
+    return Info.nNumberOfLinks > 1 ? 2 : 0;
+#else
+    struct stat Info;
+    if (lstat(To.c_str(), &Info))
+        return 3;
+    if (S_ISLNK(Info.st_mode))
+    {
+        if (!Target)
+            return 1;
+        auto Resolved = realpath(To.c_str(), nullptr);
+        if (!Resolved)
+            return 4;
+        *Target = Resolved;
+        free(Resolved);
+        if (lstat(Target->c_str(), &Info))
+            return 4;
+    }
+    else if (Target)
+        *Target = To;
+    if (!S_ISREG(Info.st_mode))
+        return 1;
+    return Info.st_nlink > 1 ? 2 : 0;
+#endif
+}
+
+//---------------------------------------------------------------------------
+#if defined(__linux__) || defined(__APPLE__)
+// Extended attributes and ACLs of From copied to To, best effort (an attribute refused by the file system or not allowed is not an error)
+static void File_CopyMetadata(const string& From, const string& To)
+{
+    const auto From_Handle = open(From.c_str(), O_RDONLY);
+    if (From_Handle == -1)
+        return;
+    const auto To_Handle = open(To.c_str(), O_RDONLY);
+    if (To_Handle != -1)
+    {
+        #if defined(__APPLE__)
+            // Also the creation date and the flags, but the modification time is the one of the new content
+            fcopyfile(From_Handle, To_Handle, nullptr, COPYFILE_METADATA | COPYFILE_STAT);
+            futimes(To_Handle, nullptr);
+        #else
+            // POSIX ACLs are the system.posix_acl_* attributes
+            auto Size = flistxattr(From_Handle, nullptr, 0);
+            if (Size > 0)
+            {
+                string Names((size_t)Size, '\0');
+                Size = flistxattr(From_Handle, &Names[0], Names.size());
+                string Value;
+                for (ssize_t Pos = 0; Size > 0 && Pos < Size; Pos += strlen(&Names[Pos]) + 1)
+                {
+                    const auto Name = &Names[Pos];
+                    auto Value_Size = fgetxattr(From_Handle, Name, nullptr, 0);
+                    if (Value_Size < 0)
+                        continue;
+                    Value.resize((size_t)Value_Size + 1);
+                    Value_Size = fgetxattr(From_Handle, Name, &Value[0], Value.size());
+                    if (Value_Size >= 0)
+                        fsetxattr(To_Handle, Name, Value.data(), (size_t)Value_Size, 0);
+                }
+            }
+        #endif
+        close(To_Handle);
+    }
+    close(From_Handle);
+}
+#endif
+
+//---------------------------------------------------------------------------
+int File_WriteInPlace(const string& FileName, const uint8_t* Data1, size_t Size1, const uint8_t* Data2, size_t Size2)
+{
+    const uint8_t* const Datas[2] = { Data1, Data2 };
+    const size_t Sizes[2] = { Size1, Size2 };
+    static const size_t Chunk = 1 << 30;
+    auto IsOk = true;
+#if defined(_WIN32) || defined(_WINDOWS)
+    const auto FileName_W = WideFileName(FileName);
+    HANDLE Handle;
+    for (int i = 0;; i++)
+    {
+        Handle = CreateFileW(FileName_W.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (Handle != INVALID_HANDLE_VALUE)
+            break;
+
+        // The file may be briefly open by another program (e.g. an antivirus)
+        const auto Error = GetLastError();
+        if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_LOCK_VIOLATION))
+            return 1;
+        Sleep(25);
+    }
+    for (int i = 0; i < 2; i++)
+        for (size_t Pos = 0; IsOk && Pos < Sizes[i];)
+        {
+            const auto Size = (DWORD)min(Sizes[i] - Pos, Chunk);
+            DWORD Written;
+            IsOk = WriteFile(Handle, Datas[i] + Pos, Size, &Written, nullptr) && Written == Size;
+            Pos += Size;
+        }
+    IsOk = IsOk && SetEndOfFile(Handle) && FlushFileBuffers(Handle);
+    if (!CloseHandle(Handle))
+        IsOk = false;
+#else
+    const auto Handle = open(FileName.c_str(), O_WRONLY);
+    if (Handle == -1)
+        return 1;
+    for (int i = 0; i < 2; i++)
+        for (size_t Pos = 0; IsOk && Pos < Sizes[i];)
+        {
+            const auto Written = write(Handle, Datas[i] + Pos, min(Sizes[i] - Pos, Chunk));
+            if (Written == -1 && errno == EINTR)
+                continue;
+            IsOk = Written > 0;
+            if (IsOk)
+                Pos += (size_t)Written;
+        }
+    IsOk = IsOk && !ftruncate(Handle, (off_t)(Size1 + Size2)) && !fsync(Handle);
+    if (close(Handle))
+        IsOk = false;
+#endif
+    return IsOk ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+int File_Replace(const string& From, const string& To)
+{
+    if (File_Replace_Check(To))
+        return 1;
+
+#if defined(_WIN32) || defined(_WINDOWS)
+    // ReplaceFileW keeps the attributes, the security descriptor and the creation time of the replaced file
+    // With a backup file, the replaced file is never lost after a partial failure: it keeps its name or it is the backup file
+    const auto From_W = WideFileName(From);
+    const auto To_W = WideFileName(To);
+    const auto Backup_W = WideFileName(To + ".rawcooked.bak");
+    for (int i = 0;; i++)
+    {
+        const auto Handle = CreateFileW(Backup_W.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (Handle == INVALID_HANDLE_VALUE)
+            return 1; // A file with this name is not from this run, it is kept
+        CloseHandle(Handle);
+        if (ReplaceFileW(To_W.c_str(), From_W.c_str(), Backup_W.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
+        {
+            DeleteFileW(Backup_W.c_str());
+            return 0;
+        }
+        const auto Error = GetLastError();
+        if (GetFileAttributesW(To_W.c_str()) == INVALID_FILE_ATTRIBUTES)
+        {
+            // The replaced file is the backup file, it gets its name back
+            if (!MoveFileExW(Backup_W.c_str(), To_W.c_str(), MOVEFILE_WRITE_THROUGH))
+                return 1;
+        }
+        else
+            DeleteFileW(Backup_W.c_str()); // The empty file created above
+
+        // The file may be briefly open by another program (e.g. an antivirus) after it was written or closed
+        if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_ACCESS_DENIED && Error != ERROR_LOCK_VIOLATION && Error != ERROR_UNABLE_TO_REMOVE_REPLACED))
+            return 1;
+        Sleep(25);
+    }
+#else
+    // Same extended attributes and ACLs (before the permissions, which may forbid it), owner, group (if allowed) and permissions as the replaced file
+    struct stat Info;
+    if (lstat(To.c_str(), &Info))
+        return 1;
+    #if defined(__linux__) || defined(__APPLE__)
+        File_CopyMetadata(To, From);
+    #endif
+    if (chown(From.c_str(), Info.st_uid, Info.st_gid) && chown(From.c_str(), (uid_t)-1, Info.st_gid))
+    {
+    }
+    chmod(From.c_str(), Info.st_mode & 07777);
+    if (rename(From.c_str(), To.c_str()))
+        return 1;
+
+    // The new name is on the disk
+    const auto Separator = To.rfind('/');
+    const auto Directory = Separator == string::npos ? string(".") : Separator ? To.substr(0, Separator) : string("/");
+    const auto Handle = open(Directory.c_str(), O_RDONLY | O_DIRECTORY);
+    if (Handle != -1)
+    {
+        fsync(Handle);
+        close(Handle);
+    }
+    return 0;
+#endif
+}
+
+//---------------------------------------------------------------------------
+int File_Delete(const string& FileName)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    return DeleteFileW(WideFileName(FileName).c_str()) ? 0 : 1;
+#else
+    return unlink(FileName.c_str()) ? 1 : 0;
+#endif
 }

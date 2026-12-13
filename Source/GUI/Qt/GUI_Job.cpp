@@ -1346,6 +1346,7 @@ static gui_field Field_From(const metadata::field& Source)
     Field.Size = Source.Info.Size;
     Field.IsEditable = (Source.Info.Flags & metadata_field::Editable) != 0; // Flags of the field for this track: not editable if a file has no place for it
     Field.IsStructural = (Source.Info.Flags & metadata_field::Structural) != 0;
+    Field.IsEscaped = (Source.Info.Flags & metadata_field::Escaped) != 0;
     Field.First = FromValue(Source.First);
     Field.Last = FromValue(Source.Last);
     Field.Kind = (gui_field::kind)Source.Kind;

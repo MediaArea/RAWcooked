@@ -537,6 +537,7 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     }
 
     S.Index = i;
+    S.FilePath = &Name;
     if (Global.Edits_Enabled)
         S.ClearErrorState(); // This file is edited even if the previous file parsed by this parser could not be edited
     if (ParseFile_Input(S, FileMap, nullptr, OverrideCheckPadding)) {
@@ -706,6 +707,19 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
     SingleFile.Track_FileCount = FileCount; // For the variables of the edits
     if (SingleFile.IsEditable())
     {
+        // Files written again by an edit: accepted or refused as the other questions
+        SingleFile.Edits_Rewrite = make_shared<input_base_uncompressed::edits_rewrite>();
+        SingleFile.Edits_Rewrite->Question = [&Global](const string& Question)
+        {
+            switch (Global.Mode)
+            {
+            case AlwaysNo: return false;
+            case AlwaysYes: return true;
+            default:
+                Global.ProgressIndicator_Stop();
+                return Global.Question_Callback && Global.Question_Callback(Question);
+            }
+        };
         if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
@@ -738,6 +752,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
     SingleFile.FileName = Name->substr(Global.Path_Pos_Global);
     FormatPath(SingleFile.FileName);
+    SingleFile.FilePath = Name;
     SingleFile.FileMetadata = FileMetadata;
 
     // Parse

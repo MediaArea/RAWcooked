@@ -622,7 +622,7 @@ protected:
 class GUI_Main_Metadata_Validator_Text : public GUI_Main_Metadata_Validator
 {
 public:
-    GUI_Main_Metadata_Validator_Text(int Size_, QObject* Parent) : GUI_Main_Metadata_Validator(Parent), Size(Size_) {}
+    GUI_Main_Metadata_Validator_Text(int Size_, bool IsEscaped_, QObject* Parent) : GUI_Main_Metadata_Validator(Parent), Size(Size_), IsEscaped(IsEscaped_) {}
 
 protected:
     QString Check(QString& Input, int&) const override
@@ -630,6 +630,14 @@ protected:
         for (int i = 0; i < Input.size(); i++)
         {
             // Character by character, for the name of the one which is not valid
+            if (IsEscaped && Input.at(i) == QLatin1Char('\\'))
+            {
+                // Escape sequence, for the characters of the lines
+                i++;
+                if (i >= Input.size() || !QStringLiteral("nrt\\").contains(Input.at(i)))
+                    return GUI_Main_Metadata::tr("After \\: n (new line), r (carriage return), t (tab) or \\ (the character \\) only");
+                continue;
+            }
             if (Input.at(i).unicode() < 0x20 || Input.at(i).unicode() == 0x7F)
                 return GUI_Main_Metadata::tr("A control character (code %1) can not be written").arg((int)Input.at(i).unicode()); // As a number whatever the version of Qt
             const QString Char = Input.mid(i, Input.at(i).isHighSurrogate() ? 2 : 1);
@@ -648,6 +656,7 @@ protected:
 
 private:
     int                         Size;
+    bool                        IsEscaped;
 };
 
 //---------------------------------------------------------------------------
@@ -672,8 +681,8 @@ static GUI_Main_Metadata_Validator* Validator_Create(const gui_field& Field, con
             Text = GUI_Main_Metadata::tr("Not set (HH:MM:SS:FF)");
             break;
         default:
-            Validator = new GUI_Main_Metadata_Validator_Text(Field.Size, Parent);
-            Text = Field.Size > 0 ? GUI_Main_Metadata::tr("Not set (text, %1 bytes at most)").arg(Field.Size) : GUI_Main_Metadata::tr("Not set (text)");
+            Validator = new GUI_Main_Metadata_Validator_Text(Field.Size, Field.IsEscaped, Parent);
+            Text = Field.Size > 0 ? GUI_Main_Metadata::tr("Not set (text, %1 bytes at most)").arg(Field.Size) : Field.IsEscaped ? GUI_Main_Metadata::tr("Not set (text, \\n for a new line)") : GUI_Main_Metadata::tr("Not set (text)");
     }
     if (Placeholder)
         *Placeholder = Text;
@@ -953,7 +962,18 @@ void GUI_Main_Metadata_Delegate::setEditorData(QWidget* Editor, const QModelInde
     if (Field->IsModified)
         Edit->setText(Field->NewValue);
     else if (Field->Kind == gui_field::Kind_Same)
-        Edit->setText(Field->First);
+    {
+        QString Text = Field->First;
+        if (Field->IsEscaped)
+        {
+            // A line of text for the lines of the value
+            Text.replace(QLatin1Char('\\'), QLatin1String("\\\\"));
+            Text.replace(QLatin1Char('\n'), QLatin1String("\\n"));
+            Text.replace(QLatin1Char('\r'), QLatin1String("\\r"));
+            Text.replace(QLatin1Char('\t'), QLatin1String("\\t"));
+        }
+        Edit->setText(Text);
+    }
     else
         Edit->clear();
     if (Edit->text().isEmpty())

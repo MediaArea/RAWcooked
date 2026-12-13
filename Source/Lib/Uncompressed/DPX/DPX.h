@@ -23,6 +23,8 @@ namespace dpx_issue
     namespace invalid     { enum code : uint8_t; }
 }
 
+struct dpx_userdefined;
+
 class dpx : public input_base_uncompressed_video
 {
 public:
@@ -90,10 +92,14 @@ private:
     void                        AddEditsParser(map<string, string>& Edits);
     string                      ListEditsParser();
     void                        Edit();
+    bool                        Edit_IsEscapedParser(const string& Name);
     map<unsigned, buffer>       Edits; // Numbers in the endianness of the first file
     map<unsigned, buffer>       Edits_OtherEndianness; // Created only if a file does not have the endianness of the first file
     map<unsigned, string>       Edits_Variable; // Values with variables, the content of the field is created for each file
     bool                        Edits_IsBigEndian = false;
+    map<unsigned, string>       Edits_UserDefined; // User identification and user defined data (values may have variables): the size of the header may change, the file is then rewritten
+    bool                        Edit_UserDefined_Prepare(dpx_userdefined& Plan); // True if the file can not be edited (the error is set), nothing is written
+    void                        Edit_UserDefined_Apply(const dpx_userdefined& Plan);
 
     // Metadata
     void                        ListMetadataParser(vector<metadata_field>& Fields);
