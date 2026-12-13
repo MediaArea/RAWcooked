@@ -104,6 +104,9 @@ public:
     static size_t               WholeFile_Max;
     static void                 WholeFile_Max_Set(size_t ThreadCount); // From the available memory, for a buffer per thread, to be called before opening files in other threads
     int                         Open_HeaderMode(const string& FileName, size_t HeaderSize, bool AlsoWrite_ = false, uintmax_t FileSize = 0, const directory* Dir = nullptr);
+    // Reads more bytes if less than End bytes (or the whole file if it is smaller) were read by Open_HeaderMode(), e.g. a header bigger than expected; Data() may change, not after an error (the bytes already read are kept as they are)
+    // Nothing to do with the other methods (not an error)
+    int                         Header_Extend(size_t End);
     // Writes the bytes from Begin to End of Data() to the file (needed only if the file is not memory mapped)
     int                         Write(size_t Begin, size_t End);
     bool                        IsOpen() { return Private == (decltype(Private))-1 ? false : true; }

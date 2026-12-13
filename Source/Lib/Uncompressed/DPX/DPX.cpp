@@ -282,6 +282,7 @@ enum edit_type : uint8_t
     Edit_U,
     Edit_F,
     Edit_T, // Time code, HH:MM:SS:FF as 4 bytes in BCD in a 32-bit unsigned integer
+    Edit_D, // User defined data, text or binary data up to the end of the user defined header (the size in the list is 0)
 };
 
 struct edit_list {
@@ -291,8 +292,34 @@ struct edit_list {
     const char* Name;
     const char* Description;
 };
+// Fields of an image element, without prefix for the first one (the names it had when it was the only one in the list are keys of edits)
+#define IMAGE_ELEMENT(_OFFSET, _PREFIX) \
+    { _OFFSET +  0,    4, Edit_U,   _PREFIX "Data sign", "0 = unsigned; 1 = signed" }, \
+    { _OFFSET +  4,    4, Edit_U,   _PREFIX "Reference low data code value", nullptr }, \
+    { _OFFSET +  8,    4, Edit_F,   _PREFIX "Reference low quantity represented", nullptr }, \
+    { _OFFSET + 12,    4, Edit_U,   _PREFIX "Reference high data code value", nullptr }, \
+    { _OFFSET + 16,    4, Edit_F,   _PREFIX "Reference high quantity represented", nullptr }, \
+    { _OFFSET + 20,    1, Edit_U,   _PREFIX "Descriptor", nullptr }, \
+    { _OFFSET + 21,    1, Edit_U,   _PREFIX "Transfer characteristic", nullptr }, \
+    { _OFFSET + 22,    1, Edit_U,   _PREFIX "Colorimetric specification", nullptr }, \
+    { _OFFSET + 23,    1, Edit_U,   _PREFIX "Bit depth", nullptr }, \
+    { _OFFSET + 24,    2, Edit_U,   _PREFIX "Packing", nullptr }, \
+    { _OFFSET + 26,    2, Edit_U,   _PREFIX "Encoding", nullptr }, \
+    { _OFFSET + 28,    4, Edit_U,   _PREFIX "Offset to data", nullptr }, \
+    { _OFFSET + 32,    4, Edit_U,   _PREFIX "End-of-line padding", nullptr }, \
+    { _OFFSET + 36,    4, Edit_U,   _PREFIX "End-of-image padding", nullptr }, \
+    { _OFFSET + 40,   32, Edit_S,   _PREFIX "Description of image element", nullptr },
+static const unsigned ImageElement_Offset = 780; // Of the first image element
+static const unsigned ImageElement_Size = 72;
+static const unsigned ImageElement_Max = 8;
+static const unsigned UserDefined_Offset = 2048; // After the generic and industry specific headers
+static const unsigned UserDefined_Id_Size = 32; // User identification, before the user defined data
+static const unsigned UserDefined_Data_MaxSize = 0x100000; // Maximum of the standard, bigger user defined data is not read
+
 static edit_list EditList[] = {
     // 5.1 File Information Header
+    {    0,    4, Edit_S,   "Magic number", "SDPX = big endian; XPDS = little endian" },
+    {    4,    4, Edit_U,   "Offset to image data", "bytes" },
     {    8,    8, Edit_S,   "Version number", nullptr },
     {   16,    4, Edit_U,   "Total image file size", nullptr },
     {   20,    4, Edit_U,   "Ditto key", "0 = same as previous frame; 1 = new"},
@@ -313,31 +340,15 @@ static edit_list EditList[] = {
     {  772,    4, Edit_U,   "Pixels per line", nullptr },
     {  776,    4, Edit_U,   "Lines per image element", nullptr },
 
-    // Image element 1
-    {  780,    4, Edit_U,   "Data sign", "0 = unsigned; 1 = signed" },
-    {  784,    4, Edit_U,   "Reference low data code value", nullptr },
-    {  788,    4, Edit_F,   "Reference low quantity represented", nullptr },
-    {  792,    4, Edit_U,   "Reference high data code value", nullptr },
-    {  796,    4, Edit_F,   "Reference high quantity represented", nullptr },
-    {  800,    1, Edit_U,   "Descriptor", nullptr },
-    {  801,    1, Edit_U,   "Transfer characteristic", nullptr },
-    {  802,    1, Edit_U,   "Colorimetric specification", nullptr },
-    {  803,    1, Edit_U,   "Bit depth", nullptr },
-    {  804,    2, Edit_U,   "Packing", nullptr },
-    {  806,    2, Edit_U,   "Encoding", nullptr },
-    {  808,    4, Edit_U,   "Offset to data", nullptr },
-    {  812,    4, Edit_U,   "End-of-line padding", nullptr },
-    {  816,    4, Edit_U,   "End-of-image padding", nullptr },
-    {  820,   32, Edit_S,   "Description of image element", nullptr },
-
-    // Image elements 2-8
-    // {  852,   72,    TBD,   "Data structure for image element 2", nullptr },
-    // {  924,   72,    TBD,   "Data structure for image element 3", nullptr },
-    // {  996,   72,    TBD,   "Data structure for image element 4", nullptr },
-    // { 1068,   72,    TBD,   "Data structure for image element 5", nullptr },
-    // { 1140,   72,    TBD,   "Data structure for image element 6", nullptr },
-    // { 1212,   72,    TBD,   "Data structure for image element 7", nullptr },
-    // { 1284,   72,    TBD,   "Data structure for image element 8", nullptr },
+    // Image elements 1-8
+    IMAGE_ELEMENT( 780, "")
+    IMAGE_ELEMENT( 852, "Image element 2 - ")
+    IMAGE_ELEMENT( 924, "Image element 3 - ")
+    IMAGE_ELEMENT( 996, "Image element 4 - ")
+    IMAGE_ELEMENT(1068, "Image element 5 - ")
+    IMAGE_ELEMENT(1140, "Image element 6 - ")
+    IMAGE_ELEMENT(1212, "Image element 7 - ")
+    IMAGE_ELEMENT(1284, "Image element 8 - ")
     // { 1356,   52,    TBD,   "Reserved for future use", nullptr },
 
     // Image Source Information Header
@@ -395,7 +406,37 @@ static edit_list EditList[] = {
     { 1964,    4, Edit_F,   "Reference white level code value", nullptr },
     { 1968,    4, Edit_F,   "Integration time", "s" },
     // { 1972,   76,    TBD,   "Reserved for future use", nullptr },
+
+    // 7 User defined data
+    { 2048,   32, Edit_S,   "User identification", nullptr },
+    { 2080,    0, Edit_D,   "User defined data", nullptr },
 };
+
+//---------------------------------------------------------------------------
+// Field which is read and not edited
+static bool EditList_IsReadOnly(unsigned Offset)
+{
+    return Offset < 8 // Magic number, Offset to image data
+        || Offset >= UserDefined_Offset;
+}
+
+//---------------------------------------------------------------------------
+// Image element having the field (first one is 1), 0 if the field is not in an image element
+static unsigned EditList_ImageElement(unsigned Offset)
+{
+    if (Offset < ImageElement_Offset || Offset >= ImageElement_Offset + ImageElement_Size * ImageElement_Max)
+        return 0;
+    return 1 + (Offset - ImageElement_Offset) / ImageElement_Size;
+}
+
+//---------------------------------------------------------------------------
+// Count of image elements whose fields are used, from the value of the number of image elements (at least the first one, not more than the header can have)
+static unsigned ImageElement_Count(uint64_t NumberOfElements)
+{
+    if (!NumberOfElements || NumberOfElements == 0xFFFF) // Not set
+        return 1;
+    return NumberOfElements > ImageElement_Max ? ImageElement_Max : (unsigned)NumberOfElements;
+}
 
 //---------------------------------------------------------------------------
 // Unsigned integer of an edit, false if the text is not only a decimal number which fits in Size bytes
@@ -445,6 +486,10 @@ void dpx::AddEditsParser(map<string, string>& Edits)
             transform(name_lower.begin(), name_lower.end(), name_lower.begin(), ::tolower);
             if (key_lower == name_lower) {
                 NameFound = true;
+                if (EditList_IsReadOnly(EditInfo.Offset)) {
+                    it->second = "can not be edited (read only field)";
+                    break;
+                }
                 if (it->second.empty() && EditInfo.Type != Edit_S) {
                     // No value: the field is not set (all bits set), which is shown as no value
                     auto& EditBuffer = this->Edits[EditInfo.Offset];
@@ -565,6 +610,7 @@ void dpx::AddEditsParser(map<string, string>& Edits)
                     Found = true;
                     break;
                 }
+                case Edit_D:; // Read only
                 }
                 break;
             }
@@ -582,6 +628,8 @@ string dpx::ListEditsParser()
 {
     string Result = "DPX:\n";
     for (auto& EditInfo : EditList) {
+        if (EditList_IsReadOnly(EditInfo.Offset))
+            continue;
         Result += "  " + string(EditInfo.Name);
         if (EditInfo.Description)
             Result += " (" + string(EditInfo.Description) + ")";
@@ -599,20 +647,30 @@ static const char* EditList_Group(unsigned Offset)
     if (Offset < 780)
         return "Image information";
     if (Offset < 1408)
-        return "Image element";
+    {
+        static const char* const Groups[ImageElement_Max] = { "Image element", "Image element 2", "Image element 3", "Image element 4", "Image element 5", "Image element 6", "Image element 7", "Image element 8" };
+        const auto Element = EditList_ImageElement(Offset);
+        return Groups[Element ? Element - 1 : 0];
+    }
     if (Offset < 1664)
         return "Image source information";
     if (Offset < 1920)
         return "Motion-picture film information";
-    return "Television information";
+    if (Offset < UserDefined_Offset)
+        return "Television information";
+    return "User defined information";
 }
 
 //---------------------------------------------------------------------------
 // Flags of the field (metadata_field::flag), in addition to Editable
 static uint8_t EditList_Flags(unsigned Offset)
 {
+    if (EditList_ImageElement(Offset))
+        Offset = ImageElement_Offset + (Offset - ImageElement_Offset) % ImageElement_Size; // As the field of the first image element
     switch (Offset)
     {
+    case    0: // Magic number
+    case    4: // Offset to image data
     case    8: // Version number
     case   16: // Total image file size
     case   24: // Generic section header length
@@ -645,12 +703,13 @@ void dpx::ListMetadataParser(vector<metadata_field>& Fields)
         metadata_field::type Type;
         switch (EditInfo.Type)
         {
-        case Edit_S: Type = metadata_field::Text; break;
+        case Edit_S:
+        case Edit_D: Type = metadata_field::Text; break; // Else different texts would be compared as numbers
         case Edit_F: Type = metadata_field::Float; break;
         case Edit_T: Type = metadata_field::TimeCode; break;
         default: Type = metadata_field::Unsigned;
         }
-        Fields.push_back({ EditList_Group(EditInfo.Offset), EditInfo.Name, EditInfo.Description, Type, (uint8_t)(metadata_field::Editable | EditList_Flags(EditInfo.Offset)), (uint16_t)EditInfo.Size });
+        Fields.push_back({ EditList_Group(EditInfo.Offset), EditInfo.Name, EditInfo.Description, Type, (uint8_t)((EditList_IsReadOnly(EditInfo.Offset) ? 0 : metadata_field::Editable) | EditList_Flags(EditInfo.Offset)), (uint16_t)EditInfo.Size });
     }
 }
 
@@ -680,11 +739,42 @@ static string Metadata_Float(float Value)
 }
 
 //---------------------------------------------------------------------------
+// Value of user defined data which is not a text: the count of bytes
+static string Metadata_BinaryData(size_t Size)
+{
+    return "(binary data, " + to_string(Size) + " bytes)";
+}
+
+//---------------------------------------------------------------------------
+// Value of the user defined data: the text without its trailing NUL bytes, the count of bytes if it is not a text, nothing if not set (all bits set)
+static string Metadata_UserDefinedData(const uint8_t* Data, size_t Size)
+{
+    auto Text_Size = Size;
+    while (Text_Size && !Data[Text_Size - 1])
+        Text_Size--;
+    size_t NotSet_Size = 0;
+    auto IsText = true;
+    for (size_t i = 0; i < Text_Size; i++)
+    {
+        const auto Byte = Data[i];
+        if (Byte == 0xFF)
+            NotSet_Size++;
+        if ((Byte < 0x20 && Byte != '\r' && Byte != '\n' && Byte != '\t') || Byte == 0x7F || Byte == 0xFF)
+            IsText = false;
+    }
+    if (NotSet_Size == Size)
+        return string();
+    if (!IsText)
+        return Metadata_BinaryData(Size);
+    return string((const char*)Data, Text_Size);
+}
+
+//---------------------------------------------------------------------------
 void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
 {
     // Header in the buffer: not after the end of the file or of what is read from it, nor in the image data
     // Endianness and offset to the image data are read from the buffer, not from what the parsing kept (the file may be rejected, or edited after its parsing)
-    const auto Data = Buffer.Data();
+    auto Data = Buffer.Data();
     size_t End = Buffer.Size();
     if (End && FileMap)
         End = min(End, FileMap->Readable_End());
@@ -693,20 +783,50 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
         File_IsBigEndian = true;
     else if (End < 8 || memcmp(Data, "XPDS", 4))
         End = 0; // Not a DPX file
+    size_t UserDefined_End = 0; // 0 if no user defined data
+    auto UserDefined_IsTooBig = false; // Only its size is given
     if (End)
     {
         auto OffsetToData = End >= 812 ? (uint32_t)Metadata_Unsigned(Data + 808, 4, File_IsBigEndian) : 0; // The one of the image element else the one of the file, as when parsing
         if (!OffsetToData)
             OffsetToData = (uint32_t)Metadata_Unsigned(Data + 4, 4, File_IsBigEndian);
+
+        // User defined data: its length is set, with at least the user identification, and it is before the image data and the end of the file
+        // Only the generic and industry specific headers may be in the buffer, the user defined data is then read from the file
+        const auto UserDefined_Size = End >= 36 ? (uint32_t)Metadata_Unsigned(Data + 32, 4, File_IsBigEndian) : (uint32_t)-1;
+        if (UserDefined_Size != (uint32_t)-1 && UserDefined_Size >= UserDefined_Id_Size && (uint64_t)UserDefined_Offset + UserDefined_Size <= min((uint64_t)OffsetToData, (uint64_t)Buffer.Size()))
+        {
+            UserDefined_End = UserDefined_Offset + (size_t)UserDefined_Size;
+            UserDefined_IsTooBig = UserDefined_Size - UserDefined_Id_Size > UserDefined_Data_MaxSize;
+            const auto Read_End = UserDefined_IsTooBig ? (size_t)(UserDefined_Offset + UserDefined_Id_Size) : UserDefined_End;
+            if (Read_End > End && FileMap)
+            {
+                FileMap->Header_Extend(Read_End);
+                Buffer = *FileMap; // The content may be in another buffer, the previous one is no more used whatever the result
+                Data = Buffer.Data();
+                End = min(Buffer.Size(), FileMap->Readable_End());
+            }
+            if (Read_End > End)
+                UserDefined_End = 0; // Not readable
+        }
+
         End = min(End, (size_t)OffsetToData);
     }
+    const auto ElementCount = End >= 772 ? ImageElement_Count(Metadata_Unsigned(Data + 770, 2, File_IsBigEndian)) : 1;
 
     // A value per field, empty if not in the header or not set
+    // Fields of the image elements which are not used and user defined data which is not in the file: no place for them in the file, as after the end of the header
     Values.reserve(Values.size() + sizeof(EditList) / sizeof(EditList[0]));
     for (const auto& EditInfo : EditList)
     {
         string Value;
-        const auto IsInHeader = EditInfo.Offset + EditInfo.Size <= End;
+        auto Field_Size = EditInfo.Size;
+        if (EditInfo.Type == Edit_D)
+            Field_Size = UserDefined_End > EditInfo.Offset ? (unsigned)(UserDefined_End - EditInfo.Offset) : 0;
+        const auto IsNotRead = EditInfo.Type == Edit_D && UserDefined_IsTooBig;
+        const auto IsInHeader = (IsNotRead || EditInfo.Offset + Field_Size <= End)
+            && EditList_ImageElement(EditInfo.Offset) <= ElementCount
+            && (EditInfo.Offset < UserDefined_Offset || UserDefined_End);
         if (Missing)
             Missing->push_back(!IsInHeader);
         if (IsInHeader)
@@ -714,6 +834,9 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
             const auto Field = Data + EditInfo.Offset;
             switch (EditInfo.Type)
             {
+            case Edit_D:
+                Value = IsNotRead ? Metadata_BinaryData(Field_Size) : Metadata_UserDefinedData(Field, Field_Size);
+                break;
             case Edit_S:
             {
                 // Up to the first NUL byte, or 0xFF byte (not set)

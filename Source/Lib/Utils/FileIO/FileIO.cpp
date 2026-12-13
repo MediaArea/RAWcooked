@@ -1017,6 +1017,80 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
 }
 
 //---------------------------------------------------------------------------
+int filemap::Header_Extend(size_t End)
+{
+    if (Method != method::header)
+        return 0; // Not limited to a header
+    if (End > Size())
+        End = Size();
+    if (End <= Header_Size)
+        return 0;
+
+    // Bigger buffer, with the bytes already read (they may be modified)
+    // The current buffer is replaced only when all is read: it is still the one in use after a failure
+    uint8_t* NewBuffer = nullptr;
+    size_t NewSize = 0;
+    if (End > Header_Buffer_Size)
+    {
+        static const size_t SectorSize = 4096; // As in Open_HeaderMode()
+        NewSize = (End / SectorSize + 1) * SectorSize;
+        #if defined(_WIN32) || defined(_WINDOWS)
+            NewBuffer = (uint8_t*)_aligned_malloc(NewSize, SectorSize);
+        #else //defined(_WIN32) || defined(_WINDOWS)
+            void* Temp;
+            NewBuffer = posix_memalign(&Temp, SectorSize, NewSize) ? nullptr : (uint8_t*)Temp;
+        #endif //defined(_WIN32) || defined(_WINDOWS)
+        if (!NewBuffer)
+            return 1;
+        memcpy(NewBuffer, Header_Buffer, Header_Size);
+    }
+
+    // Read, from the end of the bytes already read
+    const auto Read_Buffer = NewBuffer ? NewBuffer : Header_Buffer;
+    auto Read_Size = Header_Size;
+    while (Read_Size < End)
+    {
+#if defined(_WIN32) || defined(_WINDOWS)
+        OVERLAPPED Overlapped = {};
+        Overlapped.Offset = (DWORD)Read_Size;
+        Overlapped.OffsetHigh = (DWORD)((uint64_t)Read_Size >> 32);
+        DWORD BytesRead = 0;
+        const auto ReadSize = End - Read_Size;
+        if (!ReadFile(Private, Read_Buffer + Read_Size, ReadSize < 0x40000000 ? (DWORD)ReadSize : 0x40000000, &BytesRead, &Overlapped) || !BytesRead)
+            break;
+#else
+        auto BytesRead = pread(Private, Read_Buffer + Read_Size, End - Read_Size, (off_t)Read_Size);
+        if (BytesRead <= 0)
+        {
+            if (BytesRead && errno == EINTR)
+                continue;
+            break;
+        }
+#endif
+        Read_Size += (size_t)BytesRead;
+    }
+    if (Read_Size < End)
+    {
+        // Nothing changes
+        #if defined(_WIN32) || defined(_WINDOWS)
+            _aligned_free(NewBuffer);
+        #else //defined(_WIN32) || defined(_WINDOWS)
+            free(NewBuffer);
+        #endif //defined(_WIN32) || defined(_WINDOWS)
+        return 1;
+    }
+    if (NewBuffer)
+    {
+        Header_Buffer_Free();
+        Header_Buffer = NewBuffer;
+        Header_Buffer_Size = NewSize;
+        AssignKeepSizeBase(Header_Buffer);
+    }
+    Header_Size = Read_Size;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
 int filemap::Write(size_t Begin, size_t End)
 {
     // Memory map, data is already in the file

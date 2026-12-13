@@ -85,7 +85,7 @@ struct metadata_field
     };
     enum flag : uint8_t
     {
-        Editable    = 1 << 0, // With the name of the field as key, and without value for a field not set
+        Editable    = 1 << 0, // With the name of the field as key, and without value for a field not set; a field which is not editable is only read
         Structural  = 1 << 1, // The content can not be read with a wrong value
     };
     const char*                 Group;          // Part of the format having the field
@@ -93,7 +93,7 @@ struct metadata_field
     const char*                 Description;    // Unit or format of the value, nullptr if none
     type                        Type;
     uint8_t                     Flags;
-    uint16_t                    Size;           // Count of bytes of the field in the file (Text: max count of bytes of the value; Unsigned: the value must fit in them), 0 if it is not a field of the file
+    uint16_t                    Size;           // Count of bytes of the field in the file (Text: max count of bytes of the value; Unsigned: the value must fit in them), 0 if it is not a field of the file or if its size depends on the file
 };
 
 //---------------------------------------------------------------------------
