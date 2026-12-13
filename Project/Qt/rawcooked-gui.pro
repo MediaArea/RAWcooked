@@ -58,7 +58,7 @@ DEFINES += FLAC__NO_DLL FLAC__HAS_OGG=0 FLAC__NO_ASM
 
 win32 {
     DEFINES *= _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE
-    LIBS += -ladvapi32 -lshell32
+    LIBS += -ladvapi32 -lshell32 -luser32
 }
 
 unix {

@@ -87,6 +87,7 @@ struct gui_track
     bool                        NeedsCheck = false; // The content is encoded only with the full check after the encoding
     bool                        IsMetadataComplete = true; // False if the metadata of some files could not be read
     bool                        IsMetadataPartial = false; // Only the first and the last files were read (quick analysis): the metadata is the one of these files, the files between them are not known
+    bool                        IsLeftover = false; // Temporary or backup file left by an edit (see GUI_Job::Leftover): shown as such, never edited (no field is editable)
     std::vector<gui_field>      Fields;
     bool                        HasRules = false;   // The files were checked against the rules of their format (gui_field::Rules)
     quint64                     Rules_FileCount = 0; // Count of files checked
@@ -138,6 +139,7 @@ struct gui_package
     bool                        IsLicenseIgnored = false; // Tracks which are not in the license are encoded anyway
     bool                        IsNotEncodable = false; // Uncompressed content which is shown but refused by an encoding, Status says why
     QString                     Status;             // Result of the last operation, in one line
+    QString                     Status_Analysis;    // Status as the last analysis set it: with another Status, the last operation is not an analysis
     bool                        IsError = false;    // The last operation failed
     bool                        HasWarnings = false; // The last operation gave warnings, they are in Messages
     QString                     Messages;           // Messages of the last operation (errors, warnings, information), may be several lines

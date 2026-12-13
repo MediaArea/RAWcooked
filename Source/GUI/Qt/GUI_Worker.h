@@ -37,9 +37,21 @@ public:
     //-----------------------------------------------------------------------
     // Configuration, before Start(): as GUI_Job
     QStringList                 Arguments;
+    bool                        AnalyzeOnly = false;
+    bool                        Metadata = false;
+    bool                        FirstLast = false;
+    bool                        Rules = false;
+    QString                     Edits_FileName;
+    quint64                     Edits_FileCount = 0;
     bool                        Overwrite = false;
+    bool                        NeverStopped = false;   // The process is not stopped by force by a cancellation, it ends when the job has ended (edit: a file being written is finished); it is not paused
     std::function<bool(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)> Ask_Overwrite;
     std::function<bool(const QString& Question, const QString& Warnings)> Ask_Question; // Warnings: the ones written since the previous question (lines)
+    std::function<void(const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer)> Ask_InUse; // Answer is called later, or never if the process ends meanwhile
+    // If set, called in place of Ask_Overwrite (Text: FileName) and of Ask_Question (Text: Question, ExtraText: Warnings): it returns at once (e.g. it shows a question which is not modal),
+    // Answer is called later, once, with the choice of the user; the answer is not needed after Cancel() or the end of the process
+    typedef std::function<void(bool Yes, bool ApplyToAll)> answer;
+    std::function<void(bool IsOverwrite, const QString& Text, const QString& ExtraText, bool CanApplyToAll, const answer& Answer)> Ask_Later;
 
     //-----------------------------------------------------------------------
     // Run
@@ -55,6 +67,14 @@ public:
     GUI_Job::phase              Phase() const;
     void                        Progress(quint64& Current, quint64& Total, QString& Text) const;
     QString                     Log_Take();
+    quint32                     Writing(QString& FileName) const; // Files whose write is never cut (edit): count of the writes in progress, and the file of one of them
+    quint64                     Messages() const;       // Count of the messages of the process: it does not answer if the count does not change
+
+    // A canceled process which does not end
+    void                        Stop();                 // The process ends without waiting for the job, but after the writes which are never cut
+    QString                     Stopped() const;        // After Stop(), when finished: what the process said at its end about the files written by the job (e.g. a file which is not restored), empty if nothing
+    void                        Kill();                 // The process is stopped, whatever it does and also if it is never stopped else
+    void                        Wait();                 // Until the process has ended; nothing else is done meanwhile
 
     // Results, when finished: a job which was not run, with the results of the one of the process
     GUI_Job*                    Results() const;
@@ -73,6 +93,8 @@ private:
     void                        OnReadyRead();
     void                        OnProcessFinished();
     void                        Finish(const QString& Failure); // Failure: message if the process gave no results
+    void                        InUse_Answer(GUI_Job::in_use Answer, bool ApplyToAll);
+    void                        Question_Answer(bool Yes, bool ApplyToAll);
 };
 
 #endif

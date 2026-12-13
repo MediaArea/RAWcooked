@@ -68,6 +68,8 @@ public:
     int                         ExitCode = 1;           // 0 if no issue
     bool                        IsLicenseIgnored = false; // The library ignores the license (a build which does so, for each of its runs): tracks with IsNotLicensed are processed anyway
     bool                        IsEditAccepted = false; // Edits (--edit): a track took them, its files may have the new values, also when the run failed; else no file was written
+    quint64                     Edits_Files_Total = 0;  // Edits (--edit): count of files of the tracks which took them; 0 if not known (no track took them, or the run gave no results)
+    quint64                     Edits_Files_Done = 0;   // Edits (--edit): count of these files having the new values at the end of the run (edited, or they already had them), also when the run failed or was canceled
     std::vector<gui_track>      Tracks;                 // Uncompressed content found in the inputs (Name is not yet relative to the package)
     QStringList                 Attachments;            // Other files found in the inputs, as the library names them
     bool                        IsCompressed = false;   // Inputs are compressed content (Matroska): Compressed is not empty and there is no track, also when the run failed
@@ -111,7 +113,7 @@ public:
     // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run
     QByteArray                  Results_Save() const;
     bool                        Results_Load(const QByteArray& Bytes); // False if the bytes are not results
-    void                        Results_Failure(const QString& Message, bool Canceled); // A failure without results (e.g. the process ended unexpectedly)
+    void                        Results_Failure(const QString& Message, bool Canceled, const QString& Messages = QString()); // A failure without results (e.g. the process ended unexpectedly); Messages: what the library said anyway (text), its errors and warnings are added
 
     // External programs stay in the process group of this program (Unix), which is stopped and continued as a whole
     static void                 Programs_SameGroup();
@@ -133,6 +135,22 @@ public:
     static const int            RuleExceptions_Shift = 8;
     static QString              Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet = nullptr);
     static QString              RuleSet_Option(int RuleSet); // e.g. --rules-fadgi-sr
+
+    // File left next to a file by an edit which did not end as expected, known by the suffix of its name; the library never edits such a file
+    enum leftover
+    {
+        Leftover_No,
+        Leftover_Temp,          // Temporary file: copy under construction, the file itself was not changed
+        Leftover_Original,      // Content of a file before its rewrite in place
+        Leftover_Backup,        // File as it was before it was replaced, or the file itself if the replace was interrupted
+    };
+    static leftover             Leftover(const QString& FileName);
+
+    // Files whose write is never cut (edit), in this process
+    static quint32              Files_Writing(QString& FileName); // Count of the writes in progress, FileName: the file of one of them
+    // No such write begins from now; the process is ended, at the end of the ones in progress
+    // Messages, if set: called just before the end, from any thread, with what the library says about the files written by the job (e.g. a file which is not restored), if it says something
+    static void                 Files_Writing_Stop(const std::function<void(const QString& Text)>& Messages = {});
 
     // Files of edits (--edit-file), the templates of the user interface: key and value of each edit, in the order of the file
     typedef std::vector<std::pair<QString, QString>> edits;

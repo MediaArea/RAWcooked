@@ -41,6 +41,8 @@ public:
     // Look which the views share
     static constexpr int        Column_Margin = 8; // Pixels after the longest text of a column: texts do not touch the next column
     static QString              Track_Files(const gui_track& Track); // Count of files of a track and, for a sequence, the numbers of the first and last ones
+    static QString              Leftover_Text(); // What a file left by an edit is, in a few words
+    static QString              Leftover_Details(const QString& FileName); // What this file left by an edit is and what to do with it, empty if it is not such a file
     static QColor               Color_Error(const QPalette& Palette); // For the text of an error, readable on the background of a view
     static QColor               Color_Warning(const QPalette& Palette); // For the text of a warning
     static void                 Hint_Paint(QAbstractScrollArea* View, const QString& Text); // Text in the middle of a view which has no content

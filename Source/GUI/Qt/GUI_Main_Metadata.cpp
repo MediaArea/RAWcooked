@@ -1278,6 +1278,14 @@ void GUI_Main_Metadata::Refresh()
                         Item_R->setText(Column_Field, tr("Rules checked on the first and last files only"));
                         Item_R->setToolTip(Column_Field, tr("The other files were not read: Actions > Analyze again reads all of them"));
                     }
+
+                    // File left by an edit: its fields are shown, they can not be edited
+                    if (Track.IsLeftover)
+                    {
+                        QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
+                        Item_R->setText(Column_Field, GUI_Main_Files::Leftover_Text());
+                        Item_R->setToolTip(Column_Field, GUI_Main_Files::Leftover_Details(Track.FileName));
+                    }
                 }
 
                 // Group
@@ -1341,7 +1349,7 @@ void GUI_Main_Metadata::Refresh()
 //---------------------------------------------------------------------------
 void GUI_Main_Metadata::Help_Update()
 {
-    // The view reads all the files of a package which had a quick analysis, except while it is encoded or has modified fields
+    // The view reads all the files of a package which had a quick analysis, except while it is encoded or has modified fields (also while they are saved)
     QString Text;
     for (size_t i = 0; i < Main->Packages.size(); i++)
     {
@@ -1396,7 +1404,7 @@ void GUI_Main_Metadata::Track_Show(size_t Package, size_t Track)
 //---------------------------------------------------------------------------
 bool GUI_Main_Metadata::IsBusy(const QTreeWidgetItem* Item) const
 {
-    // The package of the item may be encoded in the background
+    // The package of the item may be encoded or saved in the background
     Item = Item_Track_Get(Item);
     if (!Item)
         return Main->IsBusy();
@@ -1457,6 +1465,12 @@ QTreeWidgetItem* GUI_Main_Metadata::Item_Find(size_t Package, size_t Track) cons
 bool GUI_Main_Metadata::Editor_Close()
 {
     return static_cast<GUI_Main_Metadata_Delegate*>(Tree->itemDelegate())->Editor_Close();
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main_Metadata::Editor_IsOpen() const
+{
+    return static_cast<GUI_Main_Metadata_Delegate*>(Tree->itemDelegate())->Editor_Open != nullptr;
 }
 
 //---------------------------------------------------------------------------
@@ -1724,14 +1738,15 @@ void GUI_Main_Metadata::Templates_Menu()
     const QTreeWidgetItem* Item = Templates_Track();
     const gui_track* Track = Track_Get(Item);
     const bool CanChange = !Main->IsBusy();
+    const bool CanEdit = Track && !IsBusy(Item); // Not the fields of a package being encoded or saved
     const QString Title = Item ? Item->data(Column_Field, Role_Title).toString() : QString();
     const QString NoTrack = tr("No track is shown: open files first");
     const QStringList Names = GUI_Templates::List();
     for (const QString& Name : Names)
     {
         QAction* Action = Menu->addAction(QString(Name).replace(QLatin1Char('&'), QLatin1String("&&")));
-        Action->setEnabled(CanChange && Track);
-        Action->setToolTip(Track ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : NoTrack);
+        Action->setEnabled(CanEdit);
+        Action->setToolTip(!Track ? NoTrack : (CanEdit || !CanChange ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : tr("%1 is being encoded or saved: its fields can not be modified now").arg(Title)));
         connect(Action, &QAction::triggered, this, [this, Name]() { Template_Apply(Name); });
     }
     if (Names.isEmpty())
@@ -1754,7 +1769,7 @@ void GUI_Main_Metadata::Template_Apply(const QString& Name)
         return;
     QTreeWidgetItem* Item = Templates_Track();
     const gui_track* Track = Track_Get(Item);
-    if (!Track)
+    if (!Track || IsBusy(Item))
         return;
     GUI_Job::edits Edits;
     QString Error;
@@ -1834,7 +1849,7 @@ void GUI_Main_Metadata::Template_Apply(const QString& Name)
     Box.setDefaultButton(qobject_cast<QPushButton*>(Apply));
     Box.setEscapeButton(QMessageBox::Cancel);
     Box.exec();
-    if (Box.clickedButton() != Apply || Generation != Generation_Before || Main->IsBusy() || !Track_Get(Item))
+    if (Box.clickedButton() != Apply || Generation != Generation_Before || IsBusy(Item) || !Track_Get(Item))
         return; // The content may have changed while the question was shown
 
     // As the editor of each field does

@@ -43,10 +43,11 @@ public:
 
     // The track is made visible (expanded, scrolled to)
     void                        Track_Show(size_t Package, size_t Track);
-    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package encoded)
+    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package encoded or saved)
 
     // Before an action: the value being typed is taken and its editor closed; false if it is not valid (the editor stays open)
     bool                        Editor_Close();
+    bool                        Editor_IsOpen() const; // A value is being typed
 
     // Hint over the values: how to edit them, or why a package which had a quick analysis is not read in full
     void                        Help_Update();

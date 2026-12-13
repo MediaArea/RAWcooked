@@ -1460,6 +1460,10 @@ static gui_track Track_From(const stream& Source)
         for (const metadata::field& Field : Source.Metadata->Fields())
             Track.Fields.push_back(Field_From(Field));
     }
+    Track.IsLeftover = File_IsLeftover(Source.FileName);
+    if (Track.IsLeftover)
+        for (gui_field& Field : Track.Fields)
+            Field.IsEditable = false; // The library does not edit it
     if (Source.Rules && !Track.Fields.empty())
     {
         // The rules are about the fields of the summary: same list, the one of the format
@@ -1640,6 +1644,8 @@ void GUI_Job::run()
         // Results
         IsLicenseIgnored = Core->Global.IgnoreLicenseKey;
         IsEditAccepted = Core->Global.Edits_Accepted;
+        Edits_Files_Total = Core->Global.Edits_Files_Total;
+        Edits_Files_Done = qMin<quint64>(Core->Global.Edits_Files_Done, Edits_Files_Total);
         Tracks.reserve(Core->Output.Streams.size());
         for (const stream& Stream : Core->Output.Streams)
             Tracks.push_back(Track_From(Stream));
@@ -1813,17 +1819,30 @@ static const quint32 Results_Magic = 0x52435231; // "RCR1"
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
 {
-    return Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural
-                  << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue;
+    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped
+           << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue << (quint32)Field.Rules.size();
+    for (const gui_rule& Rule : Field.Rules)
+        Stream << (qint32)Rule.RuleSet << Rule.Message << Rule.FileCount;
+    return Stream;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 {
     qint32 Type, Size, Kind;
-    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural
-           >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue;
+    quint32 Count = 0;
+    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped
+           >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue >> Count;
     Field.Type = (gui_field::type)Type;
     Field.Size = Size;
     Field.Kind = (gui_field::kind)Kind;
+    Field.Rules.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        gui_rule Rule;
+        qint32 RuleSet = 0;
+        Stream >> RuleSet >> Rule.Message >> Rule.FileCount;
+        Rule.RuleSet = RuleSet;
+        Field.Rules.push_back(Rule);
+    }
     return Stream;
 }
 
@@ -1831,22 +1850,33 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
 {
     Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FrameRate << Track.Duration
-           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << (quint32)Track.Fields.size();
+           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << Track.IsLeftover << (quint32)Track.Fields.size();
     for (const gui_field& Field : Track.Fields)
         Stream << Field;
+    Stream << Track.HasRules << Track.Rules_FileCount << (quint32)Track.Rules_FileCounts.size();
+    for (const quint64 FileCount : Track.Rules_FileCounts)
+        Stream << FileCount;
     return Stream;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 {
     quint32 Count = 0;
     Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FrameRate >> Track.Duration
-           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Count;
+           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Track.IsLeftover >> Count;
     Track.Fields.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {
         gui_field Field;
         Stream >> Field;
         Track.Fields.push_back(Field);
+    }
+    Stream >> Track.HasRules >> Track.Rules_FileCount >> Count;
+    Track.Rules_FileCounts.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        quint64 FileCount = 0;
+        Stream >> FileCount;
+        Track.Rules_FileCounts.push_back(FileCount);
     }
     return Stream;
 }
@@ -1872,7 +1902,7 @@ QByteArray GUI_Job::Results_Save() const
     QByteArray Bytes;
     QDataStream Stream(&Bytes, QIODevice::WriteOnly);
     Stream.setVersion(QDataStream::Qt_5_15);
-    Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << (quint32)Tracks.size();
+    Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << IsEditAccepted << Edits_Files_Total << Edits_Files_Done << (quint32)Tracks.size();
     for (const gui_track& Track : Tracks)
         Stream << Track;
     Stream << Attachments << IsCompressed << (quint32)Compressed.size();
@@ -1894,7 +1924,7 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
     Stream >> Magic;
     if (Magic != Results_Magic)
         return false;
-    Stream >> Code >> IsLicenseIgnored >> Count;
+    Stream >> Code >> IsLicenseIgnored >> IsEditAccepted >> Edits_Files_Total >> Edits_Files_Done >> Count;
     Tracks.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {
@@ -1923,13 +1953,30 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
 }
 
 //---------------------------------------------------------------------------
-void GUI_Job::Results_Failure(const QString& Message, bool Canceled)
+void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QString& Messages)
 {
     ExitCode = 1;
     Err += Message + QLatin1Char('\n');
     Messages_Error = QStringList(Message);
     Messages_Error_IsOutput = false;
     Data->IsCanceled = Canceled;
+    if (Messages.isEmpty())
+        return;
+
+    // Errors and warnings of the text, as the ones of the output of a job
+    Err += Messages;
+    std::vector<message> List;
+    message_reader Reader;
+    const QStringList Lines = Messages.split(QLatin1Char('\n'));
+    for (const QString& Line : Lines)
+    {
+        if (Line.trimmed().isEmpty())
+            Reader.End();
+        else
+            Reader.Line(List, Line, false);
+    }
+    for (const message& Item : List)
+        (Item.Kind == Message_Warning ? Messages_Warning : (Item.Kind == Message_Info ? Messages_Info : Messages_Error)) += Item.Text.split(QLatin1Char('\n'));
 }
 
 //---------------------------------------------------------------------------
@@ -2009,6 +2056,58 @@ QString GUI_Job::Rules_Check(const QString& Flavor, const QString& Field, const 
 QString GUI_Job::RuleSet_Option(int RuleSet)
 {
     return RuleSet >= 0 && RuleSet < RuleSet_Max ? FromLocal(::RuleSet_Option((rule_set)RuleSet)) : QString();
+}
+
+//---------------------------------------------------------------------------
+quint32 GUI_Job::Files_Writing(QString& FileName)
+{
+    string Name;
+    const size_t Count = File_Critical_Files(&Name);
+    FileName = Count ? QString::fromUtf8(Name.data(), (int)Name.size()) : QString();
+    return (quint32)Count;
+}
+
+//---------------------------------------------------------------------------
+static std::function<void(const QString&)> Files_Writing_Messages;
+static void Files_Writing_End()
+{
+    // As the termination of the command line program after a stop request, which first shows what must be known about the written files (e.g. a file which is not restored)
+    static std::mutex Mutex;
+    Mutex.lock(); // Once: another thread waits here for the end of the process
+    const std::string Messages = File_Critical_Messages();
+    if (!Messages.empty() && Files_Writing_Messages)
+        Files_Writing_Messages(FromLocal(Messages));
+    #if defined(_WIN32) || defined(_WINDOWS)
+        ExitProcess(1);
+    #else
+        _exit(1);
+    #endif
+}
+
+//---------------------------------------------------------------------------
+void GUI_Job::Files_Writing_Stop(const std::function<void(const QString& Text)>& Messages)
+{
+    static bool IsAsked = false; // Asked from one thread; set once, before File_Critical_Stop(): the end may then come from any thread
+    if (!IsAsked)
+    {
+        IsAsked = true;
+        Files_Writing_Messages = Messages;
+        File_Critical_AtEnd = Files_Writing_End;
+    }
+    if (!File_Critical_Stop())
+        Files_Writing_End();
+}
+
+//---------------------------------------------------------------------------
+GUI_Job::leftover GUI_Job::Leftover(const QString& FileName)
+{
+    if (FileName.endsWith(QLatin1String(File_Suffix_Temp)))
+        return Leftover_Temp;
+    if (FileName.endsWith(QLatin1String(File_Suffix_Original)))
+        return Leftover_Original;
+    if (FileName.endsWith(QLatin1String(File_Suffix_Backup)))
+        return Leftover_Backup;
+    return Leftover_No;
 }
 
 //---------------------------------------------------------------------------

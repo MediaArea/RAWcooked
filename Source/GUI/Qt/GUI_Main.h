@@ -39,6 +39,8 @@ class QStackedWidget;
 class QProgressDialog;
 class QProgressBar;
 class QPushButton;
+class QSessionManager;
+class QAbstractButton;
 class QLabel;
 class QTimer;
 class QDropEvent;
@@ -65,12 +67,14 @@ public:
     std::vector<gui_package>    Packages;
     GUI_Options                 Options;
     bool                        IsBusy() const { return Job != nullptr; } // An operation is running, the content must not be changed
-    bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package); } // Same for a package, also while it is encoded
+    bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package) || IsSaving(Package); } // Same for a package, also while it is encoded or saved
     bool                        IsEncoding(size_t Package) const; // The package is encoded in the background or waits for it, it must not be changed
+    bool                        IsSaving(size_t Package) const; // The modified fields of the package are saved in the background or wait for it, it must not be changed
 
-    // Encodings in the background, for the views
+    // Encodings and saves in the background, for the views
     struct encoding_view
     {
+        bool                    IsSave = false; // Save of the modified fields: it is not paused
         bool                    IsQueued = false;
         bool                    IsPaused = false;
         bool                    IsCanceling = false;
@@ -78,10 +82,11 @@ public:
         QString                 Text;           // What is shown with the progress
         QString                 Details;        // Progress line of the library or of the encoder
     };
-    bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if the package is not encoded nor queued
+    bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if the package is not encoded, saved nor queued
     void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id
     void                        Encoding_Resume(quint64 Id);
-    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running encoding, a queued one is removed from the queue
+    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running encoding, a queued one is removed from the queue; a save is canceled without question
+    void                        Encoding_Show(quint64 Id);      // The user points at the progress: a question which waits for an answer about it comes to the front
 
     // Actions
     void                        Open(const QStringList& Paths); // Each directory is a package, the files together are one package
@@ -191,7 +196,7 @@ private:
     bool                        Files_IsOutdated = false; // Fields were modified since the Files view was filled
     void                        View_Refresh(view View_New = View_None); // Content of the views; with a view: this view is shown, the content of the views is not read again
     QSet<quint64>               Metadata_Analyzed; // Packages (gui_package::Id) read in full for the Metadata view since it is shown, not read again automatically
-    void                        Metadata_Analyze(); // The Metadata view shows the values of all the files: its packages which had a quick analysis are analyzed again
+    void                        Metadata_Analyze(); // The Metadata view shows the values of all the files: its packages which had a quick analysis are analyzed again. Not an action of the user: the result of the last operation stays in the status bar
     QPointer<QWidget>           Help;           // Help window, if it is open
 
     // Status bar
@@ -199,8 +204,15 @@ private:
     QLabel*                     Status_Counts;  // Counts of packages and of modified fields
     QString                     Status_Tip;     // Status tip of the status bar, in full
     QString                     Status_Tip_Shown; // What the status bar has of it, for the place it has
-    void                        Status_Set(const QString& Text); // Result or message (a status names a file before its directory: the text is cut at its end)
+    void                        Status_Set(const QString& Text, quint64 Package = 0); // Result or message (a status names a file before its directory: the text is cut at its end). Package: the text is the status of this analyzed package (gui_package::Id)
+    quint64                     Status_Package = 0;
     void                        Status_Update(); // Places of the result and of the status tip, for the width of the window
+    void                        Title_Update(); // The title of the window says that the window is going to close (at the end of a save, of canceled operations)
+    void                        Quit_Status(); // While the window waits for canceled operations before it closes: what it waits for
+    void                        OnCommitDataRequest(QSessionManager& Manager); // The session of the user is ending
+    void                        OnAboutToQuit();
+    void                        Session_Block(bool Block); // The system is told why the session can not end now
+    bool                        Session_IsBlocked = false;
 
     // Operations: each one is a job of the library, they run one after the other
     struct operation
@@ -243,14 +255,18 @@ private:
         QString                 Encode_Messages;
         bool                    Modified_Keep = false; // Analyze after edits: the fields whose edit failed stay modified
         bool                    Status_Keep = false; // Analyze after edits: an edit failed or was canceled, the package keeps the status it gave
+        bool                    IsAutomatic = false; // Analyze for the Metadata view (all the files), not asked by the user: the package keeps the result of its last operation if it is not an analysis (e.g. an encoding)
     };
+    struct save;
     std::deque<operation>       Operations;
     size_t                      Operations_Count = 0; // Count of operations of the current batch, for the progress
     size_t                      Operations_Errors = 0; // Count of failed operations of the current batch
     GUI_Job*                    Job = nullptr;  // Current operation, nullptr if none
-    GUI_Job*                    Done = nullptr; // Job whose results are read: Job, or the results of an encoding in the background
+    GUI_Job*                    Done = nullptr; // Job whose results are read: Job, or the results of an encoding or of a save in the background
     operation::kind             Done_Kind = operation::Analyze; // Its operation
     bool                        Done_Refused = false; // The user answered no to one of its questions
+    bool                        Done_Canceled = false; // Its cancellation was asked (the results of another process may not say it)
+    save*                       Done_Save = nullptr; // Its save in the background, nullptr if it is not an operation of a save
     QProgressDialog*            ProgressDialog = nullptr;
     QTimer*                     Timer = nullptr;
     void                        Operations_Start(); // First of the list, if nothing is running
@@ -263,6 +279,7 @@ private:
         Result_Failed,
     };
     bool                        Analyze_Finish(const operation& Operation, gui_package& Package, result Result); // True if a failure is not reported (the analysis is done again)
+    static bool                 Analyze_Keeps(const operation& Operation, const gui_package& Package, result Result); // The analysis leaves the status and the messages of the package as they are
     void                        Edit_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Encode_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Decode_Finish(const operation& Operation, gui_package& Package, result Result);
@@ -273,6 +290,7 @@ private:
     QString                     Job_Messages() const; // Messages of the job (errors, warnings, information)
     QString                     Job_Error() const; // Status of a failure of the job, in one line
     QString                     Job_Errors(const operation& Operation) const; // Text of the errors, for the dialog shown after the batch
+    QStringList                 Edit_Warnings() const; // Warnings of the edit which has finished, about its files
     void                        Job_Hints(const operation& Operation, gui_package& Package); // What the user can do about the errors of the job
     QString                     Decode_Directory(const operation& Operation) const; // Where the files are decoded, empty if not known (several files)
 
@@ -280,13 +298,13 @@ private:
     operation                   Operation_Current; // Operation of Job
     size_t                      Operations_Pos = 0; // Position of the current operation in the current batch, from 1
     bool                        Operations_Canceled = false; // The user canceled the current batch
+    bool                        Operations_Status_Keep = false; // The current batch leaves the text of the status bar as it is, unless it fails
     QString                     Operations_Name; // What the current batch does, in the message about its errors
     QString                     Operations_Message; // Message when the current batch ends without error
     QString                     Operations_Note; // Said after the result of the current batch (e.g. what was not opened)
     QString                     Operations_ErrorText; // Errors of the failed operations of the current batch
     QStringList                 Operations_Hints; // What the user can do about these errors
     QString                     Operations_Command; // FFmpeg command, shown when the current batch ends
-    std::vector<size_t>         Edits_Started;  // Packages of the current batch whose files may have been written by an edit
     bool                        Job_Refused = false; // The user answered no to a question of the current job
     int                         Warnings_Shown = 0; // Warnings of the current job already shown with a question
     struct check_result
@@ -302,11 +320,8 @@ private:
     QString                     Progress_Title; // Current operation, as shown with the progress
     QPointer<QMessageBox>       Question;       // Question of the current job, while it is shown
     QPointer<QMessageBox>       Cancel_Question; // Question about the cancellation of the current operation, while it is shown
-    QPointer<QMessageBox>       InUse_Question; // Question of the current job about a file used by another program, while it is shown (not modal)
-    bool                        Close_Requested = false; // The window is closed when the current job has finished
+    bool                        Close_Requested = false; // The window is closed when the current job, the encodings and the saves have finished
     QPointer<QMessageBox>       Close_Question; // Question about closing while an operation runs, while it is shown
-    std::vector<size_t>         Close_Saved;    // Packages to close when the current batch, their save, ends without issue
-    bool                        Close_Saved_Window = false; // Same for the window
     void                        Operations_Begin(const QString& Name, const QString& Message); // Names of a new batch, nothing if a batch is running
     void                        Operations_Add(const operation& Operation);
     void                        Operations_Add(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Same operation for each package
@@ -325,7 +340,6 @@ private:
     void                        Log_Move(); // Text written by the job, to the log
     bool                        Job_Ask_Overwrite(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll);
     bool                        Job_Ask_Question(const QString& Text);
-    void                        Job_Ask_InUse(const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer); // Returns at once, the question is not modal: the answer is given later
     typedef std::vector<std::pair<QMessageBox::StandardButton, QString>> button_texts; // Texts of buttons which say what they do
     QMessageBox::StandardButton Job_Ask(const QString& Text, const QString& Informative, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts = button_texts()); // While the job waits for the answer, No if the job is canceled
     bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other closes the dialog (true)
@@ -358,7 +372,77 @@ private:
     void                        Encodings_Errors_Show(); // Message about the failed encodings, when the queue is empty
     size_t                      Encodings_Max() const;
     size_t                      Package_Find(quint64 Id) const; // Index of the package, Packages.size() if it is closed
-    std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are encoded or queued
+    std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are encoded, saved or queued
+    bool                        Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll); // Questions of a process, About: its operation
+    bool                        Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text);
+    QMessageBox*                Worker_Overwrite_Box(const QString& About, const QString& Question, bool CanApplyToAll); // The questions themselves, not yet shown
+    QMessageBox*                Worker_Question_Box(const QString& About, const QString& Text, const QString& Warnings_Text);
+    bool                        Overwrite_IsLog(const QString& FileName) const; // The log file of the preferences: replaced without question
+    void                        Workers_Timer(); // The progress is read while a process runs
+
+    // Saves in the background: the modified fields of a package are written in its files, then read back, each operation in a process of its own (GUI_Worker)
+    // as the encodings, the window stays usable. One save at a time (the first one), the other ones wait
+    struct save
+    {
+        quint64                 Id = 0;         // gui_package::Id
+        operation               Operation;      // The one which runs
+        std::deque<operation>   Next;           // The ones which follow: edit of each track with modified fields, then the analysis
+        GUI_Worker*             Worker = nullptr; // nullptr while queued
+        QString                 Log;            // Text for the log, added at the end of each operation in one block
+        QStringList             Warnings;       // Warnings of the edits, shown with the messages of the analysis
+        quint64                 Messages = 0;   // Of the process, when last seen
+        int                     Silent = 0;     // Count of periods of the timer without message of the process
+        int                     Canceling = 0;  // Count of periods of the timer since the cancellation
+        int                     Stop_Offered = 0; // A canceled save which does not end: 1 if its stop was offered, 2 if its stop by force was
+        bool                    Refused = false; // The user answered no to a question of the operation which runs
+        bool                    IsEdited = false; // An edit was started: files may have the new values
+        bool                    IsCanceled = false; // Canceled by the user
+        bool                    IsFailed = false; // An operation failed
+        quint64                 Files_Total = 0; // Files of the tracks to edit
+        quint64                 Files_Done = 0; // Files having the new values, as the edits which ended say it
+        quint64                 Files_InUse = 0; // Files left as they are because they are used by another program (choice of the user)
+        bool                    Files_IsUnknown = false; // An edit ended without saying what its files have
+        bool                    Edits_Failed = false; // An edit failed
+        bool                    Edits_Canceled = false; // An edit was stopped by the user
+        QString                 Error;          // First error of the edits, in one line
+    };
+    std::vector<save>           Saves;          // Running and queued, in the order of the requests
+    size_t                      Saves_Count = 0; // Saves ended since the queue was empty, for the messages when it is
+    size_t                      Saves_Errors = 0; // Failed operations of these saves
+    size_t                      Saves_Failed = 0;
+    size_t                      Saves_Canceled = 0;
+    QString                     Saves_ErrorText;
+    QStringList                 Saves_Hints;
+    bool                        Saves_Pending = false; // The messages wait (batch running, question shown, value being typed)
+    bool                        Metadata_IsOutdated = false; // A save changed the content since the Metadata view was filled: filled again when no value is being typed
+    QTimer*                     Saves_Timer = nullptr;
+    std::vector<quint64>        Close_Saved;    // Packages to close when the saves end without issue
+    bool                        Close_Saved_Window = false; // Same for the window
+    QPointer<QMessageBox>       Save_Question;  // Question of the save which runs, while it is shown. It is not modal: the window stays usable, the process has its answer when the user chooses
+    std::deque<std::function<void()>> Save_Questions; // Other questions of this save: each one is shown when the previous one is answered
+    typedef std::function<void(save* Asking, QAbstractButton* Button)> save_answer; // Asking: nullptr if the save was canceled or ended meanwhile; Button: nullptr if the question was closed
+    void                        Save_Question_Show(quint64 Id, QMessageBox* Box, const QString& Text, const save_answer& Answered); // Text: the question in one line
+    void                        Save_Question_Place(QWidget* Parent = nullptr); // The question is owned by the progress of an operation of the window while it is shown, else by the window
+    void                        Save_Questions_Drop(); // The questions of the save which runs have no more object
+    enum save_waiting
+    {
+        Save_Waiting_Job,       // No file is being written
+        Save_Waiting_File,      // A file being written is finished first
+        Save_Waiting_Silent,    // The process does not answer, no file was being written when it did
+        Save_Waiting_SilentFile,
+    };
+    save_waiting                Save_Waiting(const save& Save, QString* Text = nullptr) const; // What a canceled save which runs waits for
+    void                        Save_Stop_Ask(quint64 Id, bool IsAuto); // A canceled save which does not end: what it waits for, and its stop if no file is being written. IsAuto: not asked by the user, only if there is something to offer
+    QPointer<QMessageBox>       Save_Stop_Question;
+    void                        Save_Ask(quint64 Id, bool IsOverwrite, const QString& Text, const QString& ExtraText, bool CanApplyToAll, const std::function<void(bool Yes, bool ApplyToAll)>& Answer); // As Save_Ask_InUse(), for the other questions
+    void                        Saves_Start(); // Next operation of the first save, or next save
+    void                        Save_Cancel(quint64 Id); // A queued one is removed from the queue
+    void                        Saves_CancelAll(); // Queue emptied, running save canceled: it ends when the file being written is finished
+    void                        Save_Finished(GUI_Worker* Worker);
+    void                        Save_End(); // The first save has no more operation
+    QString                     Save_Status(const save& Save) const; // What the files of the package have after the edits of a save which failed or was stopped, in one line
+    void                        Saves_After(); // Metadata view and messages after saves (the view also after an encoding), when they can be shown
+    void                        Save_Ask_InUse(quint64 Id, const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer); // Returns at once, the question is not modal: the answer is given later
 
     // Events
     void                        dragEnterEvent(QDragEnterEvent* Event) override;

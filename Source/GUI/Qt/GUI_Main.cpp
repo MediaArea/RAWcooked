@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Worker.h"
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
@@ -33,6 +34,7 @@
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollBar>
+#include <QSessionManager>
 #include <QSet>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -372,6 +374,15 @@ GUI_Main::GUI_Main()
     connect(Timer, &QTimer::timeout, this, &GUI_Main::OnJob_Timer);
     Encodings_Timer = new QTimer(this);
     connect(Encodings_Timer, &QTimer::timeout, this, &GUI_Main::OnEncodings_Timer);
+    Saves_Timer = new QTimer(this);
+    Saves_Timer->setSingleShot(true);
+    connect(Saves_Timer, &QTimer::timeout, this, [this]() { Saves_After(); });
+
+    // End of the session of the user, end of the program
+    #ifndef QT_NO_SESSIONMANAGER
+        connect(qApp, &QGuiApplication::commitDataRequest, this, &GUI_Main::OnCommitDataRequest, Qt::DirectConnection);
+    #endif
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &GUI_Main::OnAboutToQuit);
 
     // Views
     connect(Files, &GUI_Main_Files::Selection_Changed, this, &GUI_Main::Menu_Update);
@@ -453,6 +464,7 @@ void GUI_Main::View_Refresh(view View_New)
     // Content
     Files_IsOutdated = false;
     Files->Refresh();
+    Metadata_IsOutdated = false;
     Metadata->Refresh();
 
     // Menu
@@ -463,7 +475,7 @@ void GUI_Main::View_Refresh(view View_New)
 void GUI_Main::Metadata_Analyze()
 {
     // The rule violations need all the files: once per package while the view is shown, no new run after a failure or a cancellation.
-    // Not the packages being encoded nor the ones with modified fields, which Analyze again skips or asks about: the view says it
+    // Not the packages being encoded or saved nor the ones with modified fields, which Analyze again skips or asks about: the view says it
     Metadata->Help_Update();
     if (IsBusy() || Views->currentWidget() != Metadata)
         return;
@@ -480,7 +492,15 @@ void GUI_Main::Metadata_Analyze()
     if (List.empty())
         return;
     Operations_Begin(tr("analyzing all the files"), tr("Analysis of all the files finished"));
-    Operations_Add(operation::Analyze, List);
+    operation Operation;
+    Operation.Kind = operation::Analyze;
+    Operation.IsAutomatic = true;
+    for (const size_t Pos : List)
+    {
+        Operation.Package = Pos;
+        Operations_Add(Operation);
+    }
+    Operations_Status_Keep = true; // Not an action of the user: what the status bar says (e.g. the result of a save) stays
     Operations_Start();
 }
 
@@ -501,8 +521,9 @@ void GUI_Main::OnMetadata_Modified()
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-void GUI_Main::Status_Set(const QString& Text)
+void GUI_Main::Status_Set(const QString& Text, quint64 Package)
 {
+    Status_Package = Package;
     Status_Result->setText(Text);
     Status_Result->setToolTip(Text.isEmpty() ? QString() : QStringLiteral("<span>") + Text.toHtmlEscaped() + QStringLiteral("</span>")); // The whole text, on several lines if it is long
     Status_Update();
@@ -525,6 +546,87 @@ void GUI_Main::Status_Update()
         Status_Tip_Shown = Shown;
         Bar->showMessage(Shown);
     }
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Title_Update()
+{
+    // The status bar may say something else meanwhile
+    QString Title = QStringLiteral("RAWcooked");
+    if (Close_Requested)
+        Title += QStringLiteral(" - ") + tr("quitting when the canceled operations have ended");
+    else if (Close_Saved_Window && !Saves.empty())
+        Title += QStringLiteral(" - ") + tr("quitting when the metadata is saved");
+    if (Title != windowTitle())
+        setWindowTitle(Title);
+    if (Saves.empty())
+        Session_Block(false);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Quit_Status()
+{
+    if (!Close_Requested)
+        return;
+    QString Text = tr("Quitting when the canceled operations have ended...");
+    if (!Saves.empty() && Saves.front().Worker)
+    {
+        QString Waiting;
+        Save_Waiting(Saves.front(), &Waiting);
+        Text = tr("Quitting: %1").arg(Waiting);
+    }
+    if (Status_Result->text() != Text)
+        Status_Set(Text);
+}
+
+//---------------------------------------------------------------------------
+#ifndef QT_NO_SESSIONMANAGER
+void GUI_Main::OnCommitDataRequest(QSessionManager& Manager)
+{
+    // A save is never cut in the middle of a file: the end of the session is refused, the save is canceled (the file being written is finished)
+    // and the window closes at its end. The system may end the session anyway
+    if (Saves.empty())
+        return;
+    Manager.cancel();
+    Session_Block(true);
+    if (!Close_Requested)
+    {
+        Close_Requested = true;
+        Operations_Cancel();
+        Encodings_CancelAll();
+        Saves_CancelAll();
+    }
+    Quit_Status();
+    Title_Update();
+}
+#endif
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnAboutToQuit()
+{
+    // The program ends while a save runs (e.g. the session ends anyway): the file being written is finished, as long as the system lets this program wait.
+    // Its process is not stopped with this program, it ends by itself
+    for (save& Save : Saves)
+        if (Save.Worker)
+            Save.Worker->Cancel();
+    for (save& Save : Saves)
+        if (Save.Worker)
+            Save.Worker->Wait();
+    Session_Block(false);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Session_Block(bool Block)
+{
+    if (Block == Session_IsBlocked)
+        return;
+    Session_IsBlocked = Block;
+    #if defined(Q_OS_WIN)
+        if (Block)
+            ShutdownBlockReasonCreate((HWND)winId(), (const wchar_t*)tr("The metadata is being saved, the file being written is finished first").utf16());
+        else
+            ShutdownBlockReasonDestroy((HWND)winId());
+    #endif
 }
 
 //---------------------------------------------------------------------------
@@ -586,36 +688,55 @@ void GUI_Main::dropEvent(QDropEvent* Event)
 //---------------------------------------------------------------------------
 void GUI_Main::closeEvent(QCloseEvent* Event)
 {
-    // An operation is running: it is canceled first, the window is closed when the job has finished. Same for the encodings in the background
-    if (IsBusy() || !Encodings.empty())
+    // An operation is running: it is canceled first, the window is closed when the job has finished. Same for the encodings and the saves in the background
+    if (IsBusy() || !Encodings.empty() || !Saves.empty())
     {
         Event->ignore();
+        if (Close_Requested && !Close_Question && !Saves.empty() && Saves.front().Worker)
+        {
+            const quint64 Id = Saves.front().Id;
+            QMetaObject::invokeMethod(this, [this, Id]() { Save_Stop_Ask(Id, false); }, Qt::QueuedConnection); // Asked again: what the window waits for
+        }
         if (Close_Requested || Close_Question)
             return;
-        const bool IsOne = IsBusy() ? Encodings.empty() : Encodings.size() == 1;
-        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, IsBusy() ? tr("An operation is running.") : (IsOne ? tr("An encoding is not finished.") : tr("%1 encodings are not finished.").arg(Encodings.size())),
+        const size_t Count = Encodings.size() + Saves.size();
+        const bool IsOne = IsBusy() ? !Count : Count == 1;
+        QString Text;
+        if (IsBusy())
+            Text = tr("An operation is running.");
+        else if (Saves.empty())
+            Text = IsOne ? tr("An encoding is not finished.") : tr("%1 encodings are not finished.").arg(Count);
+        else if (Encodings.empty())
+            Text = IsOne ? tr("A save of the metadata is not finished.") : tr("%1 saves of the metadata are not finished.").arg(Count);
+        else
+            Text = tr("%1 operations are not finished.").arg(Count);
+        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, Text,
                                                          QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
                                                          { { QMessageBox::Yes, IsOne ? tr("&Cancel it and quit") : tr("&Cancel them and quit") }, { QMessageBox::No, tr("C&ontinue") } });
-        Box->setInformativeText(IsOne ? tr("Do you want to cancel it and quit?") : tr("Do you want to cancel them and quit?"));
+        Box->setInformativeText((IsOne ? tr("Do you want to cancel it and quit?") : tr("Do you want to cancel them and quit?"))
+                              + (Saves.empty() ? QString() : QLatin1Char('\n') + tr("A file being written by a save is finished first."))); // A canceled save does not leave a file half written
         Close_Question = Box;
         Box->exec();
         const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes); // Closed without answer when the operations end meanwhile
         delete Box;
         if (!IsYes)
         {
-            if (InUse_Question)
+            if (Save_Question)
             {
                 // The operation waits for this answer
-                InUse_Question->raise();
-                InUse_Question->activateWindow();
+                Save_Question->raise();
+                Save_Question->activateWindow();
             }
             return;
         }
-        if (IsBusy() || !Encodings.empty())
+        if (IsBusy() || !Encodings.empty() || !Saves.empty())
         {
             Close_Requested = true;
             Operations_Cancel();
             Encodings_CancelAll();
+            Saves_CancelAll();
+            Status_Set(tr("Quitting when the canceled operations have ended...")); // The window stays until then
+            Title_Update();
         }
         else
             QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Finished while the question was shown
@@ -903,8 +1024,10 @@ void GUI_Main::Menu_Update()
     size_t Modified = 0;
     for (const gui_package& Package : Packages)
         Modified += Package.Modified_Count();
-    Menu_File_Save_All->setText(Modified ? tr("&Save modified metadata (%1)").arg(Modified) : tr("&Save modified metadata"));
-    Menu_Enable(Menu_File_Save_All, !Busy && Modified != 0, Busy ? Running : tr("No modified metadata to save (values are edited in the Metadata view)"));
+    const size_t Saveable = Modified_Count(Idle(All())); // Not the fields of the packages being saved or encoded
+    Menu_File_Save_All->setText(Saveable ? tr("&Save modified metadata (%1)").arg(Saveable) : tr("&Save modified metadata"));
+    Menu_Enable(Menu_File_Save_All, !Busy && Saveable != 0, Busy ? Running : (Modified ? (Saves.empty() ? tr("The packages with modified metadata are being encoded") : tr("The modified metadata is being saved"))
+                                                                                       : tr("No modified metadata to save (values are edited in the Metadata view)")));
 
     // Actions
     const std::vector<size_t> Uncompressed = Selection_Encode();
@@ -1101,16 +1224,20 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
     if (IsBusy())
         return false;
 
-    // Not the packages being encoded: they stay until the end of their encoding
+    // Not the packages being encoded or saved: they stay until the end of their encoding or of their save
     const std::vector<size_t> List = Idle(List_All);
     if (List.size() != List_All.size())
     {
+        const bool HasSaves = std::any_of(List_All.begin(), List_All.end(), [this](size_t Pos) { return IsSaving(Pos); });
         if (List.empty())
         {
-            Status_Set(List_All.size() == 1 ? tr("%1 is not closed: it is being encoded").arg(Packages[List_All.front()].Name()) : tr("The packages are not closed: they are being encoded"));
+            if (List_All.size() == 1)
+                Status_Set((HasSaves ? tr("%1 is not closed: its metadata is being saved") : tr("%1 is not closed: it is being encoded")).arg(Packages[List_All.front()].Name()));
+            else
+                Status_Set(HasSaves ? tr("The packages are not closed: they are being encoded or saved") : tr("The packages are not closed: they are being encoded"));
             return false;
         }
-        Status_Set(tr("Packages being encoded are not closed"));
+        Status_Set(HasSaves ? tr("Packages being encoded or saved are not closed") : tr("Packages being encoded are not closed"));
     }
 
     // Unsaved modifications
@@ -1131,10 +1258,18 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
         {
             case QMessageBox::Save      : // Closed when the files are written, if they are
                                           Save(List);
-                                          if (IsBusy())
+                                          if (!Saves.empty())
                                           {
-                                              Close_Saved = List;
-                                              Close_Saved_Window = IsWindow;
+                                              // With the ones of a previous close which still waits for its saves
+                                              for (const size_t Pos : List)
+                                                  if (Pos < Packages.size() && std::find(Close_Saved.begin(), Close_Saved.end(), Packages[Pos].Id) == Close_Saved.end())
+                                                      Close_Saved.push_back(Packages[Pos].Id);
+                                              Close_Saved_Window = Close_Saved_Window || IsWindow;
+                                              if (Close_Saved_Window)
+                                                  Status_Set(tr("Save started, the window is closed when the metadata is saved"));
+                                              else
+                                                  Status_Set(List.size() == 1 ? tr("Save started, %1 is closed when its metadata is saved").arg(Name) : tr("Save started, the packages are closed when their metadata is saved"));
+                                              Title_Update();
                                           }
                                           return false;
             case QMessageBox::Discard   : break;
@@ -1166,28 +1301,60 @@ void GUI_Main::Save(const std::vector<size_t>& List)
     if (IsBusy())
         return;
 
-    Operations_Begin(tr("saving the metadata"), tr("Metadata saved"));
+    // A new series: the messages about the previous one were shown
+    if (Saves.empty() && !Saves_Pending)
+    {
+        Saves_Count = 0;
+        Saves_Errors = 0;
+        Saves_Failed = 0;
+        Saves_Canceled = 0;
+        Saves_ErrorText.clear();
+        Saves_Hints.clear();
+        Close_Saved.clear();
+        Close_Saved_Window = false;
+        Title_Update();
+    }
+
+    // In the background, as the encodings: the window stays usable, the packages being saved can not be changed
+    size_t Added = 0;
     for (const size_t Pos : Idle(List))
     {
         if (Pos >= Packages.size() || !Packages[Pos].IsModified())
             continue;
 
         // The modified fields of each track, in its files
+        save Item;
+        Item.Id = Packages[Pos].Id;
         operation Operation;
         Operation.Package = Pos;
         Operation.Kind = operation::Edit;
         for (Operation.Track = 0; Operation.Track < Packages[Pos].Tracks.size(); Operation.Track++)
             if (Packages[Pos].Tracks[Operation.Track].IsModified())
-                Operations_Add(Operation);
+            {
+                Item.Next.push_back(Operation);
+                Item.Files_Total += Packages[Pos].Tracks[Operation.Track].FileCount;
+            }
 
         // Then the values are read back from the files
         Operation.Kind = operation::Analyze;
         Operation.Track = 0;
         Operation.Modified_Keep = true;
         Operation.FirstLast = true; // The edit read all the files, it reports the files whose edit failed
-        Operations_Add(Operation);
+        Item.Next.push_back(Operation);
+        Saves.push_back(Item);
+        Added++;
     }
-    Operations_Start();
+    if (!Added)
+        return;
+
+    Saves_Start();
+    const size_t Queued = (size_t)std::count_if(Saves.begin(), Saves.end(), [](const save& Item) { return !Item.Worker; });
+    if (Queued)
+        Status_Set(Queued == 1 ? tr("1 save waits for the end of another one") : tr("%1 saves wait for the end of other ones").arg(Queued));
+    else if (!Saves.empty())
+        Status_Set(tr("Save started"));
+    Files->Refresh();
+    Menu_Update();
 }
 
 //***************************************************************************
@@ -1420,11 +1587,8 @@ void GUI_Main::Operations_Start()
         Operation_Current = Operations.front();
         Operations.pop_front();
         Operations_Pos++;
-        if (Operation_Current.Package >= Packages.size())
+        if (Operation_Current.Package >= Packages.size() || Operation_Current.Kind == operation::Edit) // The edits are in the saves in the background
             continue;
-        const gui_package& Package = Packages[Operation_Current.Package];
-        if (Operation_Current.Kind == operation::Edit && (Operation_Current.Track >= Package.Tracks.size() || !Package.Tracks[Operation_Current.Track].IsModified()))
-            continue; // Nothing to save
 
         // Job
         Job = new GUI_Job(this);
@@ -1435,11 +1599,6 @@ void GUI_Main::Operations_Start()
                                       Job->FirstLast = Operation_Current.FirstLast;
                                       Job->Metadata = true;
                                       Job->Rules = true; // All the rule sets: the ones which are shown can change without another analysis
-                                      break;
-            case operation::Edit    : Job->Edits_FileName = Package.Tracks[Operation_Current.Track].FileName;
-                                      Job->Edits_FileCount = Package.Tracks[Operation_Current.Track].FileCount; // Nothing is written if the files changed since they were analyzed
-                                      if (std::find(Edits_Started.begin(), Edits_Started.end(), Operation_Current.Package) == Edits_Started.end())
-                                          Edits_Started.push_back(Operation_Current.Package);
                                       break;
             case operation::Encode  :
             {
@@ -1457,7 +1616,6 @@ void GUI_Main::Operations_Start()
         }
         Job->Ask_Overwrite = [this](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll) { return Job_Ask_Overwrite(FileName, ExtraText, CanApplyToAll, ApplyToAll); };
         Job->Ask_Question = [this](const QString& Text) { return Job_Ask_Question(Text); };
-        Job->Ask_InUse = [this](const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer) { Job_Ask_InUse(FileName, ApplyToAll, Answer); };
         connect(Job, &QThread::finished, this, &GUI_Main::OnJob_Finished);
         Job_Refused = false;
         Warnings_Shown = 0;
@@ -1469,7 +1627,8 @@ void GUI_Main::Operations_Start()
         {
             // First job of the batch
             Timer->start(Progress_Period);
-            Status_Set(QString()); // The result of the previous batch
+            if (!Operations_Status_Keep)
+                Status_Set(QString()); // The result of the previous batch
             Menu_Update();
         }
 
@@ -1645,6 +1804,7 @@ void GUI_Main::Progress_Show()
     ProgressBar->setRange(0, 0);
     Progress_Text(QString());
     ProgressDialog->show();
+    Save_Question_Place(); // A question of a save in the background can still be answered
 }
 
 //---------------------------------------------------------------------------
@@ -1723,7 +1883,7 @@ void GUI_Main::OnJob_Timer()
     }
     else
         ProgressBar->setRange(0, 0); // Unknown
-    Progress_Text(Operations_Canceled && Operation_Current.Kind != operation::Analyze ? tr("Canceling...") : Text); // After a canceled save, its analysis is not canceled
+    Progress_Text(Operations_Canceled ? tr("Canceling...") : Text);
 }
 
 //---------------------------------------------------------------------------
@@ -1769,12 +1929,8 @@ void GUI_Main::Operations_Cancel()
     if (Cancel_Question)
         Cancel_Question->reject(); // Asked by another way meanwhile
 
-    // The other operations of the batch are dropped, except the analysis after an edit which was started:
-    // the views show what the files have
-    Operations.erase(std::remove_if(Operations.begin(), Operations.end(), [this](const operation& Next)
-    {
-        return Next.Kind != operation::Analyze || !Next.Modified_Keep || std::find(Edits_Started.begin(), Edits_Started.end(), Next.Package) == Edits_Started.end();
-    }), Operations.end());
+    // The other operations of the batch are dropped
+    Operations.clear();
 
     // The dialog stays until the job has finished
     Job->Cancel();
@@ -1786,8 +1942,6 @@ void GUI_Main::Operations_Cancel()
     // A question of the job is no more relevant, its answer is no
     if (Question)
         Question->reject();
-    if (InUse_Question)
-        InUse_Question->reject();
 }
 
 //---------------------------------------------------------------------------
@@ -1799,8 +1953,6 @@ void GUI_Main::OnJob_Finished()
     // A question about the cancellation of this job has no more object
     if (Cancel_Question)
         Cancel_Question->reject();
-    if (InUse_Question)
-        InUse_Question->reject();
 
     // Results
     Job_End();
@@ -1861,7 +2013,21 @@ QString GUI_Main::Job_Errors(const operation& Operation) const
     QString Text = Done->Messages_Error.join(QLatin1Char('\n'));
     if (Text.isEmpty() || Done->Messages_Error_IsOutput)
         Text = Operation_Failed(Operation.Kind) + QLatin1Char('.') + (Text.isEmpty() ? QString() : QLatin1Char('\n') + Text);
+    if (Operation.Kind == operation::Edit)
+        for (const QString& Warning : Edit_Warnings())
+            Text += QLatin1Char('\n') + Warning; // Which files were left as they are
     return Text;
+}
+
+//---------------------------------------------------------------------------
+QStringList GUI_Main::Edit_Warnings() const
+{
+    // What an edit says about its files (e.g. the ones which were left as they are); the violations of rules are shown by the Metadata view after the analysis
+    QStringList Warnings;
+    for (const QString& Warning : Done->Messages_Warning)
+        if (!Warning.contains(QLatin1String(" in violation (")))
+            Warnings += Warning;
+    return Warnings;
 }
 
 //---------------------------------------------------------------------------
@@ -1874,12 +2040,21 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     if (Done->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
         Hints += tr("A file is bigger than the maximum size of attachments: Options > Preferences > %1, then Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
     if (Operation.Kind == operation::Edit)
-        Hints += Job->IsEditAccepted ? tr("A part of the files may already have the new values.") : tr("No file was changed."); // Edits refused by the library (e.g. a value violating an active rule set) are refused before the first write
+    {
+        // About the track of this edit: another track of the save may have been written. Edits refused by the library (e.g. a value violating an active rule set) are refused before the first write
+        const QString Name = Operation.Track < Package.Tracks.size() ? Package.Tracks[Operation.Track].Name : QString();
+        if (!Done->IsEditAccepted)
+            Hints += tr("%1: no file was changed.").arg(Name);
+        else if (Done->Edits_Files_Total)
+            Hints += tr("%1: %2 of %3 files have the new values.").arg(Name).arg(Done->Edits_Files_Done).arg(Done->Edits_Files_Total);
+        else
+            Hints += tr("%1: a part of the files may already have the new values.").arg(Name);
+    }
     for (const QString& Hint : Hints)
     {
         if (!Package.Messages.contains(Hint))
             Package.Messages += (Package.Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Hint;
-        QStringList& Hints_All = Done == Job ? Operations_Hints : Encodings_Hints;
+        QStringList& Hints_All = Done == Job ? Operations_Hints : (Done_Save ? Saves_Hints : Encodings_Hints);
         if (!Hints_All.contains(Hint))
             Hints_All += Hint;
     }
@@ -1922,9 +2097,11 @@ void GUI_Main::Operation_Finish(const operation& Operation)
     gui_package& Package = Packages[Operation.Package];
 
     // Stopped by the user: a cancellation, or no as answer to a question of the job when the job has no error message about its end
+    // An edit says for each file that it was refused: nothing else went wrong
     result Result = Result_Ok;
+    const bool IsRefusedOnly = Done_Refused && std::all_of(Done->Messages_Error.begin(), Done->Messages_Error.end(), [](const QString& Error) { return Error.startsWith(QLatin1Char(' ')) || Error.contains(QLatin1String(", refused (edit)")); });
     if (Done->ExitCode)
-        Result = Done->IsCanceled() || (Done_Refused && Done->Messages_Error.isEmpty()) ? Result_Canceled : Result_Failed;
+        Result = Done->IsCanceled() || Done_Canceled || IsRefusedOnly ? Result_Canceled : Result_Failed;
 
     // What the job says. The command and a report do not change what the package shows, unless they fail; nor the analysis after a failed edit
     if (Result == Result_Failed && !(Operation.Kind == operation::Analyze && Operation.Status_Keep))
@@ -1932,7 +2109,18 @@ void GUI_Main::Operation_Finish(const operation& Operation)
         Package.Status = Status_Short(Job_Error(), Package);
         Package.IsError = true;
     }
-    if (Result == Result_Failed || (Operation.Kind != operation::Command && Operation.Kind != operation::Report))
+    const bool IsKept = Analyze_Keeps(Operation, Package, Result);
+    if (IsKept)
+    {
+        // With what this analysis adds
+        for (const QString& Warning : Done->Messages_Warning)
+            if (!Package.Messages.contains(Warning))
+            {
+                Package.Messages += (Package.Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Warning;
+                Package.HasWarnings = true;
+            }
+    }
+    else if (Result == Result_Failed || (Operation.Kind != operation::Command && Operation.Kind != operation::Report))
     {
         if (Result == Result_Canceled)
             Package.IsError = false;
@@ -1954,13 +2142,15 @@ void GUI_Main::Operation_Finish(const operation& Operation)
                                   break;
         case operation::Report  : Report_Finish(Operation, Package, Result); break;
     }
+    if (Operation.Kind == operation::Analyze && !IsKept && !Operation.Status_Keep)
+        Package.Status_Analysis = Package.Status;
 
-    // For the message at the end of the batch, or when the queue of the encodings is empty
+    // For the message at the end of the batch, or when the queue of the encodings or of the saves is empty
     if (Result == Result_Failed && !IsHandled)
     {
         const bool IsBatch = Done == Job;
-        QString& ErrorText = IsBatch ? Operations_ErrorText : Encodings_ErrorText;
-        (IsBatch ? Operations_Errors : Encodings_Errors)++;
+        QString& ErrorText = IsBatch ? Operations_ErrorText : (Done_Save ? Saves_ErrorText : Encodings_ErrorText);
+        (IsBatch ? Operations_Errors : (Done_Save ? Saves_Errors : Encodings_Errors))++;
         if (!ErrorText.isEmpty())
             ErrorText += QStringLiteral("\n\n");
         if (!IsBatch || Operations_Count > 1)
@@ -1980,10 +2170,19 @@ void GUI_Main::Operation_Finish(const operation& Operation)
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Main::Analyze_Keeps(const operation& Operation, const gui_package& Package, result Result)
+{
+    // An analysis started for the Metadata view is not an action of the user: the package keeps the result of its last operation (e.g. Encoded, with the name of the file)
+    // and what it said, unless this result is the one of an analysis or the analysis has something else to say (failure, content which can not be encoded)
+    return Operation.Kind == operation::Analyze && Operation.IsAutomatic && !Operation.InfoOnly && Result == Result_Ok && !Package.Status.isEmpty() && Package.Status != Package.Status_Analysis;
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, result Result)
 {
     // After an edit which was started: the files may have the new values
-    const bool IsEdited = Operation.Modified_Keep && std::find(Edits_Started.begin(), Edits_Started.end(), Operation.Package) != Edits_Started.end();
+    const bool IsEdited = Operation.Modified_Keep && Done_Save && Done_Save->IsEdited;
+    const bool IsCanceled = Done_Save ? Done_Save->IsCanceled : Operations_Canceled; // The save or the batch
     if (Operation.FirstLast)
         Metadata_Analyzed.remove(Package.Id); // Opened or saved by the user: the Metadata view reads all the files again
 
@@ -2010,13 +2209,18 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
     if (Result == Result_Failed)
     {
         // The content may not be encodable but readable: once more without the options of an encoding, so that it can be seen and edited.
-        // Also after an edit in a canceled batch: the views show what the files have
-        if (!Operation.InfoOnly && (!Operations_Canceled || IsEdited))
+        // Also after an edit of a canceled save: the views show what the files have
+        if (!Operation.InfoOnly && (!IsCanceled || IsEdited))
         {
             operation Next = Operation;
             Next.InfoOnly = true;
             Next.Encode_Error = Status_Short(Job_Error(), Package);
             Next.Encode_Messages = Job_Errors(Operation);
+            if (Done_Save)
+            {
+                Done_Save->Next.push_front(Next);
+                return true;
+            }
             Operations.push_front(Next);
             Operations_Pos--; // The same operation, for the progress
             return true;
@@ -2090,8 +2294,24 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
         Job_Hints(Operation, Package);
     }
 
+    // Files left by an edit: the package is fine without them, their line says what to do
+    QStringList Leftovers;
+    for (const gui_track& Track : Package.Tracks)
+        if (Track.IsLeftover)
+            Leftovers += Track.Name;
+    for (const QString& Attachment : Package.Attachments)
+        if (GUI_Job::Leftover(Attachment) != GUI_Job::Leftover_No)
+            Leftovers += Attachment;
+    for (const QString& Leftover : Leftovers)
+    {
+        const QString Line = tr("Warning: %1: %2").arg(GUI_Main_Files::Leftover_Text().at(0).toLower() + GUI_Main_Files::Leftover_Text().mid(1), Leftover);
+        if (!Package.Messages.contains(Line))
+            Package.Messages += (Package.Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Line;
+        Package.HasWarnings = true;
+    }
+
     // Status, the one of a failed edit is kept: what can be done now
-    if (Operation.Status_Keep)
+    if (Operation.Status_Keep || Analyze_Keeps(Operation, Package, Result))
         return false;
     Package.IsError = false;
     if (Operation.InfoOnly)
@@ -2122,6 +2342,36 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
 //---------------------------------------------------------------------------
 void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, result Result)
 {
+    if (!Done_Save)
+        return; // The edits are in the saves
+
+    // What the files have is known for the whole save: a track may be written while another one fails
+    quint64 InUse = 0;
+    static const QLatin1String InUse_Text("file used by another program, not edited");
+    for (const QString& Warning : Done->Messages_Warning)
+    {
+        const auto Pos = Warning.indexOf(InUse_Text);
+        if (Pos < 0)
+            continue;
+        const QString After = Warning.mid(Pos + InUse_Text.size()); // " (x3)." if several files
+        const auto End = After.indexOf(QLatin1Char(')'));
+        InUse += After.startsWith(QLatin1String(" (x")) && End > 3 ? qMax<quint64>(After.mid(3, End - 3).toULongLong(), 1) : 1;
+    }
+    save& Save = *Done_Save;
+    if (Done->Edits_Files_Total)
+        Save.Files_Done += Done->Edits_Files_Done;
+    else if (Done->IsEditAccepted)
+        Save.Files_IsUnknown = true; // E.g. the process ended without results
+    Save.Files_InUse += InUse;
+    if (Result == Result_Failed)
+    {
+        Save.Edits_Failed = true;
+        if (Save.Error.isEmpty())
+            Save.Error = Package.Status;
+    }
+    if (Result == Result_Canceled)
+        Save.Edits_Canceled = true;
+
     if (Result == Result_Ok)
     {
         // The values are in the files (the analysis which follows reads them back)
@@ -2135,25 +2385,20 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
                     Field.IsModified = false;
                     Field.NewValue.clear();
                 }
-        return;
     }
 
-    // The files are written one after the other, none if the library refused the edits
-    if (!Job->IsEditAccepted)
-        Package.Status = Result == Result_Canceled ? tr("Save canceled, no file was changed") : tr("Save failed, no file was changed: %1").arg(Package.Status);
-    else if (Result == Result_Canceled)
-        Package.Status = tr("Save canceled, a part of the files may have the new values");
-    else
-        Package.Status = tr("Save failed, a part of the files may have the new values: %1").arg(Package.Status);
-
-    // The analysis which follows must not hide it
-    for (operation& Next : Operations)
-        if (Next.Kind == operation::Analyze && Next.Package == Operation.Package)
-        {
-            Next.Status_Keep = true;
-            Next.FirstLast = false; // All the files: which ones have the new values
-            break;
-        }
+    // The analysis which follows must not hide the result of the edits, and it reads all the files if some of them may not have the new values
+    const bool IsPartial = Save.Edits_Failed || Save.Edits_Canceled;
+    if (IsPartial)
+        Package.Status = Save_Status(Save);
+    if (IsPartial || Save.Files_InUse)
+        for (operation& Next : Save.Next)
+            if (Next.Kind == operation::Analyze)
+            {
+                Next.Status_Keep = IsPartial;
+                Next.FirstLast = false;
+                break;
+            }
 }
 
 //---------------------------------------------------------------------------
@@ -2381,6 +2626,7 @@ void GUI_Main::Operations_End()
     Timer->stop();
     if (ProgressDialog)
     {
+        Save_Question_Place(this);
         ProgressDialog->hide();
         ProgressDialog->deleteLater();
         ProgressDialog = nullptr;
@@ -2401,15 +2647,18 @@ void GUI_Main::Operations_End()
     const QStringList Hints = Operations_Hints;
     const QString Command = Operations_Command;
     const QString Note = Operations_Note;
-    const std::vector<size_t> Saved = Close_Saved;
-    const bool Saved_Window = Close_Saved_Window;
     QString Message = Operations_Message;
+    quint64 Message_Package = 0;
     if (Operations_Count == 1 && Operation_Current.Kind != operation::Command && (Operation_Current.Kind != operation::Report || Errors) && Operation_Current.Package < Packages.size())
     {
         // The command and a report do not change the status, unless they fail
         const gui_package& Package = Packages[Operation_Current.Package];
         Message = tr("%1: %2").arg(Package.Name(), Package.Status);
+        if (Operation_Current.Kind == operation::Analyze)
+            Message_Package = Package.Id;
     }
+    const bool Status_Keep = Operations_Status_Keep && !Errors;
+    Operations_Status_Keep = false;
     Operations_Count = 0;
     Operations_Pos = 0;
     Operations_Errors = 0;
@@ -2420,19 +2669,17 @@ void GUI_Main::Operations_End()
     Operations_ErrorText.clear();
     Operations_Hints.clear();
     Operations_Command.clear();
-    Edits_Started.clear();
     Check_Results.clear();
     Check_Messages.clear();
-    Close_Saved.clear();
-    Close_Saved_Window = false;
 
     // Views
     View_Refresh();
 
-    // The window was waiting for the end of the job (and of the encodings)
-    if (Close_Requested && Encodings.empty())
+    // The window was waiting for the end of the job (and of the encodings and of the saves)
+    if (Close_Requested && Encodings.empty() && Saves.empty())
     {
         Close_Requested = false;
+        Title_Update();
         QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Not from here: the request may come from a close event still in progress
         return;
     }
@@ -2444,25 +2691,22 @@ void GUI_Main::Operations_End()
         Message = Errors == 1 ? tr("1 of %1 operations failed").arg(Count) : tr("%1 of %2 operations failed").arg(Errors).arg(Count);
     if (!Note.isEmpty())
         Message = Message.isEmpty() ? Note : (Message + QStringLiteral(" - ") + Note);
-    Status_Set(Message);
+    if (!Status_Keep)
+        Status_Set(Message, Message_Package);
+    else
+    {
+        // The result of the operation before this analysis stays; if it is the status of a package, the analysis may have changed it
+        const size_t Pos = Status_Package ? Package_Find(Status_Package) : Packages.size();
+        if (Pos < Packages.size())
+            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status) + (Note.isEmpty() ? QString() : QStringLiteral(" - ") + Note), Status_Package);
+    }
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
         Command_Show(Command);
     if (Encodings_ErrorsPending)
         Encodings_Errors_Show(); // It was waiting for the end of this batch
-
-    // The close which asked for this save, when everything is saved
-    if ((Saved_Window || !Saved.empty()) && !Errors && !Canceled && !Modified_Count(Saved))
-    {
-        if (Saved_Window)
-        {
-            QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // Not from here, as above
-            return;
-        }
-        if (Close(Saved))
-            View_Refresh();
-    }
+    Saves_After(); // Same for the saves
 
     // The Metadata view, if shown, needs all the files of the packages which were just read quickly; not after a cancellation
     if (!Canceled)
@@ -2582,66 +2826,172 @@ bool GUI_Main::Job_Ask_Question(const QString& Text)
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Job_Ask_InUse(const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer)
+void GUI_Main::Save_Question_Show(quint64 Id, QMessageBox* Box, const QString& Text, const save_answer& Answered)
 {
-    if (!Job || Operations_Canceled || Job->IsCanceled() || InUse_Question)
+    // Not modal: nothing waits here, the process has its answer when the user chooses. The question is above the window, which stays usable
+    Box->setAttribute(Qt::WA_DeleteOnClose);
+    Box->setWindowModality(Qt::NonModal);
+    Save_Question = Box;
+    const QString Status_Before = Status_Result->text();
+    const quint64 Status_Before_Package = Status_Package;
+    const QString Status_Asking = tr("Waiting for your answer: %1").arg(Text);
+    Status_Set(Status_Asking); // Also there, the question may be behind another window
+    connect(Box, &QMessageBox::finished, this, [this, Box, Id, Status_Before, Status_Before_Package, Status_Asking, Answered]()
+    {
+        Save_Question = nullptr;
+        if (Status_Result->text() == Status_Asking)
+            Status_Set(Status_Before, Status_Before_Package); // Unless something else was said meanwhile
+
+        // Canceled or ended while the question was shown: the answer is not needed
+        save* Asking = !Saves.empty() && Saves.front().Id == Id && Saves.front().Worker && !Saves.front().Worker->IsCanceled() ? &Saves.front() : nullptr;
+        Answered(Asking, Box->clickedButton());
+
+        // Next question of the save
+        if (!Save_Questions.empty())
+        {
+            const std::function<void()> Next = Save_Questions.front();
+            Save_Questions.pop_front();
+            Next();
+        }
+        Files->Encodings_Update();
+    });
+    Save_Question_Place();
+    const bool IsTyping = Metadata->Editor_IsOpen();
+    Box->setAttribute(Qt::WA_ShowWithoutActivating, IsTyping); // The keys of a value being typed are not an answer
+    Box->show();
+    Box->raise();
+    if (!IsTyping)
+        Box->activateWindow();
+    QApplication::alert(this); // The user may be in another window
+    Files->Encodings_Update();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Save_Question_Place(QWidget* Parent)
+{
+    // The progress of an operation of the window is modal for the window: it blocks the other windows of the window, not its own ones.
+    // While it is shown the question is one of them, so that the save can still be answered
+    if (!Save_Question)
+        return;
+    if (!Parent)
+        Parent = ProgressDialog && ProgressDialog->isVisible() ? static_cast<QWidget*>(ProgressDialog) : this;
+    if (Save_Question->parentWidget() == Parent)
+        return;
+    const bool IsVisible = Save_Question->isVisible();
+    const QPoint Pos = Save_Question->pos();
+    Save_Question->setParent(Parent, Save_Question->windowFlags()); // It is hidden by this
+    if (!IsVisible)
+        return;
+    Save_Question->move(Pos);
+    Save_Question->show();
+    Save_Question->raise();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Save_Questions_Drop()
+{
+    Save_Questions.clear();
+    if (Save_Question)
+        Save_Question->reject(); // As if it was closed
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Save_Ask_InUse(quint64 Id, const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer)
+{
+    // The save which runs is the first one
+    save* Save = !Saves.empty() && Saves.front().Id == Id && Saves.front().Worker && !Saves.front().Worker->IsCanceled() ? &Saves.front() : nullptr;
+    if (!Save)
     {
         Answer(GUI_Job::InUse_Abort, false);
         return;
     }
-    Log_Move(); // The question comes after what the job already wrote
+    if (Save_Question)
+    {
+        Save_Questions.push_back([this, Id, FileName, ApplyToAll, Answer]() { Save_Ask_InUse(Id, FileName, ApplyToAll, Answer); }); // One question at a time
+        return;
+    }
+    Save->Log += Save->Worker->Log_Take(); // The question comes after what the job already wrote
 
-    // Not modal: nothing waits here, the job has its answer when the user chooses. The question is above the progress, which is above the window;
-    // the progress stays usable (e.g. its Cancel button) and the encodings in the background go on
-    QWidget* Parent = this;
-    if (ProgressDialog && ProgressDialog->isVisible())
-        Parent = ProgressDialog;
     const QString Text = tr("File '%1' is used by another program.").arg(QDir::toNativeSeparators(FileName));
-    QMessageBox* Box = Message_Create(Parent, QMessageBox::Question, Text, QMessageBox::Retry | QMessageBox::Ignore | QMessageBox::Abort, QMessageBox::Retry,
+    QMessageBox* Box = Message_Create(this, QMessageBox::Question, Text, QMessageBox::Retry | QMessageBox::Ignore | QMessageBox::Abort, QMessageBox::Retry,
                                       { { QMessageBox::Retry, tr("&Retry") }, { QMessageBox::Ignore, tr("&Ignore") }, { QMessageBox::Abort, tr("&Abort") } });
     Box->setInformativeText(tr("Close the file in the other program, then retry.\nIgnore: this file is not edited.\nAbort: the operation is stopped, the files which are not yet edited are left as they are."));
     Box->setEscapeButton(QMessageBox::Abort); // Closing the question stops the operation
     QCheckBox* All = new QCheckBox(tr("Apply &my choice to all files"), Box);
     All->setChecked(ApplyToAll);
     Box->setCheckBox(All);
-    Box->setAttribute(Qt::WA_DeleteOnClose);
-    Box->setWindowModality(Qt::NonModal);
-    InUse_Question = Box;
-    const QString Status_Before = Status_Result->text();
-    Status_Set(tr("Waiting for your answer: %1").arg(Text)); // Also there, the question may be behind another window
-    connect(Box, &QMessageBox::finished, this, [this, Box, All, Text, Status_Before, Answer]()
+    Save_Question_Show(Id, Box, Text, [this, Id, Box, All, Text, Answer](save* Asking, QAbstractButton* Clicked)
     {
         QMessageBox::StandardButton Button = QMessageBox::Abort; // Also when the question is closed
         QString Button_Name;
-        if (Box->clickedButton())
+        if (Clicked)
         {
-            Button = Box->standardButton(Box->clickedButton());
-            Button_Name = Button_Text(Box->clickedButton());
+            Button = Box->standardButton(Clicked);
+            Button_Name = Button_Text(Clicked);
         }
         const bool IsAll = All->isChecked() && Button != QMessageBox::Abort;
-        InUse_Question = nullptr;
-        Status_Set(Status_Before);
-
-        // Canceled while the question was shown: the job already has its answer
-        if (!Job || Operations_Canceled || Job->IsCanceled())
+        if (!Asking)
         {
             Answer(GUI_Job::InUse_Abort, false);
             return;
         }
 
         // The log has what was asked and answered
-        Log->Add(Text + QLatin1Char(' ') + (Button_Name.isEmpty() ? tr("Abort") : Button_Name) + (IsAll ? QLatin1Char(' ') + tr("(all files)") : QString()) + QLatin1Char('\n'));
+        Asking->Log += Asking->Worker->Log_Take() + Text + QLatin1Char(' ') + (Button_Name.isEmpty() ? tr("Abort") : Button_Name) + (IsAll ? QLatin1Char(' ') + tr("(all files)") : QString()) + QLatin1Char('\n');
         switch (Button)
         {
             case QMessageBox::Retry     : Answer(GUI_Job::InUse_Retry, IsAll); break;
             case QMessageBox::Ignore    : Answer(GUI_Job::InUse_Ignore, IsAll); break;
             default                     : Answer(GUI_Job::InUse_Abort, false);
-                                          Operations_Cancel(); // The other operations of the batch are not started either
+                                          Save_Cancel(Id); // The other tracks are not edited either
         }
     });
-    Box->show();
-    Box->raise();
-    Box->activateWindow();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Save_Ask(quint64 Id, bool IsOverwrite, const QString& Text, const QString& ExtraText, bool CanApplyToAll, const std::function<void(bool Yes, bool ApplyToAll)>& Answer)
+{
+    // The save which runs is the first one
+    save* Save = !Saves.empty() && Saves.front().Id == Id && Saves.front().Worker && !Saves.front().Worker->IsCanceled() ? &Saves.front() : nullptr;
+    if (!Save)
+    {
+        Answer(false, false);
+        return;
+    }
+    if (Save_Question)
+    {
+        Save_Questions.push_back([this, Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer]() { Save_Ask(Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer); }); // One question at a time
+        return;
+    }
+    if (IsOverwrite && Overwrite_IsLog(Text))
+    {
+        Answer(true, false);
+        return;
+    }
+    Save->Log += Save->Worker->Log_Take(); // The question comes after what the job already wrote
+
+    // As the question about a file used by another program: closing it is the answer which writes nothing
+    const size_t Pos = Package_Find(Id);
+    const QString About = Pos < Packages.size() ? tr("Save of the metadata of %1").arg(Packages[Pos].Name()) : QString();
+    const QString Question = IsOverwrite ? tr("File '%1' already exists%2. Replace it?").arg(Text, ExtraText) : Text;
+    QMessageBox* Box = IsOverwrite ? Worker_Overwrite_Box(About, Question, CanApplyToAll) : Worker_Question_Box(About, Text, ExtraText);
+    Box->setEscapeButton(QMessageBox::No);
+    Save_Question_Show(Id, Box, Question, [Box, Question, Answer](save* Asking, QAbstractButton* Clicked)
+    {
+        const QMessageBox::StandardButton Button = Clicked ? Box->standardButton(Clicked) : QMessageBox::No;
+        const bool IsYes = Button == QMessageBox::Yes || Button == QMessageBox::YesToAll;
+        if (!Asking)
+        {
+            Answer(false, false);
+            return;
+        }
+
+        // The log has what was asked and answered
+        Asking->Log += Asking->Worker->Log_Take() + Question + QLatin1Char(' ') + (Clicked ? Button_Text(Clicked) : tr("No")) + QLatin1Char('\n');
+        if (!IsYes)
+            Asking->Refused = true; // If the operation stops there, it is the choice of the user, not a failure
+        Answer(IsYes, Button == QMessageBox::YesToAll || Button == QMessageBox::NoToAll);
+    });
 }
 
 //---------------------------------------------------------------------------
