@@ -30,10 +30,11 @@ core Core;
 
 //---------------------------------------------------------------------------
 // Ctrl+C: clean stop (intermediate files deleted) if the processing handles it, else (or if pressed again) default handling (termination)
-// The termination waits for the end of the rewrite of a file by an edit, if one is in progress (the file is not left half written), except if Ctrl+C is pressed once more
+// POSIX: same for SIGTERM and SIGHUP (e.g. end of the session, terminal closed)
+// The termination waits for the end of the write of a file by an edit (rewrite, or fields changed in place), if one is in progress (the file is not left half written), except if Ctrl+C is pressed once more
 // What must be known about the files written meanwhile (e.g. a file which is not restored) is shown before this termination
 static const char Stop_Message[] = "\nStopping, press Ctrl+C again for terminating now.\n";
-static const char Stop_Wait_Message[] = "\nA file is being written again, terminating when it is done; press Ctrl+C again for terminating now (the file would be damaged, its previous content in the .rawcooked.orig file next to it).\n";
+static const char Stop_Wait_Message[] = "\nA file is being written again, terminating when it is done; press Ctrl+C again for terminating now (the file would be damaged; if it is rewritten, its previous content is in the .rawcooked.orig file next to it).\n";
 #if defined(_WIN32) || defined(_WINDOWS)
 static BOOL WINAPI Stop_Handler(DWORD Type)
 {
@@ -68,8 +69,10 @@ static void Stop_Terminate()
     ExitProcess(STATUS_CONTROL_C_EXIT);
 }
 #else
+static volatile sig_atomic_t Stop_Signal = SIGINT; // The last one, for the termination
 extern "C" void Stop_Handler(int Signal)
 {
+    Stop_Signal = Signal;
     if (Core.Global.Stop_IsHandled && !Core.Global.Stop_Requested.exchange(true))
     {
         if (write(STDERR_FILENO, Stop_Message, sizeof(Stop_Message) - 1) < 0)
@@ -95,8 +98,8 @@ static void Stop_Terminate()
     if (!Messages.empty() && write(STDERR_FILENO, Messages.c_str(), Messages.size()) < 0)
     {
     }
-    signal(SIGINT, SIG_DFL);
-    raise(SIGINT);
+    signal(Stop_Signal, SIG_DFL);
+    raise(Stop_Signal);
 }
 #endif
 
@@ -202,7 +205,14 @@ int main(int argc, const char* argv[])
         Action.sa_handler = Stop_Handler;
         Action.sa_flags = SA_RESTART; // Reads and writes are not interrupted
         sigemptyset(&Action.sa_mask);
-        sigaction(SIGINT, &Action, nullptr);
+        for (const auto Signal : { SIGINT, SIGTERM, SIGHUP })
+            sigaddset(&Action.sa_mask, Signal); // One handler at a time
+        for (const auto Signal : { SIGINT, SIGTERM, SIGHUP })
+        {
+            struct sigaction Previous = {};
+            if (!sigaction(Signal, nullptr, &Previous) && Previous.sa_handler != SIG_IGN) // Kept ignored, e.g. with nohup
+                sigaction(Signal, &Action, nullptr);
+        }
     #endif
 
     #ifdef EMBARC

@@ -85,12 +85,14 @@ typedef function<bool(const string& FileName, const function<bool()>& IsFree)> f
 // File_Critical_Stop(): no such write begins from now (it is refused); true if one is in progress: the caller calls it again later, or returns and File_Critical_AtEnd is called
 // File_Critical_AtEnd: if set (before any write), called from the thread of the last write in progress when it ends after File_Critical_Stop()
 // File_Critical_Messages(): what the callers of the writes say about them (file_critical_hold::Message()), to be shown to the user before the termination; empty if nothing
+// File_Critical_Files(): count of such writes in progress, Name (if not null) gets the file of one of them (e.g. for telling the user what is waited for)
 // Only atomic values are read and written by File_Critical_Stop(), it may be called from a signal handler
 bool File_Critical_Stop();
 extern void (*File_Critical_AtEnd)();
 string File_Critical_Messages();
+size_t File_Critical_Files(string* Name = nullptr);
 // Given to File_Rewrite() or File_Replace(): after the write, the termination still waits until this is deleted, so the caller says first what the user must know about the file
-// (e.g. it is not restored); nothing is held if the write did not begin
+// (e.g. it is not restored); nothing is held if the write did not begin, except if it is refused because of the termination: the caller first deletes what it prepared (e.g. From)
 class file_critical_hold
 {
 public:
@@ -98,6 +100,8 @@ public:
                                 ~file_critical_hold();
     void                        Message(const string& Text); // Kept for File_Critical_Messages(), if the write began
     bool                        IsHeld = false;             // Set by the write
+    bool                        IsBegun = false;            // Set by the write: it began, else it was refused because of the termination
+    string                      Name;                       // Set by the write: its file
 
 private:
                                 file_critical_hold(const file_critical_hold&);
@@ -248,6 +252,11 @@ public:
     int                         Header_Extend(size_t End);
     // Writes the bytes from Begin to End of Data() to the file (needed only if the file is not memory mapped)
     int                         Write(size_t Begin, size_t End);
+    // Writes in place (changes of Data() of a memory map, Write()) which are not cut by the termination of the program asked by the user (see File_Critical_Stop())
+    // Write_Begin(): before the first one, FileName is the name of the file; false if the program is being terminated: nothing must be written
+    // Write_End(): after the last one; if something was written, the modification time of the file is set here (by Close() for writes without Write_Begin())
+    bool                        Write_Begin(const string& FileName);
+    void                        Write_End();
     bool                        IsOpen() { return Private == (decltype(Private))-1 ? false : true; }
     bool                        IsWritable() { return AlsoWrite; } // Opened also for writing
     bool                        IsInUse() { return InUse; } // The last opening failed because the file is used by another program
@@ -301,6 +310,7 @@ private:
     bool                        AlsoWrite = false;
     bool                        InUse = false;
     bool                        IsWritten = false; // Something was written with Write(), see Close()
+    bool                        IsWriting = false; // Between Write_Begin() and Write_End()
     file_state                  State_;
     void*                       Map = nullptr; // Memory map, with the count of its users
     string                      FileName; // Name of the file of the memory map, for its read errors

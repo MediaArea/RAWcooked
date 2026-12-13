@@ -1504,6 +1504,49 @@ int filemap::Write(size_t Begin, size_t End)
 }
 
 //---------------------------------------------------------------------------
+// Writes which are not cut by the termination of the program, see File_Critical_Stop()
+static bool Critical_Enter(const string& Name, const void* Owner = nullptr);
+static void Critical_Leave();
+static void Critical_Leave(const void* Owner);
+
+//---------------------------------------------------------------------------
+bool filemap::Write_Begin(const string& FileName)
+{
+    if (IsWriting)
+        return true;
+    if (!Critical_Enter(FileName, this))
+    {
+        Critical_Leave();
+        return false;
+    }
+    IsWriting = true;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void filemap::Write_End()
+{
+    if (!IsWriting)
+        return;
+
+    // The modification time as Close() sets it, here: before the end of the write
+    if (IsWritten && Private != (decltype(Private))-1)
+    {
+#if defined(_WIN32) || defined(_WINDOWS)
+        FILETIME Now;
+        GetSystemTimeAsFileTime(&Now);
+        SetFileTime(Private, nullptr, nullptr, &Now);
+#else
+        if (Method == method::mmap) // Not after pwrite()
+            futimes(Private, nullptr);
+#endif
+    }
+    IsWritten = false;
+    IsWriting = false;
+    Critical_Leave(this);
+}
+
+//---------------------------------------------------------------------------
 #if defined(_WIN32) || defined(_WINDOWS)
 #else
 #ifdef __GNUC__
@@ -1901,6 +1944,8 @@ void filemap::Header_Buffer_Free()
 //---------------------------------------------------------------------------
 int filemap::Close()
 {
+    Write_End(); // If the caller did not end it
+
     // Written through a memory map: the system may leave the modification time of the file as it is, it is the time of the edit
     #if defined(_WIN32) || defined(_WINDOWS)
     const auto SetTime = IsWritten;
@@ -2571,10 +2616,16 @@ uint64_t File_Run_New()
 static atomic<size_t> Critical_Count{ 0 };
 static atomic<bool> Critical_IsStopped{ false };
 void (*File_Critical_AtEnd)() = nullptr;
+struct critical_file
+{
+    const void*                 Owner; // Of the write, if it is how the write is found at its end (else its name is)
+    string                      Name;
+};
 struct critical_messages
 {
     mutex                       Mutex;
     string                      Text;
+    vector<critical_file>       Files; // Of the writes in progress
 };
 static critical_messages& Critical_Messages()
 {
@@ -2595,43 +2646,106 @@ string File_Critical_Messages()
     return Messages.Text;
 }
 
+size_t File_Critical_Files(string* Name)
+{
+    auto& Messages = Critical_Messages();
+    lock_guard<mutex> Lock(Messages.Mutex);
+    if (Name)
+        *Name = Messages.Files.empty() ? string() : Messages.Files.front().Name;
+    return Messages.Files.size();
+}
+
+// Beginning of a write: counted and listed with its file in one step, File_Critical_Files() never says that there is none while one begins
+// False if the program is being terminated: the write must not begin, it is not listed; it is still counted, up to Critical_Leave() without name
+// The lock is taken for each file edited in place, by all threads: nothing is allocated or freed with it, the write of such a file is found by its owner
+static bool Critical_Enter(const string& Name, const void* Owner)
+{
+    critical_file File{ Owner, Name };
+    auto& Messages = Critical_Messages();
+    lock_guard<mutex> Lock(Messages.Mutex);
+    Critical_Count++; // Before the test, see File_Critical_Stop()
+    if (Critical_IsStopped)
+        return false;
+    Messages.Files.push_back(std::move(File));
+    return true;
+}
+
 // End of a write, or of what its caller says about it
 static void Critical_Leave()
 {
     if (!--Critical_Count && Critical_IsStopped && File_Critical_AtEnd)
         File_Critical_AtEnd();
 }
+static void Critical_Leave(const string* Name, const void* Owner)
+{
+    critical_file Old;
+    {
+        auto& Messages = Critical_Messages();
+        lock_guard<mutex> Lock(Messages.Mutex);
+        const auto File = find_if(Messages.Files.begin(), Messages.Files.end(), [&](const critical_file& File) { return Owner ? File.Owner == Owner : (!File.Owner && File.Name == *Name); });
+        if (File != Messages.Files.end())
+        {
+            Old = std::move(*File);
+            Messages.Files.erase(File);
+        }
+    }
+    Critical_Leave();
+}
+static void Critical_Leave(const string& Name)
+{
+    Critical_Leave(&Name, nullptr);
+}
+static void Critical_Leave(const void* Owner)
+{
+    Critical_Leave(nullptr, Owner);
+}
 
 class critical
 {
 public:
-    critical() { Critical_Count++; IsAllowed = !Critical_IsStopped; if (!IsAllowed) Critical_Leave(); }
-    ~critical() { if (IsAllowed && !IsKept) Critical_Leave(); }
+    explicit critical(const string& Name_) : IsAllowed(Critical_Enter(Name_)), Name(Name_) {}
+    ~critical()
+    {
+        // A write which is not allowed is counted up to here: the program is terminated after what was prepared for the write is deleted (e.g. the copy of the file)
+        if (IsKept)
+            return;
+        if (IsAllowed)
+            Critical_Leave(Name);
+        else
+            Critical_Leave();
+    }
 
-    // The end of the write is the one of the hold, if there is one
+    // The end of the write is the one of the hold, if there is one; also for a write which is not allowed, if its caller has something to delete
     void Keep(file_critical_hold* Hold)
     {
-        if (!IsAllowed || IsKept || !Hold || Hold->IsHeld)
+        if (IsKept || !Hold || Hold->IsHeld)
             return;
         Hold->IsHeld = true;
+        Hold->IsBegun = IsAllowed;
+        Hold->Name = Name;
         IsKept = true;
     }
 
     bool                        IsAllowed; // False: the program is being terminated, the write must not begin
 
 private:
+    const string&               Name; // File of the write
     bool                        IsKept = false;
 };
 
 file_critical_hold::~file_critical_hold()
 {
-    if (IsHeld)
+    if (!IsHeld)
+        return;
+    if (IsBegun)
+        Critical_Leave(Name);
+    else
         Critical_Leave();
 }
 
 void file_critical_hold::Message(const string& Text)
 {
-    if (!IsHeld)
+    if (!IsBegun)
         return;
     auto& Messages = Critical_Messages();
     lock_guard<mutex> Lock(Messages.Mutex);
@@ -3172,7 +3286,7 @@ rewrite File_Rewrite(const string& FileName, const string& Temp_Name, const stri
 
     // From now up to the end, not cut by the termination of the program asked by the user
     // The copy gets the name of the backup only now: a backup is always complete, and it is there only while the file is written
-    critical Critical;
+    critical Critical(FileName);
     if (!Critical.IsAllowed)
     {
         Backup.Delete();
@@ -3376,10 +3490,11 @@ file_replace File_Replace(const string& From, const string& To, const file_state
         DWORD Error;
         {
             // Not cut by the termination of the program asked by the user
-            critical Critical;
+            critical Critical(To);
             if (!Critical.IsAllowed)
             {
                 Backup_DeleteIfEmpty(Backup_W);
+                Critical.Keep(Hold); // The caller deletes From before the termination
                 return file_replace::NotDone;
             }
             if (IsStopped && IsStopped())

@@ -2742,6 +2742,19 @@ void dpx::Edit()
     if (HasChange && FileMap && FileMap->Edit_IsDone(Links_Edit.Run))
         return Fail(undecodable::EditLinkValue);
 
+    // From the first write in the file to the last one, with its modification time: not cut by the termination of the program asked by the user, not begun during it
+    struct write_guard {
+        filemap* FileMap;
+        ~write_guard() { if (FileMap) FileMap->Write_End(); }
+    } Write_Guard{ nullptr };
+    if (HasChange && FileMap) {
+        if (!FileMap->Write_Begin(FilePath ? *FilePath : FileName)) {
+            Edit_IsStopped = true;
+            return;
+        }
+        Write_Guard.FileMap = FileMap;
+    }
+
     size_t Changed_Begin = (size_t)-1;
     size_t Changed_End = 0;
     for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile, (const map<unsigned, buffer>*)&Lengths }) {
