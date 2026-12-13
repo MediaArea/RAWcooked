@@ -110,6 +110,7 @@ private:
     size_t Cluster_Level = (size_t)-1;
     size_t Cluster_Offset = (size_t)-1;
     size_t Element_Begin_Offset;
+    bool Element_IsTruncated = false; // Content of the current element not complete (truncated or corrupted file, the error is reported)
     bool Decoding_IsInit = false; // Init done at the first Cluster, else at the end of the parsing (no Cluster)
     bool Decoding_Init();
 
@@ -269,7 +270,7 @@ private:
 
     //Utils
     void                        ProcessBlock();
-    void                        Uncompress(buffer& Buffer);
+    bool                        Uncompress(buffer& Buffer); // true if not readable
     void                        Segment_Attachments_AttachedFile_FileData_RawCookedxxx_yyy(reversibility::element Element, type Type);
     void                        Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem(file_metadata::field Field, type Type);
     void                        AttachedFile_Write(const string& Name, const buffer_view& Content, bool IsEmpty = false); // Writes or checks the file of an attachment, with its file system metadata if known
