@@ -86,7 +86,12 @@ public:
 
     // Rule sets about the metadata: an option each, in the order of the rule sets of the library (a rule set activates the ones before it)
     static QStringList          RuleSets_Names(); // Names of their options
-    int                         RuleSets() const; // The active ones, a bit per rule set (1 << position), with the ones they activate
+    int                         RuleSets() const; // The active ones, a bit per rule set (1 << position), with the ones they activate; and a bit per active exception to their rules (1 << (RuleExceptions_Shift + position))
+
+    // Exceptions to the rules of a rule set: an option each, in the order of the exceptions of the library; an exception is active with its rule set only
+    static const int            RuleExceptions_Shift = 8;
+    static QStringList          RuleExceptions_Names(); // Names of their options
+    static int                  RuleException_RuleSet(int Exception); // Position of the rule set of the exception
 
     // Values
     QString                     Value(const QString& Name, bool WithTemporary = true) const; // If not set: the value the preset gives, else the default value. WithTemporary: the temporary value if there is one, else the one of the preferences

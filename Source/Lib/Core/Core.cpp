@@ -175,12 +175,15 @@ int Help_Rules() {
         Parser->ListRules_Help();
         delete Parser;
     }
+    cout << "\nExceptions to the rules of a rule set, with the option activating each one:\n";
+    for (uint8_t i = 0; i < RuleException_Max; i++)
+        cout << "  " << RuleSet_Name(RuleException_RuleSet((rule_exception)i)) << " (" << RuleException_Option((rule_exception)i) << "):\n    " << RuleException_Description((rule_exception)i) << '\n';
 
     return ReturnValue_OK;
 }
 
 //---------------------------------------------------------------------------
-bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File, const shared_ptr<const custom_rules>& Custom)
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File, const shared_ptr<const custom_rules>& Custom, rule_exceptions Exceptions)
 {
     if (ParserCode >= Uncompressed_Max)
         return false;
@@ -189,6 +192,7 @@ bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value
         return false;
     if (Custom && (RuleSets & (1 << RuleSet_Custom)))
         Parser->SetCustomRules(Custom);
+    Parser->RuleExceptions = Exceptions;
     auto IsViolated = Parser->CheckRule(Name, Value, RuleSets, Rule, File);
     delete Parser;
     return IsViolated;
@@ -871,6 +875,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     const auto RuleSets = Global.RuleSets_CollectAll ? (rule_sets)(RuleSets_All | Global.RuleSets) : (rule_sets)(Global.RuleSets | (Core.Reports ? Core.Reports->RuleSets : 0)); // Also the rule sets of the report
     if (Global.CustomRules)
         SingleFile.SetCustomRules(Global.CustomRules); // Also for the edits
+    SingleFile.RuleExceptions = Global.RuleExceptions;
     if (RuleSets)
     {
         vector<metadata_rule> List;

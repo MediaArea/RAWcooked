@@ -1920,7 +1920,7 @@ QString GUI_Job::Rules_Check(const QString& Flavor, const QString& Field, const 
         if (Format != QLatin1String(ParserName((parser)i)))
             continue;
         metadata_rule Rule;
-        if (!Rules_CheckValue((parser)i, ToLocal(Field), ToLocal(Value), (rule_sets)(RuleSets & RuleSets_All), Rule))
+        if (!Rules_CheckValue((parser)i, ToLocal(Field), ToLocal(Value), (rule_sets)(RuleSets & RuleSets_All), Rule, nullptr, nullptr, (rule_exceptions)(RuleSets >> RuleExceptions_Shift)))
             break;
         if (RuleSet)
             *RuleSet = Rule.RuleSet;

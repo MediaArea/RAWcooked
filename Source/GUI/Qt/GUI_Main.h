@@ -104,6 +104,7 @@ public Q_SLOTS:
     void                        OnMenu_View_Log();
     void                        OnMenu_Options_Preferences();
     void                        OnMenu_Options_Temporary_Rules(int RuleSet, bool IsChecked);
+    void                        OnMenu_Options_Temporary_RuleException(int Exception, bool IsChecked);
     void                        OnMenu_Options_License();
     void                        OnMenu_Help_Help();
     void                        OnMenu_Help_About();
@@ -158,6 +159,7 @@ private:
     QMenu*                      Menu_Options_Temporary;
     QMenu*                      Menu_Options_Temporary_Rules;
     std::vector<QAction*>       Menu_Options_Temporary_Rules_List; // A rule set each, in the order of the rule sets
+    std::vector<QAction*>       Menu_Options_Temporary_Rules_Exceptions; // An exception to the rules each, in the order of the exceptions
     void                        Menu_Options_Temporary_Update(); // The items show the options as they are used
     QAction*                    Menu_Options_License;
     QMenu*                      Menu_Help;

@@ -48,6 +48,8 @@
 #endif
 //---------------------------------------------------------------------------
 
+static_assert(GUI_Options::RuleExceptions_Shift == GUI_Job::RuleExceptions_Shift, "Exceptions to the rules: same bits in the options and in the check of a value");
+
 //***************************************************************************
 // Helpers
 //***************************************************************************
@@ -893,6 +895,9 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Options_Preferences, !Busy, Running);
     for (QAction* Action : Menu_Options_Temporary_Rules_List)
         Menu_Enable(Action, !Busy, Running);
+    for (size_t i = 0; i < Menu_Options_Temporary_Rules_Exceptions.size(); i++)
+        if (QAction* Action = Menu_Options_Temporary_Rules_Exceptions[i])
+            Menu_Enable(Action, !Busy && (Options.RuleSets() & (1 << GUI_Options::RuleException_RuleSet((int)i))), Busy ? Running : tr("The rule set of this exception is not active"));
     Menu_Enable(Menu_Options_License, !Busy, Running);
     Menu_Enable(Menu_Help_Help, !Busy, Running);
     Menu_Enable(Menu_Help_About, !Busy, Running);

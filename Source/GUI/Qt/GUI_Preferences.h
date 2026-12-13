@@ -11,6 +11,7 @@
 
 //---------------------------------------------------------------------------
 #include <QDialog>
+#include <utility>
 #include <vector>
 class GUI_Options;
 struct gui_option;
@@ -49,6 +50,7 @@ private:
     std::vector<QWidget*>       Widgets;        // Widget with the value of each option, in the order of the options
     std::vector<int>            Widgets_Page;   // Tab of each option
     std::vector<QCheckBox*>     RuleSets_Widgets; // Check box of each rule set, in the order of the rule sets
+    std::vector<std::pair<QCheckBox*, QCheckBox*>> RuleExceptions_Widgets; // Check box of each exception to the rules, with the one of its rule set
     void                        Create();
     void                        RuleSets_Cascade(int RuleSet, bool IsChecked); // A rule set is checked with the ones it activates, unchecked with the ones activating it
 

@@ -68,6 +68,7 @@ public:
     bitset<Action_Max>          Actions;
     rule_sets                   RuleSets = 0; // Rule sets about the metadata checked during the analysis of the files (--rules-...), with the rule sets they activate; their violations are shown after the analysis
     shared_ptr<const custom_rules> CustomRules; // Rules of the custom rule set (--rules-file)
+    rule_exceptions             RuleExceptions = 0; // Exceptions to the rules of the rule sets (--rules-...-allow-...), an exception has no effect without its rule set
     bool                        Metadata_Show = false; // The summary of the metadata of each track is shown after the analysis of the files (--metadata)
     // Reports written during the analysis of the files, a report without name has a default name from the first input
     bool                        MetadataReport = false; // Metadata of each file (--metadata-report)
@@ -161,6 +162,7 @@ public:
     int SetEdit(const char* Value);
     int SetEditFile(const char* FileName); // Edits of a file (see Edits_Load()), an edit of a later file or of SetEdit() replaces the one of the file having the same key
     int SetRuleSet(rule_set RuleSet, bool Value);
+    int SetRuleException(rule_exception Exception, bool Value);
     int SetRulesFile(const char* FileName); // Rules of the user (see Rules_Load()), they are the custom rule set, which is activated; a later file replaces the previous one
     int SetMetadataShow(bool Value);
     int SetMetadataReport(bool Value);

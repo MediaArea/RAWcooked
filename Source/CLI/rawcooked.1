@@ -250,6 +250,22 @@ Same for the rules of --rules-fadgi-r.
 .B --no-rules-fadgi-o
 Same for the rules of --rules-fadgi-o.
 .TP
+.B --rules-fadgi-sr-allow-smpte-date
+Exception to the rules of --rules-fadgi-sr: a date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted in Creation date/time. No effect without --rules-fadgi-sr.
+.TP
+.B --rules-fadgi-r-allow-smpte-date
+Exception to the rules of --rules-fadgi-r: same for Source image date/time. No effect without --rules-fadgi-r.
+.TP
+.B --no-rules-fadgi-sr-allow-smpte-date
+No exception to the rules of --rules-fadgi-sr (see above).
+.br
+This is default.
+.TP
+.B --no-rules-fadgi-r-allow-smpte-date
+No exception to the rules of --rules-fadgi-r (see above).
+.br
+This is default.
+.TP
 .B --rules-file \fIvalue\fR
 Same with the rules of the JSON file \fIvalue\fR, as their own rule set (Custom, or the "Name" of the file), without the other rule sets. Format of the file (the one of the conformance input of embARC):
 .br

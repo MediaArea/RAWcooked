@@ -606,6 +606,27 @@ int global::SetRuleSet(rule_set RuleSet, bool Value)
 }
 
 //---------------------------------------------------------------------------
+int global::SetRuleException(rule_exception Exception, bool Value)
+{
+    if (Exception < RuleException_Max)
+        RuleExceptions = (rule_exceptions)(Value ? RuleExceptions | (1 << Exception) : RuleExceptions & ~(1 << Exception));
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+// Exception of a --rules-...-allow-... option (Value is true) or of a --no-rules-...-allow-... option (Value is false), RuleException_Max if it is not such an option
+static rule_exception RuleException_FromOption(const char* Option, bool& Value)
+{
+    if (strncmp(Option, "--", 2))
+        return RuleException_Max;
+    Value = strncmp(Option, "--no-", 5) != 0;
+    for (uint8_t i = 0; i < RuleException_Max; i++)
+        if (!strcmp(Option + (Value ? 2 : 5), RuleException_Option((rule_exception)i) + 2))
+            return (rule_exception)i;
+    return RuleException_Max;
+}
+
+//---------------------------------------------------------------------------
 int global::SetRulesFile(const char* FileName)
 {
     auto Rules = make_shared<custom_rules>();
@@ -1581,6 +1602,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (i + 1 == argc)
                 return Error_Missing(argv[i]);
             int Value = SetRulesFile(argv[++i]);
+            if (Value)
+                return Value;
+        }
+        else if (RuleException_FromOption(argv[i], RuleSet_Value) != RuleException_Max)
+        {
+            int Value = SetRuleException(RuleException_FromOption(argv[i], RuleSet_Value), RuleSet_Value);
             if (Value)
                 return Value;
         }

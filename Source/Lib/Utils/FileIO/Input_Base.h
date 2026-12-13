@@ -117,6 +117,19 @@ const char* RuleSet_Option(rule_set RuleSet); // Option of the command line acti
 rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value); // RuleSets with a rule set activated, and the rule sets it activates (FADGI-O activates FADGI-R, which activates FADGI-SR, which activates SMPTE-C), or with a rule set deactivated, and the rule sets activating it; the custom rule set changes alone
 
 //---------------------------------------------------------------------------
+// Exceptions to the rules of a rule set: values accepted although a rule of the rule set refuses them
+enum rule_exception : uint8_t
+{
+    RuleException_FADGI_SR_SmpteDate,   // Creation date/time: date and time in the form of the format (DPX: yyyy:mm:dd:hh:mm:ssLTZ)
+    RuleException_FADGI_R_SmpteDate,    // Source image date/time: same
+    RuleException_Max
+};
+typedef uint8_t rule_exceptions; // A bit per exception (1 << rule_exception)
+rule_set RuleException_RuleSet(rule_exception Exception); // Rule set having the rule, the exception has no effect without it
+const char* RuleException_Option(rule_exception Exception); // Option of the command line activating the exception, e.g. --rules-fadgi-sr-allow-smpte-date
+const char* RuleException_Description(rule_exception Exception); // What is accepted
+
+//---------------------------------------------------------------------------
 // Rules of the user about metadata fields, they are the custom rule set
 struct custom_rule
 {
@@ -303,6 +316,7 @@ public:
     void                        ListMetadata(vector<metadata_field>& Fields); // Fields of the format, same list for all files
     static size_t               ListMetadata_CommonCount(); // Count of fields of ListMetadata() which are common to all formats (the first ones), a format having no field of its own has only them
     void                        SetCustomRules(const shared_ptr<const custom_rules>& Rules); // Rules of the user, they are the custom rule set of ListRules(), CheckRules() and CheckRule(); only the rules about a field of the format are used
+    rule_exceptions             RuleExceptions = 0; // Exceptions to the rules, for CheckRules(), CheckRule() and the edits
     void                        ListRules(vector<metadata_rule>& Rules); // Rules of the format about the fields of ListMetadata(), same list for all files, sorted by rule set then by field, then the custom rules; empty if the format has no rule
     void                        CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations); // Rules of these rule sets violated by a file having these values (from GetMetadata()): their positions in the list of ListRules(), sorted; only the values and File are used, so it is usable from any thread for any file of the format
     bool                        CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr); // True if this value of the field having this name (as for an edit) violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set); rules about the file are checked only with what is known in File; a rule about a field of an image element is checked whatever the count of image elements; no file is needed

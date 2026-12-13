@@ -66,8 +66,8 @@ int Help_Rules(); // List of the rules about the metadata of all formats, per ru
 //---------------------------------------------------------------------------
 // True if this value of a field (name as for an edit) of a format violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set)
 // No file is needed (e.g. value of an edit, of a template, or typed in a user interface); rules about the file (its name, its size) are checked only with what is known in File
-// Custom: rules of the user, checked if their rule set is in RuleSets
-bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr, const shared_ptr<const custom_rules>& Custom = nullptr);
+// Custom: rules of the user, checked if their rule set is in RuleSets; Exceptions: exceptions to the rules
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr, const shared_ptr<const custom_rules>& Custom = nullptr, rule_exceptions Exceptions = 0);
 
 //---------------------------------------------------------------------------
 // Rules of the user from a JSON text (--rules-file), in the format of the conformance input of embARC:

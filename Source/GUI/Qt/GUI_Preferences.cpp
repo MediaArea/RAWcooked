@@ -202,6 +202,7 @@ void GUI_Preferences::Create()
     std::vector<QGridLayout*> Grids;
     std::vector<int> Rows;
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
     RuleSets_Widgets.assign((size_t)RuleSets.size(), nullptr);
     for (size_t Pos = 0; Pos < List_Count; Pos++)
     {
@@ -250,11 +251,30 @@ void GUI_Preferences::Create()
         const QString Placeholder = Option.Placeholder ? GUI_Options::tr(Option.Placeholder) : QString(); // An empty field says what it stands for
         const QStringList Parts = GUI_Options::Values_Parts(Option);
         QWidget* Widget = nullptr;
+        int Indent = 0; // Of the option under another one
         if (Option.Type == gui_option::Type_Bool)
         {
             QCheckBox* CheckBox = new QCheckBox(GUI_Options::tr(Option.Label));
-            Grid->addWidget(CheckBox, Row, 0, 1, 2);
             Widget = CheckBox;
+
+            // An exception to the rules of a rule set is under it, and has no effect without it
+            QCheckBox* Exception_RuleSet = nullptr;
+            const int Exception = (int)RuleExceptions.indexOf(QLatin1String(Option.Name));
+            if (Exception >= 0 && GUI_Options::RuleException_RuleSet(Exception) >= 0 && GUI_Options::RuleException_RuleSet(Exception) < (int)RuleSets_Widgets.size())
+                Exception_RuleSet = RuleSets_Widgets[GUI_Options::RuleException_RuleSet(Exception)];
+            if (Exception_RuleSet)
+            {
+                QHBoxLayout* Layout = new QHBoxLayout();
+                Layout->setContentsMargins(Help_Indent, 0, 0, 0);
+                Layout->addWidget(CheckBox);
+                Grid->addLayout(Layout, Row, 0, 1, 2);
+                CheckBox->setEnabled(Exception_RuleSet->isChecked());
+                connect(Exception_RuleSet, &QCheckBox::toggled, CheckBox, &QWidget::setEnabled);
+                RuleExceptions_Widgets.push_back(std::make_pair(CheckBox, Exception_RuleSet));
+                Indent = Help_Indent;
+            }
+            else
+                Grid->addWidget(CheckBox, Row, 0, 1, 2);
 
             // A rule set is not active without the ones before it
             const int RuleSet = (int)RuleSets.indexOf(QLatin1String(Option.Name));
@@ -359,7 +379,7 @@ void GUI_Preferences::Create()
             if (Font.pointSizeF() > 8)
                 Font.setPointSizeF(qMax(8.0, Font.pointSizeF() * 0.9)); // Smaller, as long as it stays readable
             Label->setFont(Font);
-            Label->setContentsMargins(Help_Indent, 0, 0, Help_Indent / 2);
+            Label->setContentsMargins(Indent + Help_Indent, 0, 0, Help_Indent / 2);
             Grid->addWidget(Label, Row, 0, 1, 2);
             Row++;
         }
@@ -455,4 +475,8 @@ void GUI_Preferences::Preset_Apply(bool SetValues)
                 Model->item(i)->setEnabled(Values.isEmpty() || Values.contains(ComboBox->itemData(i).toString()));
         }
     }
+
+    // An exception to the rules can not be chosen without its rule set
+    for (const std::pair<QCheckBox*, QCheckBox*>& Exception : RuleExceptions_Widgets)
+        Exception.first->setEnabled(Exception.second->isChecked());
 }

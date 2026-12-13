@@ -1106,6 +1106,39 @@ static bool Rule_IsDateTime(const string& Text)
 }
 
 //---------------------------------------------------------------------------
+// Date and time of the format: yyyy:mm:dd:hh:mm:ss, which may be followed by the time zone (with or without : before it): Z, a difference with UTC (+hh, +hhmm, +hh:mm, or with -) or letters
+static bool Rule_IsSmpteDateTime(const string& Text)
+{
+    size_t Pos = 0;
+    if (!Rule_Number(Text, Pos, 4, 0, 9999) || Pos == Text.size() || Text[Pos++] != ':'
+     || !Rule_Number(Text, Pos, 2, 1, 12) || Pos == Text.size() || Text[Pos++] != ':'
+     || !Rule_Number(Text, Pos, 2, 1, 31) || Pos == Text.size() || Text[Pos++] != ':'
+     || !Rule_Number(Text, Pos, 2, 0, 23) || Pos == Text.size() || Text[Pos++] != ':'
+     || !Rule_Number(Text, Pos, 2, 0, 59) || Pos == Text.size() || Text[Pos++] != ':'
+     || !Rule_Number(Text, Pos, 2, 0, 60))
+        return false;
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos] == ':' && ++Pos == Text.size())
+        return false;
+    if (Text[Pos] == '+' || Text[Pos] == '-')
+    {
+        Pos++;
+        if (!Rule_Number(Text, Pos, 2, 0, 23))
+            return false;
+        if (Pos == Text.size())
+            return true;
+        if (Text[Pos] == ':')
+            Pos++;
+        return Rule_Number(Text, Pos, 2, 0, 59) && Pos == Text.size();
+    }
+    for (; Pos < Text.size(); Pos++)
+        if ((Text[Pos] < 'A' || Text[Pos] > 'Z') && (Text[Pos] < 'a' || Text[Pos] > 'z'))
+            return false;
+    return true;
+}
+
+//---------------------------------------------------------------------------
 // An identifier, or items "identifier, type, comment" (the comment may have other commas or be empty) separated by "; "
 static bool Rule_IsProjectName(const string& Text)
 {
@@ -1138,7 +1171,7 @@ static bool Rule_IsSpace(char Char)
 //---------------------------------------------------------------------------
 // True if the value of a field (as in the metadata, empty if the field is not set) violates the rule
 // Rules about the file are not violated if what they need about the file is not known
-static bool Rule_IsViolated(const rule_list& Rule, const string& Value, const rule_file* File)
+static bool Rule_IsViolated(const rule_list& Rule, const string& Value, const rule_file* File, rule_exceptions Exceptions)
 {
     switch (Rule.Kind)
     {
@@ -1181,6 +1214,8 @@ static bool Rule_IsViolated(const rule_list& Rule, const string& Value, const ru
                 return false;
         return true;
     case Rule_DateTime:
+        if ((Exceptions & (1 << (Rule.RuleSet == RuleSet_FADGI_SR ? RuleException_FADGI_SR_SmpteDate : RuleException_FADGI_R_SmpteDate))) && Rule_IsSmpteDateTime(Value))
+            return false;
         return !Rule_IsDateTime(Value);
     case Rule_Creator:
     {
@@ -1258,7 +1293,7 @@ void dpx::CheckRulesParser(const vector<string>& Values, size_t Fields_Offset, c
         const auto& Item = Items.Items[i];
         if (!(RuleSets & (1 << Item.Info->RuleSet)) || Item.Element > ElementCount || Fields_Offset + Item.Field >= Values.size())
             continue;
-        if (Rule_IsViolated(*Item.Info, Values[Fields_Offset + Item.Field], &File))
+        if (Rule_IsViolated(*Item.Info, Values[Fields_Offset + Item.Field], &File, RuleExceptions))
             Violations.push_back((uint16_t)i);
     }
 }
@@ -1279,7 +1314,7 @@ bool dpx::CheckRuleParser(const string& Name, const string& Value, rule_sets Rul
     }
 
     for (const auto& Item : Rules().Items)
-        if (Item.Field == Field && (RuleSets & (1 << Item.Info->RuleSet)) && Rule_IsViolated(*Item.Info, Value, File))
+        if (Item.Field == Field && (RuleSets & (1 << Item.Info->RuleSet)) && Rule_IsViolated(*Item.Info, Value, File, RuleExceptions))
         {
             Rule = { Fields_Offset + Item.Field, Item.Info->RuleSet, Rule_Flags(*Item.Info), Item.Info->Message };
             return true;

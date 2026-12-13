@@ -118,6 +118,8 @@ public:
     static QString              RuleSet_Name(int RuleSet); // e.g. FADGI-SR
     // What is expected by the first rule of these rule sets which this value of a field (name as for an edit) violates, empty if none; RuleSet then gets the rule set of this rule
     // Flavor: the one of the track of the field, for its format. Rules about a file (its name, its size) are not checked. May be called while a job is running
+    // RuleSets has also the exceptions to the rules, in the order of the library, a bit per exception (1 << (RuleExceptions_Shift + position))
+    static const int            RuleExceptions_Shift = 8;
     static QString              Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet = nullptr);
     static QString              RuleSet_Option(int RuleSet); // e.g. --rules-fadgi-sr
 

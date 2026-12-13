@@ -349,6 +349,8 @@ void GUI_Main::Menu_Create()
     Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this instance only)"), this);
     Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    Menu_Options_Temporary_Rules_Exceptions.assign((size_t)RuleExceptions.size(), nullptr);
     for (int i = 0; i < RuleSets.size(); i++)
     {
         QAction* Action = new QAction(GUI_Options::Label(RuleSets[i]), this);
@@ -358,6 +360,20 @@ void GUI_Main::Menu_Create()
         connect(Action, &QAction::triggered, this, [this, i](bool IsChecked) { OnMenu_Options_Temporary_Rules(i, IsChecked); });
         Menu_Options_Temporary_Rules->addAction(Action);
         Menu_Options_Temporary_Rules_List.push_back(Action);
+
+        // Exceptions to the rules of the rule set, under it
+        for (int j = 0; j < RuleExceptions.size(); j++)
+        {
+            if (GUI_Options::RuleException_RuleSet(j) != i)
+                continue;
+            QAction* Exception = new QAction(QStringLiteral("      ") + GUI_Options::Label(RuleExceptions[j]), this);
+            Exception->setCheckable(true);
+            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed: the preferences are not changed"));
+            Exception->setMenuRole(QAction::NoRole);
+            connect(Exception, &QAction::triggered, this, [this, j](bool IsChecked) { OnMenu_Options_Temporary_RuleException(j, IsChecked); });
+            Menu_Options_Temporary_Rules->addAction(Exception);
+            Menu_Options_Temporary_Rules_Exceptions[(size_t)j] = Exception;
+        }
     }
     Menu_Options_Temporary_Update();
 
@@ -399,6 +415,10 @@ void GUI_Main::Menu_Options_Temporary_Update()
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
     for (int i = 0; i < RuleSets.size() && i < (int)Menu_Options_Temporary_Rules_List.size(); i++)
         Menu_Options_Temporary_Rules_List[i]->setChecked(Options.Value(RuleSets[i]) == QLatin1String("1"));
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    for (int i = 0; i < RuleExceptions.size() && i < (int)Menu_Options_Temporary_Rules_Exceptions.size(); i++)
+        if (Menu_Options_Temporary_Rules_Exceptions[(size_t)i])
+            Menu_Options_Temporary_Rules_Exceptions[(size_t)i]->setChecked(Options.Value(RuleExceptions[i]) == QLatin1String("1"));
 }
 
 //---------------------------------------------------------------------------
@@ -760,6 +780,7 @@ void GUI_Main::OnMenu_Options_Preferences()
     Encodings_Start();
     //The saved preferences replace the temporary ones. The violations of all the rule sets are known: no new analysis for them
     Menu_Options_Temporary_Update();
+    Menu_Update(); // The exceptions of a rule set are available with it
     if (Options.RuleSets() != RuleSets_Before)
         Metadata->Refresh();
 
@@ -783,9 +804,29 @@ void GUI_Main::OnMenu_Options_Temporary_Rules(int RuleSet, bool IsChecked)
         if (i == RuleSet || (IsChecked ? i < RuleSet : i > RuleSet))
             Options.Value_Temporary_Set(RuleSets[i], IsChecked ? QStringLiteral("1") : QStringLiteral("0"));
     Menu_Options_Temporary_Update();
+    Menu_Update(); // The exceptions of a rule set are available with it
 
     //The violations of all the rule sets are known: no new analysis
     Metadata->Refresh();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Options_Temporary_RuleException(int Exception, bool IsChecked)
+{
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    if (!Action_Begin() || Exception < 0 || Exception >= RuleExceptions.size())
+    {
+        Menu_Options_Temporary_Update(); // Not changed
+        return;
+    }
+
+    Options.Value_Temporary_Set(RuleExceptions[Exception], IsChecked ? QStringLiteral("1") : QStringLiteral("0"));
+    Menu_Options_Temporary_Update();
+
+    //The values typed from now are checked with it; the violations of the open packages are the ones of their analysis
+    Metadata->Refresh();
+    if (!Packages.empty())
+        Status_Set(tr("Analysis options changed: use Actions > Analyze again to apply them to the open packages"));
 }
 
 //---------------------------------------------------------------------------

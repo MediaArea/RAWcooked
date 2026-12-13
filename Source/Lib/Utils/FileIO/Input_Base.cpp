@@ -310,6 +310,7 @@ void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
     RAWcooked = Parser.RAWcooked;
     Track_FileCount = Parser.Track_FileCount;
     Edits_RuleSets = Parser.Edits_RuleSets;
+    RuleExceptions = Parser.RuleExceptions;
     CustomRules = Parser.CustomRules;
     CustomRules_Fields = Parser.CustomRules_Fields;
     CustomRules_Offset = Parser.CustomRules_Offset;
@@ -555,6 +556,38 @@ rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value)
     if (Value)
         return (rule_sets)(RuleSets | (((rule_sets)1 << (RuleSet + 1)) - 1));
     return (rule_sets)(RuleSets & ((((rule_sets)1 << RuleSet) - 1) | ~RuleSets_All));
+}
+
+//---------------------------------------------------------------------------
+struct rule_exception_info
+{
+    rule_set                    RuleSet;
+    const char*                 Option;
+    const char*                 Description;
+};
+static const rule_exception_info RuleException_Infos[] =
+{
+    { RuleSet_FADGI_SR, "--rules-fadgi-sr-allow-smpte-date", "Creation date/time: SMPTE date and time (yyyy:mm:dd:hh:mm:ssLTZ) also accepted" },
+    { RuleSet_FADGI_R,  "--rules-fadgi-r-allow-smpte-date",  "Source image date/time: SMPTE date and time (yyyy:mm:dd:hh:mm:ssLTZ) also accepted" },
+};
+static_assert(RuleException_Max == sizeof(RuleException_Infos) / sizeof(rule_exception_info), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+rule_set RuleException_RuleSet(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].RuleSet : RuleSet_Max;
+}
+
+//---------------------------------------------------------------------------
+const char* RuleException_Option(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].Option : "";
+}
+
+//---------------------------------------------------------------------------
+const char* RuleException_Description(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].Description : "";
 }
 
 //---------------------------------------------------------------------------

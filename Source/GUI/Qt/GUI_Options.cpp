@@ -475,6 +475,16 @@ static const gui_option Options_List[] =
         "--rules-fadgi-sr|",
         "0", M, nullptr,
     },
+    // Exceptions to the rules of a rule set are after it. Also given to an analysis: the violations depend on them
+    {
+        "RulesFadgiSrAllowSmpteDate", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "Allow SMPTE date format in Creation date/time (--rules-fadgi-sr-allow-smpte-date)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "A date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted. "
+        "The open packages must be analyzed again after a change."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-sr-allow-smpte-date|",
+        "0", A | M, nullptr,
+    },
     {
         "RulesFadgiR", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "FADGI recommended (--rules-fadgi-r)"),
         QT_TRANSLATE_NOOP("GUI_Options",
@@ -483,6 +493,15 @@ static const gui_option Options_List[] =
         gui_option::Type_Bool,
         "--rules-fadgi-r|",
         "0", M, nullptr,
+    },
+    {
+        "RulesFadgiRAllowSmpteDate", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "Allow SMPTE date format in Source image date/time (--rules-fadgi-r-allow-smpte-date)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "A date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted. "
+        "The open packages must be analyzed again after a change."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-r-allow-smpte-date|",
+        "0", A | M, nullptr,
     },
     {
         "RulesFadgiO", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "FADGI optional (--rules-fadgi-o)"),
@@ -570,6 +589,19 @@ static const char* const RuleSets_List[] =
     "RulesFadgiSr",
     "RulesFadgiR",
     "RulesFadgiO",
+};
+
+//---------------------------------------------------------------------------
+// Options of the exceptions to the rules, in the order of the exceptions of the library, with the position of their rule set
+struct rule_exception_option
+{
+    const char*                 Name;
+    int                         RuleSet;
+};
+static const rule_exception_option RuleExceptions_List[] =
+{
+    { "RulesFadgiSrAllowSmpteDate", 1 },
+    { "RulesFadgiRAllowSmpteDate",  2 },
 };
 
 //***************************************************************************
@@ -816,7 +848,8 @@ QString GUI_Options::Group_Help(const char* Group)
         return tr("Rule sets about the metadata of DPX files. "
                   "The Metadata view marks the fields violating the active rule sets, with the count of files in violation, "
                   "and a value violating them is refused when a field is edited. "
-                  "The files are checked against all the rule sets when they are opened: no new analysis is needed after a change here.");
+                  "The files are checked against all the rule sets when they are opened: no new analysis is needed after a change of rule set here. "
+                  "An exception (Allow...) accepts values its rule set refuses.");
     return QString();
 }
 
@@ -827,6 +860,21 @@ QStringList GUI_Options::RuleSets_Names()
     for (const char* const Name : RuleSets_List)
         List += QLatin1String(Name);
     return List;
+}
+
+//---------------------------------------------------------------------------
+QStringList GUI_Options::RuleExceptions_Names()
+{
+    QStringList List;
+    for (const rule_exception_option& Exception : RuleExceptions_List)
+        List += QLatin1String(Exception.Name);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+int GUI_Options::RuleException_RuleSet(int Exception)
+{
+    return Exception >= 0 && Exception < (int)(sizeof(RuleExceptions_List) / sizeof(*RuleExceptions_List)) ? RuleExceptions_List[Exception].RuleSet : -1;
 }
 
 //***************************************************************************
@@ -955,6 +1003,11 @@ int GUI_Options::RuleSets() const
         if (IsActive)
             Result |= 1 << i;
     }
+
+    // Exceptions to the rules of the active rule sets
+    for (int i = 0; i < (int)(sizeof(RuleExceptions_List) / sizeof(*RuleExceptions_List)); i++)
+        if ((Result & (1 << RuleExceptions_List[i].RuleSet)) && Value(QLatin1String(RuleExceptions_List[i].Name)) == QLatin1String("1"))
+            Result |= 1 << (RuleExceptions_Shift + i);
     return Result;
 }
 
