@@ -23,6 +23,7 @@ using namespace std;
 //---------------------------------------------------------------------------
 struct parse_info;
 struct track_analysis;
+class reports;
 
 //---------------------------------------------------------------------------
 class core
@@ -44,6 +45,9 @@ private:
 
     // Reversibility data, after Global (so destroyed before it): it has pointers to members of Global
     rawcooked                   RAWcooked;
+
+    // Reports written during the analysis of the files, if requested
+    shared_ptr<reports>         Reports;
 
     // Parsing of the inputs
     bool                        ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding = false);

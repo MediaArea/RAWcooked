@@ -66,6 +66,15 @@ public:
     bool                        ShowStats = false;
     bitset<Action_Max>          Actions;
     rule_sets                   RuleSets = 0; // Rule sets about the metadata checked during the analysis of the files (--rules-...), with the rule sets they activate; their violations are shown after the analysis
+    bool                        Metadata_Show = false; // The summary of the metadata of each track is shown after the analysis of the files (--metadata)
+    // Reports written during the analysis of the files, a report without name has a default name from the first input
+    bool                        MetadataReport = false; // Metadata of each file (--metadata-report)
+    bool                        RulesReport = false; // Rules violated by each file, for the rule sets of RuleSets, all rule sets if none (--rules-report)
+    bool                        SequenceReport = false; // Issues in the numbering of the files of each track (--sequence-report)
+    bool                        SequenceReport_Full = false; // All issues, else the first one per column and track (--sequence-report-full)
+    string                      MetadataReport_FileName; // JSON if the name ends with .json, else CSV
+    string                      RulesReport_FileName;
+    string                      SequenceReport_FileName;
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
 
     // Options not from the command line
@@ -148,6 +157,13 @@ public:
     int SetDecoder(const char* Value);
     int SetEdit(const char* Value);
     int SetRuleSet(rule_set RuleSet, bool Value);
+    int SetMetadataShow(bool Value);
+    int SetMetadataReport(bool Value);
+    int SetMetadataReportFileName(const char* FileName);
+    int SetRulesReport(bool Value);
+    int SetRulesReportFileName(const char* FileName);
+    int SetSequenceReport(bool Value, bool Full = false);
+    int SetSequenceReportFileName(const char* FileName);
     int SetEncode(bool Value);
     int SetInfo(bool Value);
     int SetFrameMd5(bool Value);

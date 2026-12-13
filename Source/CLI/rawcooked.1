@@ -250,6 +250,64 @@ Same for the rules of --rules-fadgi-r.
 .B --no-rules-fadgi-o
 Same for the rules of --rules-fadgi-o.
 .TP
+.B --metadata
+Show the summary of the metadata of each track after the analysis of the files: per group and field, the value if it is the same in all files, first --> last if the values are a sequence, else (multiple values).
+.TP
+.B --no-metadata
+Do not show the summary of the metadata (see above).
+.br
+This is default.
+.TP
+.B --metadata-report
+Store the metadata of each file in a sidecar file, during the analysis of the files: a line per file with FileName, FilePath, FileSize then a column per field (CSV), or an object per file with an object per group of fields if the name of the sidecar file ends with .json (JSON).
+.TP
+.B --metadata-report-name \fIvalue\fR
+Set the name of the metadata report file to \fIvalue\fR.
+.br
+Imply --metadata-report.
+.br
+Default value is \fI${Input}.metadata.csv\fR.
+.TP
+.B --no-metadata-report
+Do not store the metadata of each file (see above).
+.br
+This is default.
+.TP
+.B --rules-report
+Store the rules violated by each file in a sidecar file (CSV), during the analysis of the files: a line per file and rule with RowNum (position of the file), FileName, Section, Subsection, Column (field), RuleSet, Error.
+.br
+The rule sets are the ones of the --rules-... options, all rule sets if there is none.
+.TP
+.B --rules-report-name \fIvalue\fR
+Set the name of the rules report file to \fIvalue\fR.
+.br
+Imply --rules-report.
+.br
+Default value is \fI${Input}.rules.csv\fR.
+.TP
+.B --no-rules-report
+Do not store the rules violated by each file (see above).
+.br
+This is default.
+.TP
+.B --sequence-report
+Store the issues in the numbering of the files of each track in a sidecar file (CSV), during the analysis of the files, with Filename, Column, Error, Error Description: Break in Sequence (not the previous number + 1) and Duplicates in Sequence for the number in the file name (Filename), in Image filename, in Source image filename and for Frame position in sequence; Truncated and Inflated if the file has not the size of Total image file size. Only the first issue per column and track.
+.TP
+.B --sequence-report-full
+Same with all issues.
+.TP
+.B --sequence-report-name \fIvalue\fR
+Set the name of the sequence report file to \fIvalue\fR.
+.br
+Imply --sequence-report if --sequence-report-full is not set.
+.br
+Default value is \fI${Input}.sequence.csv\fR.
+.TP
+.B --no-sequence-report
+Do not store the issues in the numbering of the files (see above).
+.br
+This is default.
+.TP
 .B --decode
 Decode a compressed stream into audio-visual RAW data.
 .br

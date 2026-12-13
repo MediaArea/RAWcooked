@@ -191,6 +191,7 @@ struct track_analysis
 {
     metadata*                   Metadata = nullptr; // Summary of the metadata of the files
     metadata_rules*             Rules = nullptr; // Violations of the rules about the metadata
+    reports*                    Reports = nullptr; // Reports about the files
 };
 
 //---------------------------------------------------------------------------
@@ -198,22 +199,24 @@ struct track_analysis
 // FileName and FileSize: name and size on disk of the file, for the rules about them
 static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, uint64_t FileSize)
 {
-    if (!Analysis.Metadata && !Analysis.Rules)
+    if (!Analysis.Metadata && !Analysis.Rules && !Analysis.Reports)
         return; // Not requested
 
     vector<string> Values;
     vector<bool> Missing;
     Parser.GetMetadata(Values, &Missing);
+    vector<uint16_t> Violations;
     if (Analysis.Rules)
     {
         const auto Name_Pos = FileName.find_last_of("/\\");
         rule_file File;
         File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
         File.Size = FileSize;
-        vector<uint16_t> Violations;
         Parser.CheckRules(Values, File, Analysis.Rules->RuleSets(), Violations);
         Analysis.Rules->Add(Index, Violations);
     }
+    if (Analysis.Reports)
+        Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations);
     if (Analysis.Metadata)
         Analysis.Metadata->Add(Index, std::move(Values), Missing);
 }
@@ -257,6 +260,47 @@ static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets)
 }
 
 //---------------------------------------------------------------------------
+// Summary of the metadata of the tracks: per group and field, the value if it is the same in all files, else the values of the first and last files if they are a sequence
+// Fields which are not set and which are not editable are not listed, as for an unused part of the format
+static string Metadata_Summary(const vector<stream>& Streams)
+{
+    string Message;
+    for (size_t i = 0; i < Streams.size(); i++)
+    {
+        if (!Streams[i].Metadata)
+            continue;
+        Message += "\nMetadata of track ";
+        Message += to_string(i + 1);
+        Message += ":\n";
+        const char* Group = nullptr;
+        for (const auto& Field : Streams[i].Metadata->Fields())
+        {
+            if (!(Field.Info.Flags & metadata_field::Editable) && Field.First.empty() && Field.Last.empty())
+                continue;
+            if (!Group || strcmp(Group, Field.Info.Group))
+            {
+                Group = Field.Info.Group;
+                Message += ' ';
+                Message += Group;
+                Message += ":\n";
+            }
+            Message += "  ";
+            Message += Field.Info.Name;
+            Message += ": ";
+            auto Value = Field.Kind == metadata::kind::Mixed ? string("(multiple values)") : Field.Kind == metadata::kind::Sequence ? Field.First + " --> " + Field.Last : Field.First;
+            for (size_t Pos = 0; (Pos = Value.find_first_of("\r\n", Pos)) != string::npos; ) // On one line
+            {
+                const auto End = Value.find_first_not_of("\r\n", Pos);
+                Value.replace(Pos, End == string::npos ? string::npos : End - Pos, End == string::npos ? "" : " | ");
+            }
+            Message += Value;
+            Message += '\n';
+        }
+    }
+    return Message;
+}
+
+//---------------------------------------------------------------------------
 struct parse_info
 {
     string* Name = {};
@@ -282,7 +326,8 @@ struct parse_info
     bool   NeedsCheck = false; // Content refused by an encoding without the check of reversibility
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
     shared_ptr<metadata_rules> Rules; // Violations of the rules about the metadata by the files of the track, if requested and if the format has rules
-    track_analysis Analysis() const { track_analysis Value; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); return Value; }
+    bool Reports_IsStarted = false; // The files of the track are given to the reports
+    track_analysis Analysis() const { track_analysis Value; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); Value.Reports = Reports_IsStarted ? Core.Reports.get() : nullptr; return Value; }
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
     core& Core;
@@ -364,6 +409,12 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     if (Global.Edits_Enabled)
         S.ClearErrorState(); // This file is edited even if the previous file parsed by this parser could not be edited
     if (ParseFile_Input(S, FileMap, nullptr, OverrideCheckPadding)) {
+        if (Analysis.Reports && S.IsDetected()) {
+            // The file is in the reports, its issue may be there (e.g. truncated file)
+            auto Analysis_Reports = Analysis;
+            Analysis_Reports.Metadata = nullptr;
+            Analysis_Add(Analysis_Reports, S, i, Name, FileMap.Size());
+        }
         return true;
     }
     Analysis_Add(Analysis, S, i, Name, FileMap.Size()); // After the edit of the file, done at the end of its parsing
@@ -438,6 +489,8 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
                 if (i >= numFiles || (AnyError && !Global.Edits_Enabled) || Global.Stop_Requested) { // Stop at the first error as with 1 thread, except for the edit (the next files are also edited)
                     if (i < numFiles && Parser.RAWcooked)
                         Parser.RAWcooked->Abort(); // A taken file is not parsed (e.g. cancellation or stop), the next files must not wait for its reversibility data
+                    if (i < numFiles && Analysis.Reports)
+                        Analysis.Reports->Skip(i); // Same for the reports
                     // No more files, hashes of the last files computed without waiting for other files
                     if (Parser.Hash_Batch && !HashFlush.exchange(true))
                         input_base::Hash_Batch_Flush(true);
@@ -447,6 +500,8 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
                     AnyError = true;
                     if (Parser.RAWcooked)
                         Parser.RAWcooked->Abort(); // The reversibility data of this file may never be written (e.g. file which can not be opened, header not supported), the next files must not wait for it
+                    if (Analysis.Reports)
+                        Analysis.Reports->Skip(i); // Same for the reports, if the file is not already there
                 }
             }
         };
@@ -675,7 +730,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
 
     // Summary of the metadata of the files of the track
-    if (Global.Metadata_Enabled)
+    if (Global.Metadata_Enabled || Global.Metadata_Show)
     {
         vector<metadata_field> Fields;
         SingleFile.ListMetadata(Fields);
@@ -684,7 +739,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
 
     // Check of the rules about the metadata of the files of the track, if the format has rules
-    const auto RuleSets = Global.RuleSets_CollectAll ? RuleSets_All : Global.RuleSets;
+    const auto RuleSets = Global.RuleSets_CollectAll ? RuleSets_All : (rule_sets)(Global.RuleSets | (Core.Reports ? Core.Reports->RuleSets : 0)); // Also the rule sets of the report
     if (RuleSets)
     {
         vector<metadata_rule> List;
@@ -696,6 +751,15 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
             Rules = make_shared<metadata_rules>();
             Rules->Init(std::move(List), Fields, RuleSets);
         }
+    }
+
+    // Reports about the files of the track
+    if (Core.Reports)
+    {
+        vector<metadata_field> Fields;
+        SingleFile.ListMetadata(Fields);
+        Core.Reports->Track_Begin(Fields, Rules.get());
+        Reports_IsStarted = true;
     }
 
     if (RemovedFiles.empty())
@@ -767,6 +831,8 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         Metadata->Finish();
     if (Rules)
         Rules->Finish();
+    if (Reports_IsStarted)
+        Core.Reports->Track_End(RemovedFiles.size());
 
     // License
     if (!Problem && Global.Actions[Action_Encode])
@@ -1325,6 +1391,34 @@ int core::Run(const char* argv[], int argc)
     if (!is_sorted(Input.Files.begin(), Input.Files.end(), FileEntry_Less)) // Often already in order (e.g. NTFS), a sort would compare the names again
         sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
 
+    // Reports written during the analysis of the files
+    if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport) && !Global.Inputs.empty())
+    {
+        // Default names from the first input, as the other outputs
+        auto Input_Name = Global.Inputs[0];
+        if (Input_Name.size() > 1 && (Input_Name.back() == '/'
+        #if defined(_WIN32) || defined(_WINDOWS)
+            || Input_Name.back() == '\\'
+        #endif // defined(_WIN32) || defined(_WINDOWS)
+            ))
+            Input_Name.pop_back();
+        Reports = make_shared<reports>();
+        if (Global.MetadataReport)
+            Reports->Metadata_FileName = Global.MetadataReport_FileName.empty() ? Input_Name + ".metadata.csv" : Global.MetadataReport_FileName;
+        if (Global.RulesReport)
+        {
+            Reports->Rules_FileName = Global.RulesReport_FileName.empty() ? Input_Name + ".rules.csv" : Global.RulesReport_FileName;
+            Reports->RuleSets = Global.RuleSets ? Global.RuleSets : RuleSets_All; // All rule sets if none is requested
+        }
+        if (Global.SequenceReport)
+        {
+            Reports->Sequence_FileName = Global.SequenceReport_FileName.empty() ? Input_Name + ".sequence.csv" : Global.SequenceReport_FileName;
+            Reports->Sequence_Full = Global.SequenceReport_Full;
+        }
+        if (!Reports->Open(Global))
+            return 1;
+    }
+
     // Parse files
     Global.Stop_IsHandled = true; // Intermediate files are created from now
     RAWcooked.FileName = Global.rawcooked_reversibility_FileName;
@@ -1363,6 +1457,12 @@ int core::Run(const char* argv[], int argc)
     RAWcooked.Close();
     if (Global.Stop_Requested && !Value)
         Value = 1;
+    if (Reports && !Reports->Close())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Error: a report can not be written." << endl;
+        Value = 1;
+    }
 
     // Coherency checks
     if (Global.Actions[Action_Coherency])
@@ -1537,6 +1637,10 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += '\n';
         }
     }
+
+    // Summary of the metadata of the tracks
+    if (!Value && Global.Metadata_Show)
+        cout << Metadata_Summary(Output.Streams) << flush;
 
     // Violations of the rule sets: only shown, nothing is refused
     if (!Value && Global.RuleSets)

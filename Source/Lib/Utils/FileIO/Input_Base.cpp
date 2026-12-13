@@ -422,6 +422,12 @@ void input_base_uncompressed::ListMetadata(vector<metadata_field>& Fields)
 }
 
 //---------------------------------------------------------------------------
+size_t input_base_uncompressed::ListMetadata_CommonCount()
+{
+    return Metadata_Common_Count;
+}
+
+//---------------------------------------------------------------------------
 static const char* const RuleSet_Names[] =
 {
     "SMPTE-C",

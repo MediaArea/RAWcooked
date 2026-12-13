@@ -489,6 +489,56 @@ int global::SetRuleSet(rule_set RuleSet, bool Value)
 }
 
 //---------------------------------------------------------------------------
+int global::SetMetadataShow(bool Value)
+{
+    Metadata_Show = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetMetadataReport(bool Value)
+{
+    MetadataReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetMetadataReportFileName(const char* FileName)
+{
+    MetadataReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRulesReport(bool Value)
+{
+    RulesReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRulesReportFileName(const char* FileName)
+{
+    RulesReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetSequenceReport(bool Value, bool Full)
+{
+    SequenceReport = Value;
+    SequenceReport_Full = Value && Full;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetSequenceReportFileName(const char* FileName)
+{
+    SequenceReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
 // Rule set of a --rules-... option (Value is true) or of a --no-rules-... option (Value is false), RuleSet_Max if it is not such an option
 static rule_set RuleSet_FromOption(const char* Option, bool& Value)
 {
@@ -961,10 +1011,18 @@ static const char* const Options_NotWithEdit[] =
     "--hash",
     "--info",
     "--io",
+    "--metadata",
+    "--metadata-report",
+    "--metadata-report-name",
     "--output-name", "-o",
     "--output-version",
     "--rawcooked-file-name", "-r",
     "--restore-owner",
+    "--rules-report",
+    "--rules-report-name",
+    "--sequence-report",
+    "--sequence-report-full",
+    "--sequence-report-name",
     "--show-stats",
     "-threads",
 };
@@ -1001,6 +1059,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
 
     const char* Edit_Refused = nullptr; // First option of the command line which can not be used with --edit, wherever --edit is
     bool RuleSet_Value = false;
+    bool SequenceReport_FullIsRequested = false; // --sequence-report-full, before or after --sequence-report
     for (int i = 1; i < argc; i++)
     {
         if (!Edit_Refused)
@@ -1202,6 +1261,68 @@ int global::ManageCommandLine(const char* argv[], int argc)
                 return Error_Missing(argv[i]);
             int Value = SetLicenseKey(argv[++i], false);
             LogFile_IgnorePos.insert(i);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata") == 0 || strcmp(argv[i], "--no-metadata") == 0)
+        {
+            int Value = SetMetadataShow(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata-report") == 0 || strcmp(argv[i], "--no-metadata-report") == 0)
+        {
+            int Value = SetMetadataReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetMetadataReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetMetadataReport(true);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-report") == 0 || strcmp(argv[i], "--no-rules-report") == 0)
+        {
+            int Value = SetRulesReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetRulesReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetRulesReport(true);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--sequence-report") == 0 || strcmp(argv[i], "--sequence-report-full") == 0 || strcmp(argv[i], "--no-sequence-report") == 0)
+        {
+            if (argv[i][2] == 'n')
+                SequenceReport_FullIsRequested = false;
+            else if (strcmp(argv[i], "--sequence-report-full") == 0)
+                SequenceReport_FullIsRequested = true;
+            int Value = SetSequenceReport(argv[i][2] != 'n', SequenceReport_FullIsRequested);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--sequence-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetSequenceReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            if (!SequenceReport)
+                Value = SetSequenceReport(true, SequenceReport_FullIsRequested);
             if (Value)
                 return Value;
         }
