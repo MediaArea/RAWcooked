@@ -264,7 +264,7 @@ void GUI_Main::Menu_Create()
 
     Menu_Actions_Analyze = new QAction(tr("&Analyze again"), this);
     Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5")));
-    Menu_Actions_Analyze->setStatusTip(tr("Read the selected packages again"));
+    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages (when a package is opened, only the first and the last files of a sequence are read)"));
     connect(Menu_Actions_Analyze, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Analyze);
 
     Menu_Actions_Command = new QAction(tr("&Show the FFmpeg command..."), this);
@@ -465,11 +465,8 @@ void GUI_Main::OnMenu_Actions_Encode()
     if (!Encode_Prepare(operation::Encode, Selection_Encode(), List))
         return;
 
-    //Running
-    Operations_Begin(tr("encoding"), tr("Encoding finished"));
-    for (const operation& Operation : List)
-        Operations_Add(Operation);
-    Operations_Start();
+    //Running, in the background
+    Encodings_Add(List);
 }
 
 //---------------------------------------------------------------------------
@@ -579,7 +576,9 @@ void GUI_Main::OnMenu_Actions_Analyze()
         return;
 
     //User interaction
-    const std::vector<size_t> List = Selected(true);
+    const std::vector<size_t> List = Idle(Selected(true));
+    if (List.empty())
+        return;
     if (!Modified_Lose(List, tr("The modifications are lost if the packages are analyzed again."), tr("&Discard and analyze")))
         return;
 
@@ -655,6 +654,9 @@ void GUI_Main::OnMenu_Options_Preferences()
     const QString Before = Analysis_Options(Options);
     GUI_Preferences Preferences(&Options, this);
     Preferences.exec();
+
+    //More encodings at the same time may be allowed: the next ones of the queue start now
+    Encodings_Start();
 
     //The open packages were analyzed with the options as they were
     if (!Packages.empty() && Analysis_Options(Options) != Before)
@@ -1025,6 +1027,11 @@ QString GUI_Main::Output_Refused(const gui_package& Package, const QString& Outp
             if (Key == First_Key || (Path_Key_Parent(Key) == Path_Key_Parent(First_Key) && Template_Match(Track.Name, QFileInfo(Output).fileName())))
                 return tr("The output file can not have the name of a file of the track %1.").arg(Track.Name);
         }
+
+    // The output of an encoding in the background
+    for (const encoding& Encoding : Encodings)
+        if (!Encoding.Operation.Output.isEmpty() && Path_Key(Encoding.Operation.Output, false, &Cache) == Key)
+            return tr("The output file is the one of an encoding which is not finished.");
 
     return QString();
 }

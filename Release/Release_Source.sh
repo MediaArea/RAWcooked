@@ -82,10 +82,10 @@ pushd "${temp_directory}"
     # Remove what is not wanted
     rm -rf RAWcooked_GUI_GNU_FromSource/.git*
     rm -f RAWcooked_GUI_GNU_FromSource/History_CLI.txt
-    rm -rf RAWcooked_CLI_GNU_FromSource/debian
-    rm -rf RAWcooked_CLI_GNU_FromSource/Project/Chocolatey
-    rm -rf RAWcooked_CLI_GNU_FromSource/Project/MSVC2022
-    rm -rf RAWcooked_CLI_GNU_FromSource/Project/MSVC2026
+    rm -rf RAWcooked_GUI_GNU_FromSource/debian
+    rm -rf RAWcooked_GUI_GNU_FromSource/Project/Chocolatey
+    rm -rf RAWcooked_GUI_GNU_FromSource/Project/MSVC2022
+    rm -rf RAWcooked_GUI_GNU_FromSource/Project/MSVC2026
     rm -rf RAWcooked_GUI_GNU_FromSource/Source/CLI
     rm -rf RAWcooked_GUI_GNU_FromSource/Source/Install
     rm -rf RAWcooked_GUI_GNU_FromSource/Project/Mac/*_CLI.sh

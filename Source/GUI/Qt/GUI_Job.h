@@ -12,6 +12,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Package.h"
 #include <QThread>
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <functional>
@@ -38,6 +39,7 @@ public:
     QStringList                 Arguments;              // Options and inputs as on the command line of rawcooked, without the name of the program
     bool                        AnalyzeOnly = false;    // Inputs are analyzed as for an encoding but nothing is written or run
     bool                        Metadata = false;       // Tracks get the summary of the metadata of their files
+    bool                        FirstLast = false;      // With AnalyzeOnly: only the first and the last files of a sequence are read (gui_track::IsMetadataPartial)
     QString                     Edits_FileName;         // If not empty, edits (--edit) are only for the track having this first file (gui_track::FileName)
     quint64                     Edits_FileCount = 0;    // With Edits_FileName: count of files of this track as analyzed (sequences), nothing is written if it changed; 0 if unknown
     bool                        Overwrite = false;      // The encoder overwrites its output files without asking (the user already accepted it)
@@ -86,9 +88,19 @@ public:
     bool                        IsCanceled() const;
     void                        Progress(quint64& Current, quint64& Total, QString& Text) const; // Total is 0 if unknown; Text: progress line of the library or of the encoder, may be empty
     QString                     Log_Take();             // Text written by the library and the encoder since the previous call (whole lines), for the log
+    void                        Encoder_State(bool& IsStarted, bool& IsDone) const; // As IsEncoderStarted and IsEncoded, as they are now
 
     // Command line equivalent to the job, for the log (license keys are hidden)
     QString                     CommandLine() const;
+
+    //-----------------------------------------------------------------------
+    // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run
+    QByteArray                  Results_Save() const;
+    bool                        Results_Load(const QByteArray& Bytes); // False if the bytes are not results
+    void                        Results_Failure(const QString& Message, bool Canceled); // A failure without results (e.g. the process ended unexpectedly)
+
+    // External programs stay in the process group of this program (Unix), which is stopped and continued as a whole
+    static void                 Programs_SameGroup();
 
     //-----------------------------------------------------------------------
     // Library, outside of a job (never while a job is running)

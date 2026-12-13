@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Worker.h"
 #include <QApplication>
 #include <QIcon>
 #include <QStringList>
@@ -40,6 +41,15 @@ int main(int argc, char** argv)
             }
         qputenv("PATH", Path);
     #endif
+
+    // Process of an operation in the background (GUI_Worker), without window
+    if (argc == 2 && qstrcmp(argv[1], GUI_Worker::Option) == 0)
+    {
+        QCoreApplication App(argc, argv);
+        setlocale(LC_NUMERIC, "C");
+        GUI_Job::Console_Init();
+        return GUI_Worker::Main();
+    }
 
     // Qt 5 does not scale on high DPI screens by default, and its dialogs have a help button without use here
     #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

@@ -29,6 +29,7 @@
 
 //---------------------------------------------------------------------------
 class GUI_Job;
+class GUI_Worker;
 class GUI_Main_Files;
 class GUI_Main_Metadata;
 class GUI_Main_Output_Log;
@@ -62,6 +63,23 @@ public:
     std::vector<gui_package>    Packages;
     GUI_Options                 Options;
     bool                        IsBusy() const { return Job != nullptr; } // An operation is running, the content must not be changed
+    bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package); } // Same for a package, also while it is encoded
+    bool                        IsEncoding(size_t Package) const; // The package is encoded in the background or waits for it, it must not be changed
+
+    // Encodings in the background, for the views
+    struct encoding_view
+    {
+        bool                    IsQueued = false;
+        bool                    IsPaused = false;
+        bool                    IsCanceling = false;
+        int                     Percent = -1;   // -1 if unknown
+        QString                 Text;           // What is shown with the progress
+        QString                 Details;        // Progress line of the library or of the encoder
+    };
+    bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if the package is not encoded nor queued
+    void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id
+    void                        Encoding_Resume(quint64 Id);
+    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running encoding, a queued one is removed from the queue
 
     // Actions
     void                        Open(const QStringList& Paths); // Each directory is a package, the files together are one package
@@ -92,6 +110,7 @@ public Q_SLOTS:
     // Operations
     void                        OnJob_Timer();
     void                        OnJob_Finished();
+    void                        OnEncodings_Timer();
 
 private Q_SLOTS:
     // Menu - Actions
@@ -193,6 +212,7 @@ private:
         qint64                  Output_Size = 0;
         QDateTime               Output_Time;
         bool                    InfoOnly = false; // Analyze: without the options of an encoding, the content can not be encoded
+        bool                    FirstLast = false; // Analyze: only the first and the last files of a sequence are read (opening), an edit or an encoding reads all of them
         QString                 Encode_Error;   // Analyze without the options of an encoding: why the content can not be encoded, and the messages about it
         QString                 Encode_Messages;
         bool                    Modified_Keep = false; // Analyze after edits: the fields whose edit failed stay modified
@@ -202,6 +222,9 @@ private:
     size_t                      Operations_Count = 0; // Count of operations of the current batch, for the progress
     size_t                      Operations_Errors = 0; // Count of failed operations of the current batch
     GUI_Job*                    Job = nullptr;  // Current operation, nullptr if none
+    GUI_Job*                    Done = nullptr; // Job whose results are read: Job, or the results of an encoding in the background
+    operation::kind             Done_Kind = operation::Analyze; // Its operation
+    bool                        Done_Refused = false; // The user answered no to one of its questions
     QProgressDialog*            ProgressDialog = nullptr;
     QTimer*                     Timer = nullptr;
     void                        Operations_Start(); // First of the list, if nothing is running
@@ -268,7 +291,9 @@ private:
     void                        Progress_Text(const QString& Text); // Line under the title
     QString                     Progress_Phase() const; // Part of the operation which runs, for the title of the progress
     void                        Log_Begin(const operation& Operation); // What the operation does, in the log
-    QString                     Log_CommandLine(const operation& Operation); // Command line of the job, for the log: the first input and the count of the other ones
+    QString                     Log_Begin_Text(const operation& Operation, GUI_Job& Source); // Same, as text (Source: job with the arguments of the operation)
+    void                        Log_Block(const QString& Text); // Text of an operation in the log, after an empty line
+    QString                     Log_CommandLine(const operation& Operation, GUI_Job& Source); // Command line of the job, for the log: the first input and the count of the other ones
     void                        Log_Move(); // Text written by the job, to the log
     bool                        Job_Ask_Overwrite(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll);
     bool                        Job_Ask_Question(const QString& Text);
@@ -277,6 +302,34 @@ private:
     bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other closes the dialog (true)
     void                        Errors_Show(const QString& Name, const QString& Text, const QStringList& Hints);
     void                        Command_Show(const QString& Command);
+
+    // Encodings in the background: each one in a process of its own (GUI_Worker), the window stays usable.
+    // They run at the same time up to a count from the preferences, the other ones wait in the queue
+    struct encoding
+    {
+        operation               Operation;      // Package: index when the encoding starts, the package is known by its Id
+        quint64                 Id = 0;         // gui_package::Id
+        QStringList             Arguments;      // As on the command line, from the preferences when it was queued
+        GUI_Worker*             Worker = nullptr; // nullptr while queued
+        QString                 Log;            // Text for the log, added at the end in one block
+        bool                    Refused = false; // The user answered no to one of its questions
+    };
+    std::vector<encoding>       Encodings;      // Running and queued, in the order of the requests
+    QTimer*                     Encodings_Timer = nullptr;
+    size_t                      Encodings_Errors = 0; // Failed encodings since the queue was empty, for the message when it is
+    size_t                      Encodings_Count = 0;
+    QString                     Encodings_ErrorText;
+    QStringList                 Encodings_Hints;
+    bool                        Encodings_ErrorsPending = false; // The message waits for the end of the current batch
+    quint64                     Packages_LastId = 0;
+    void                        Encodings_Add(const std::vector<operation>& List);
+    void                        Encodings_Start(); // Next ones of the queue, up to the count of the preferences
+    void                        Encodings_CancelAll(); // Queue emptied, running encodings canceled
+    void                        Encoding_Finished(GUI_Worker* Worker);
+    void                        Encodings_Errors_Show(); // Message about the failed encodings, when the queue is empty
+    size_t                      Encodings_Max() const;
+    size_t                      Package_Find(quint64 Id) const; // Index of the package, Packages.size() if it is closed
+    std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are encoded or queued
 
     // Events
     void                        dragEnterEvent(QDragEnterEvent* Event) override;

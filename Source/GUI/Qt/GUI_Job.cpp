@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Job.h"
 #include <QByteArray>
+#include <QDataStream>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMetaObject>
@@ -794,10 +795,14 @@ static QString Console_Capture(function_type Function)
 
 //---------------------------------------------------------------------------
 #if defined(Q_OS_UNIX)
+// The program stays in the process group of this program, which is stopped and continued as a whole by the user interface (GUI_Worker)
+static bool Process_SameGroup = false;
+
 // In the new process, before the program: it leads a process group, so that it can be stopped with everything it starts
 static void Process_Child()
 {
-    setpgid(0, 0);
+    if (!Process_SameGroup)
+        setpgid(0, 0);
     #if defined(Q_OS_LINUX)
         prctl(PR_SET_PDEATHSIG, SIGKILL); // Not left running when this program ends for any reason (nothing as simple on macOS)
     #endif
@@ -912,7 +917,7 @@ bool job_process::Stop()
         // The process is not yet waited for by this object while it is said running: its identifier is still the one of its group
         const qint64 Id = processId();
         if (Id > 0 && state() != QProcess::NotRunning)
-            ::kill(-(pid_t)Id, SIGKILL);
+            ::kill(Process_SameGroup ? (pid_t)Id : -(pid_t)Id, SIGKILL); // Not the group of this program
     #endif
     kill();
     return waitForFinished(Process_Timeout) || state() == QProcess::NotRunning;
@@ -1372,7 +1377,11 @@ static gui_track Track_From(const stream& Source)
     Track.NeedsCheck = Source.NeedsCheck;
     if (Source.Metadata)
     {
-        Track.IsMetadataComplete = Source.Metadata->IsComplete() && Source.Metadata->FileCount() == Source.FileCount; // Also the files missing at the end
+        Track.IsMetadataPartial = Source.FirstLastOnly;
+        if (Track.IsMetadataPartial)
+            Track.IsMetadataComplete = Source.Metadata->FileCount() == 2; // The files between the first and the last ones are not read
+        else
+            Track.IsMetadataComplete = Source.Metadata->IsComplete() && Source.Metadata->FileCount() == Source.FileCount; // Also the files missing at the end
         Track.Fields.reserve(Source.Metadata->Fields().size());
         for (const metadata::field& Field : Source.Metadata->Fields())
             Track.Fields.push_back(Field_From(Field));
@@ -1503,6 +1512,7 @@ void GUI_Job::run()
         Core->Global.Question_Callback = private_data::Question_Callback;
         Core->Global.Run_Callback = private_data::Run_Callback;
         Core->Global.AnalyzeOnly = AnalyzeOnly;
+        Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;
         Core->Global.Metadata_Enabled = Metadata;
         Core->Global.Edits_FileName = ToLocal(Edits_FileName);
         Core->Global.Edits_FileCount = (size_t)Edits_FileCount;
@@ -1670,6 +1680,13 @@ QString GUI_Job::Log_Take()
 }
 
 //---------------------------------------------------------------------------
+void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone) const
+{
+    IsStarted = Data->IsEncoderStarted;
+    IsDone = Data->IsEncoded;
+}
+
+//---------------------------------------------------------------------------
 QString GUI_Job::CommandLine() const
 {
     QString Result = QStringLiteral("rawcooked");
@@ -1687,6 +1704,144 @@ QString GUI_Job::CommandLine() const
         IsKey = Argument_IsKeyOption(Argument);
     }
     return Result;
+}
+
+//***************************************************************************
+// Results of a job run in another process
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+// Same program on both sides: the format only needs to be the same in a build
+static const quint32 Results_Magic = 0x52435231; // "RCR1"
+
+//---------------------------------------------------------------------------
+static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
+{
+    return Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural
+                  << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue;
+}
+static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
+{
+    qint32 Type, Size, Kind;
+    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural
+           >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue;
+    Field.Type = (gui_field::type)Type;
+    Field.Size = Size;
+    Field.Kind = (gui_field::kind)Kind;
+    return Stream;
+}
+
+//---------------------------------------------------------------------------
+static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
+{
+    Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FrameRate << Track.Duration
+           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << (quint32)Track.Fields.size();
+    for (const gui_field& Field : Track.Fields)
+        Stream << Field;
+    return Stream;
+}
+static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
+{
+    quint32 Count = 0;
+    Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FrameRate >> Track.Duration
+           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Count;
+    Track.Fields.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        gui_field Field;
+        Stream >> Field;
+        Track.Fields.push_back(Field);
+    }
+    return Stream;
+}
+
+//---------------------------------------------------------------------------
+static QDataStream& operator<<(QDataStream& Stream, const gui_compressed& Compressed)
+{
+    return Stream << Compressed.FileName << Compressed.Name << Compressed.HasReversibilityData << Compressed.LibraryNameVersion << Compressed.HasHashes
+                  << Compressed.HashFiles_Count << (qint32)Compressed.Checked << Compressed.OutputDirectory;
+}
+static QDataStream& operator>>(QDataStream& Stream, gui_compressed& Compressed)
+{
+    qint32 Checked;
+    Stream >> Compressed.FileName >> Compressed.Name >> Compressed.HasReversibilityData >> Compressed.LibraryNameVersion >> Compressed.HasHashes
+           >> Compressed.HashFiles_Count >> Checked >> Compressed.OutputDirectory;
+    Compressed.Checked = (gui_compressed::checked)Checked;
+    return Stream;
+}
+
+//---------------------------------------------------------------------------
+QByteArray GUI_Job::Results_Save() const
+{
+    QByteArray Bytes;
+    QDataStream Stream(&Bytes, QIODevice::WriteOnly);
+    Stream.setVersion(QDataStream::Qt_5_15);
+    Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << (quint32)Tracks.size();
+    for (const gui_track& Track : Tracks)
+        Stream << Track;
+    Stream << Attachments << IsCompressed << (quint32)Compressed.size();
+    for (const gui_compressed& Item : Compressed)
+        Stream << Item;
+    Stream << Out << Err << IsEncoderStarted << IsEncoded << IsEncoderMissing
+           << Messages_Error << Messages_Error_IsOutput << Messages_Warning << Messages_Info
+           << (bool)Data->IsCanceled << (bool)Data->IsRefused;
+    return Bytes;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Results_Load(const QByteArray& Bytes)
+{
+    QDataStream Stream(Bytes);
+    Stream.setVersion(QDataStream::Qt_5_15);
+    quint32 Magic = 0, Count = 0;
+    qint32 Code = 1;
+    Stream >> Magic;
+    if (Magic != Results_Magic)
+        return false;
+    Stream >> Code >> IsLicenseIgnored >> Count;
+    Tracks.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        gui_track Track;
+        Stream >> Track;
+        Tracks.push_back(Track);
+    }
+    Stream >> Attachments >> IsCompressed >> Count;
+    Compressed.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        gui_compressed Item;
+        Stream >> Item;
+        Compressed.push_back(Item);
+    }
+    bool Canceled = false, Refused = false;
+    Stream >> Out >> Err >> IsEncoderStarted >> IsEncoded >> IsEncoderMissing
+           >> Messages_Error >> Messages_Error_IsOutput >> Messages_Warning >> Messages_Info
+           >> Canceled >> Refused;
+    if (Stream.status() != QDataStream::Ok)
+        return false;
+    ExitCode = Code;
+    Data->IsCanceled = Canceled;
+    Data->IsRefused = Refused;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Job::Results_Failure(const QString& Message, bool Canceled)
+{
+    ExitCode = 1;
+    Err += Message + QLatin1Char('\n');
+    Messages_Error = QStringList(Message);
+    Messages_Error_IsOutput = false;
+    Data->IsCanceled = Canceled;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Job::Programs_SameGroup()
+{
+    #if defined(Q_OS_UNIX)
+        Process_SameGroup = true;
+    #endif
 }
 
 //***************************************************************************

@@ -33,6 +33,7 @@ public:
 
     // Content from Main->Packages (the selection is kept if possible)
     void                        Refresh();
+    void                        Encodings_Update(); // Progress of the encodings in the background, in the lines of their packages
 
     // Selection
     std::vector<size_t>         Selection() const; // Indexes of the selected packages, in order (an item of a package selects its package)
@@ -71,6 +72,7 @@ private:
 
     // Helpers
     QTreeWidgetItem*            Package_Add(size_t Pos); // Items of a package and of its content, at the end of the list
+    void                        Encoding_Set(QTreeWidgetItem* Item, size_t Pos); // Progress of the encoding of the package, with its buttons, in the place of its status
     void                        Columns_Measure();
     void                        Columns_Fit();
 };

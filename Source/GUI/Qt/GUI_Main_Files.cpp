@@ -7,15 +7,102 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main.h"
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QProgressBar>
+#include <QToolButton>
 #include <QScrollBar>
 #include <QSet>
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <climits>
 //---------------------------------------------------------------------------
+
+//***************************************************************************
+// Encoding in the background: progress and buttons in the line of the package
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+class files_encoding : public QWidget
+{
+public:
+    files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent);
+    void                        Set(const GUI_Main::encoding_view& View);
+
+private:
+    GUI_Main*                   Main;
+    quint64                     Id;                     // gui_package::Id
+    QProgressBar*               Bar;
+    QToolButton*                Pause;
+    QToolButton*                Stop;
+    bool                        IsPaused = false;
+};
+
+//---------------------------------------------------------------------------
+files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
+    QWidget(Parent),
+    Main(Main_),
+    Id(Id_)
+{
+    QHBoxLayout* Layout = new QHBoxLayout(this);
+    Layout->setContentsMargins(2, 0, 2, 0);
+    Layout->setSpacing(2);
+    const int Size = fontMetrics().height(); // Buttons as high as a line of text
+    Bar = new QProgressBar(this);
+    Bar->setTextVisible(true);
+    Bar->setMaximumHeight(Size + 4);
+    Layout->addWidget(Bar, 1);
+    const auto Button = [this, Size, Layout]()
+    {
+        QToolButton* Result = new QToolButton(this);
+        Result->setAutoRaise(true);
+        Result->setIconSize(QSize(Size - 2, Size - 2));
+        Result->setFocusPolicy(Qt::NoFocus);
+        Layout->addWidget(Result);
+        return Result;
+    };
+    Pause = Button();
+    Stop = Button();
+    connect(Pause, &QToolButton::clicked, this, [this]()
+    {
+        if (IsPaused)
+            Main->Encoding_Resume(Id);
+        else
+            Main->Encoding_Pause(Id);
+    });
+    connect(Stop, &QToolButton::clicked, this, [this]() { Main->Encoding_Cancel(Id); }); // This widget may be destroyed meanwhile (question, end of the encoding)
+}
+
+//---------------------------------------------------------------------------
+void files_encoding::Set(const GUI_Main::encoding_view& View)
+{
+    IsPaused = View.IsPaused;
+    if (View.IsQueued || View.Percent < 0)
+    {
+        Bar->setRange(0, View.IsQueued || View.IsPaused ? 1 : 0); // Busy indicator while it runs without known progress
+        Bar->setValue(0);
+    }
+    else
+    {
+        Bar->setRange(0, 100);
+        Bar->setValue(View.Percent);
+    }
+    Bar->setFormat(View.Text);
+    Bar->setAccessibleName(View.Text);
+    Bar->setToolTip(View.Details.isEmpty() ? View.Text : (View.Text + QLatin1Char('\n') + View.Details));
+
+    Pause->setVisible(!View.IsQueued);
+    Pause->setEnabled(!View.IsCanceling);
+    Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
+    Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume the encoding") : GUI_Main_Files::tr("Pause the encoding"));
+    Pause->setAccessibleName(Pause->toolTip());
+    Stop->setEnabled(!View.IsCanceling);
+    Stop->setIcon(style()->standardIcon(View.IsQueued ? QStyle::SP_DialogCancelButton : QStyle::SP_MediaStop));
+    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : GUI_Main_Files::tr("Cancel the encoding"));
+    Stop->setAccessibleName(Stop->toolTip());
+}
 
 //***************************************************************************
 // Helpers
@@ -291,6 +378,7 @@ void GUI_Main_Files::Refresh()
     {
         QTreeWidgetItem* Item = Package_Add(i);
         Item->setExpanded(!Collapsed.contains(Item->data(Column_Name, Role_Key).toString()));
+        Encoding_Set(Item, i);
     }
 
     // Back to what the user selected
@@ -309,6 +397,39 @@ void GUI_Main_Files::Refresh()
 
     if (Selection() != Selection_Before)
         Q_EMIT Selection_Changed();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Encoding_Set(QTreeWidgetItem* Item, size_t Pos)
+{
+    GUI_Main::encoding_view View;
+    files_encoding* Widget = static_cast<files_encoding*>(itemWidget(Item, Column_Status));
+    if (!Main->Encoding_View(Pos, View))
+    {
+        if (Widget)
+            removeItemWidget(Item, Column_Status);
+        return;
+    }
+    if (!Widget)
+    {
+        Widget = new files_encoding(Main, Main->Packages[Pos].Id, this);
+        Item->setSizeHint(Column_Status, QSize(0, Widget->sizeHint().height()));
+        Item->setText(Column_Status, QString()); // Under the widget
+        setItemWidget(Item, Column_Status, Widget);
+    }
+    Widget->Set(View);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Encodings_Update()
+{
+    for (int i = 0; i < topLevelItemCount(); i++)
+    {
+        QTreeWidgetItem* Item = topLevelItem(i);
+        const size_t Pos = (size_t)Item->data(Column_Name, Role_Package).toULongLong();
+        if (Pos < Main->Packages.size())
+            Encoding_Set(Item, Pos);
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -353,6 +474,8 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         QString Tip = Track.FileName;
         if (!Track.Fields.empty())
             Tip += QLatin1Char('\n') + tr("Double-click to see the metadata");
+        if (Track.IsMetadataPartial)
+            Tip += QLatin1Char('\n') + tr("Only the first and the last files were read, Actions > Analyze again reads all of them");
         Child->setToolTip(Column_Name, ToolTip_Text(Tip));
         Child->setText(Column_Type, Track.Flavor);
         Child->setToolTip(Column_Type, ToolTip_Text(Track.Flavor));

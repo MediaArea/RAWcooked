@@ -75,6 +75,7 @@ struct gui_track
     bool                        MayHavePaddingBits = false; // Padding bits of the content may be not zero, a choice about their check is needed for encoding
     bool                        NeedsCheck = false; // The content is encoded only with the full check after the encoding
     bool                        IsMetadataComplete = true; // False if the metadata of some files could not be read
+    bool                        IsMetadataPartial = false; // Only the first and the last files were read (quick analysis): the metadata is the one of these files, the files between them are not known
     std::vector<gui_field>      Fields;
 
     bool                        IsModified() const; // At least a field is modified
@@ -113,6 +114,7 @@ struct gui_package
         Kind_Compressed,        // Matroska file(s) to decode or check
     };
 
+    quint64                     Id = 0;             // Unique in the session: identifies the package while the list changes (encodings in the background)
     QStringList                 Inputs;             // A directory, or one or several files (native separators)
     bool                        IsDirectory = false;
     kind                        Kind = Kind_Unknown;
