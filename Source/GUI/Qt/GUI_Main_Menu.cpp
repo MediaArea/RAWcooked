@@ -290,7 +290,7 @@ void GUI_Main::Menu_Create()
     Reports[operation::Report_Max] =
     {
         { QT_TR_NOOP("&Rule violations (CSV)..."), QT_TR_NOOP("Write the rules of the active rule sets violated by each file of the selected package (--rules-report)") },
-        { QT_TR_NOOP("Image data &checksums (framemd5)..."), QT_TR_NOOP("Encode the selected package and write the checksum of each of its frames, computed by FFmpeg during the encoding (--framemd5)") },
+        { QT_TR_NOOP("Image data &checksums (framemd5)..."), QT_TR_NOOP("Write the checksum of each frame of the selected package, computed by FFmpeg without encoding (--framemd5 --no-encode)") },
         { QT_TR_NOOP("&Sequence analysis (simple)..."), QT_TR_NOOP("Write the first issue of each kind in the numbering of the files of each track of the selected package (--sequence-report)") },
         { QT_TR_NOOP("Sequence analysis (&full)..."), QT_TR_NOOP("Write all the issues in the numbering of the files of each track of the selected package (--sequence-report-full)") },
         { QT_TR_NOOP("&Metadata (CSV or JSON)..."), QT_TR_NOOP("Write the metadata of each file of the selected package (--metadata-report)") },
@@ -663,14 +663,13 @@ void GUI_Main::OnMenu_Reports(int Report)
 {
     if (!Action_Begin())
         return;
-    const bool IsEncoding = Report == operation::Report_FrameMd5; // FFmpeg computes these checksums while it encodes
-    const std::vector<size_t> List = IsEncoding ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed);
+    const std::vector<size_t> List = Report == operation::Report_FrameMd5 ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed); // FFmpeg computes the checksums: it must be able to read the package
     if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
         return; // A report is about the files of a package
     const gui_package& Package = Packages[List.front()];
 
     //User interaction: the modified metadata is not in the files, then the file to write (by default next to the package, with the name the library gives it)
-    if (!IsEncoding && !Modified_Lose(List, tr("The report is about the files as they are on the disk, without these modifications."), tr("&Continue")))
+    if (!Modified_Lose(List, tr("The report is about the files as they are on the disk, without these modifications."), tr("&Continue")))
         return;
     QString Title, Extension, Filter;
     switch (Report)
@@ -691,29 +690,6 @@ void GUI_Main::OnMenu_Reports(int Report)
     if (FileName.isEmpty() || IsBusy())
         return;
     FileName = QDir::toNativeSeparators(FileName);
-
-    if (IsEncoding)
-    {
-        // The only way to these checksums: the user is told before the questions of an encoding
-        if (Message_Ask(QMessageBox::Information,
-                        tr("The checksums of the frames are computed by FFmpeg while it encodes: %1 is encoded to a Matroska file.").arg(Package.Name()),
-                        tr("The checksums are written in %1 during the encoding.").arg(FileName),
-                        QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok, { { QMessageBox::Ok, tr("&Continue") } }) != QMessageBox::Ok)
-            return;
-        std::vector<operation> Encodings;
-        if (!Encode_Prepare(operation::Encode, List, Encodings))
-            return;
-
-        //Running
-        Operations_Begin(tr("encoding"), tr("Encoding finished"));
-        for (operation& Operation : Encodings)
-        {
-            Operation.MoreArguments << QStringLiteral("--framemd5-name") << FileName; // After the preferences: this name is the one which is used
-            Operations_Add(Operation);
-        }
-        Operations_Start();
-        return;
-    }
 
     // The user accepted that a file having this name is replaced: the library does not ask again
     if (QFileInfo::exists(FileName) && !QFile::remove(FileName))

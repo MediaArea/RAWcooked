@@ -465,9 +465,10 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         Dir = &Dir_Temp;
 
     // Encoding: the other files must have the flavor, the frame size and the orientation of the first file
+    // Same for the framemd5 file without encoding, FFmpeg reads the files the same way
     sequence_format First_Format;
     const sequence_format* First = nullptr;
-    if (Global.Actions[Action_Encode]) {
+    if (Global.Actions[Action_Encode] || Global.FrameMd5Only()) {
         First_Format = { SingleFile.Flavor, SingleFile.Flavor_String(), SingleFile.FrameWidth, SingleFile.FrameHeight, SingleFile.FrameOrientation };
         First = &First_Format;
     }
@@ -787,7 +788,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         }
         else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor))
                || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)))
-              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly) // If --no-checking-padding is not present, and padding bits are not relevant when editing, and this choice is not requested by an analysis
+              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly && !Global.FrameMd5Only()) // If --no-checking-padding is not present, and padding bits are not relevant when editing or for the framemd5 file without encoding, and this choice is not requested by an analysis
         {
             Global.ProgressIndicator_Stop();
             if (Global.Actions[Action_Check])
@@ -1537,7 +1538,7 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += GetLibraryName();
             *Global.Log += ' ';
             *Global.Log += GetLibraryVersion();
-            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
+            if (((Global.Actions[Action_Encode] && !Global.AnalyzeOnly) || Global.FrameMd5Only()) && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
             {
                 *Global.Log += ", FFmpeg ";
                 *Global.Log += Global.FFmpeg_Version();
@@ -1666,7 +1667,7 @@ int core::Run(const char* argv[], int argc)
         default:
             if (Global.AnalyzeOnly)
                 break; // No question, the warnings are only shown
-            if ((!Value && Global.Actions[Action_Encode] && !Output.Streams.empty())
+            if ((!Value && (Global.Actions[Action_Encode] || Global.FrameMd5Only()) && !Output.Streams.empty())
                 || (Global.Actions[Action_Check] && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty()))
             {
                 if (!Global.Question_Callback || !Global.Question_Callback("Do you want to continue despite warnings?"))
@@ -1676,11 +1677,12 @@ int core::Run(const char* argv[], int argc)
     }
 
 
-    // FFmpeg
+    // FFmpeg, for the encoding or for the framemd5 file only
+    const auto FrameMd5Only = Global.FrameMd5Only();
     auto Stop_DuringEncoding = false;
     if ((Global.Stop_Requested || Global.Cancel) && !Value)
         Value = 1;
-    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
+    if (!Value && ((Global.Actions[Action_Encode] && !Global.AnalyzeOnly) || FrameMd5Only))
     {
         auto Encoding_Start = chrono::steady_clock::now();
         Value = Output.Process(Global, RAWcooked.Version == rawcooked::version::v2);
@@ -1691,7 +1693,7 @@ int core::Run(const char* argv[], int argc)
                 Value = 1;
         }
         auto Encoding_Seconds = chrono::duration<double>(chrono::steady_clock::now() - Encoding_Start).count();
-        if (!Value && Global.ShowStats && !Global.DisplayCommand && !Output.Streams.empty())
+        if (!Value && Global.ShowStats && !Global.DisplayCommand && !Output.Streams.empty() && !FrameMd5Only)
         {
             // Duration of the content, with the frame rate given to FFmpeg if the input files have none
             double FrameRate = 0;
@@ -1784,7 +1786,7 @@ int core::Run(const char* argv[], int argc)
         Global.ProgressIndicator_Stop();
         cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
         if (Stop_DuringEncoding)
-            cerr << "Warning: " << Global.OutputFileName << " is incomplete, it must not be used." << endl;
+            cerr << "Warning: " << (FrameMd5Only ? Global.FrameMd5FileName : Global.OutputFileName) << " is incomplete, it must not be used." << endl;
     }
 
     // Check result

@@ -883,8 +883,8 @@ void GUI_Main::Menu_Update()
     const QString NoReport = Busy || Packages.empty() ? Nothing : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
     for (size_t i = 0; i < Menu_Reports_List.size(); i++)
     {
-        if (i == operation::Report_FrameMd5)
-            Menu_Enable(Menu_Reports_List[i], !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? NoReport : NoEncode); // Written by an encoding
+        if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && Uncompressed.empty())
+            Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("The checksums are computed by FFmpeg: not available for a package which can not be encoded")); // FFmpeg may not read it
         else
             Menu_Enable(Menu_Reports_List[i], !Busy && Analyzable.size() == 1, NoReport);
     }
@@ -1314,6 +1314,18 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
         case operation::Report :
             // An analysis, as the one which opens the package, with the option of the report
             Arguments = Options.Arguments(Operation_Analyze);
+            if (Operation.Which == operation::Report_FrameMd5)
+            {
+                // Not only an analysis: FFmpeg then reads the content for the checksums, without encoding
+                if (Options.Arguments(Operation_Encode).contains(QStringLiteral("--framemd5-an")))
+                    Arguments << QStringLiteral("--framemd5-an"); // Same content as the file written during an encoding
+                Arguments << QStringLiteral("--framemd5-name") << Operation.Output;
+                Arguments << QStringLiteral("--no-decode") << QStringLiteral("--no-encode");
+                if (!Package.IsDirectory)
+                    Arguments << QStringLiteral("--file");
+                Arguments << Inputs;
+                break;
+            }
             switch (Operation.Which)
             {
                 case operation::Report_Rules :
@@ -1391,7 +1403,8 @@ void GUI_Main::Operations_Start()
                 Operation_Current.Output_Time = Info.lastModified();
                 break;
             }
-            case operation::Report  : Job->AnalyzeOnly = true; // Nothing but the report is written
+            case operation::Report  : Job->AnalyzeOnly = Operation_Current.Which != operation::Report_FrameMd5; // Nothing but the report is written; the checksums are computed by FFmpeg after the analysis
+                                      Job->Overwrite = !Job->AnalyzeOnly; // Accepted by the user when the file of the report was chosen
                                       break;
             default                 : ;
         }
@@ -1493,7 +1506,9 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
         {
             // Not as a command line, as an analysis: the same command would encode
             QStringList Arguments = Job->Arguments;
-            Arguments.erase(Arguments.begin() + Arguments.indexOf(QStringLiteral("--info")), Arguments.end());
+            const qsizetype Options_End = Arguments.indexOf(Operation.Which == operation::Report_FrameMd5 ? QStringLiteral("--no-decode") : QStringLiteral("--info"));
+            if (Options_End >= 0)
+                Arguments.erase(Arguments.begin() + Options_End, Arguments.end());
             Text += tr("Report about %1, options: %2").arg(Inputs_Text(Package.Inputs), Arguments_Text(Arguments));
             break;
         }
@@ -1616,6 +1631,8 @@ void GUI_Main::Progress_Text(const QString& Text)
 QString GUI_Main::Progress_Phase() const
 {
     // An encoding has parts with their own progress; the other operations have one
+    if (Job && Operation_Current.Kind == operation::Report && Operation_Current.Which == operation::Report_FrameMd5)
+        return Job->Phase() == GUI_Job::Phase_Encoder ? tr("computing the checksums with FFmpeg") : tr("reading the files"); // Also 2 parts
     if (!Job || (Operation_Current.Kind != operation::Encode && Operation_Current.Kind != operation::Command))
         return QString();
     switch (Job->Phase())

@@ -93,10 +93,14 @@ int output::Process(global& Global, bool IgnoreReversibilityFile)
 //---------------------------------------------------------------------------
 int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReversibilityFile)
 {
+    // Without encoding, FFmpeg is run for the framemd5 file only: same inputs, nothing about the Matroska file
+    const auto FrameMd5Only = Global.FrameMd5Only();
+
     // Defaults
-    if (int Value = Global.SetDefaults())
-        return Value;
-    if (Global.OutputOptions.find("slices") == Global.OutputOptions.end())
+    if (!FrameMd5Only)
+        if (int Value = Global.SetDefaults())
+            return Value;
+    if (!FrameMd5Only && Global.OutputOptions.find("slices") == Global.OutputOptions.end())
     {
         // Slice count depends on frame size, 0 for the encoder default
         string Slices;
@@ -325,7 +329,7 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
 
     // Map when there are several streams
     size_t MapPos = 0;
-    if (Streams.size()>1)
+    if (Streams.size()>1 && !FrameMd5Only) // Streams of the framemd5 file are chosen by FFmpeg, as during an encoding
     {
         for (size_t i = 0; i < Streams.size(); i++)
         {
@@ -341,13 +345,15 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     // Output
     for (map<string, string>::iterator Option = Global.OutputOptions.begin(); Option != Global.OutputOptions.end(); Option++)
     {
+        if (FrameMd5Only && Option->first != "n" && Option->first != "y" && Option->first != "loglevel")
+            continue; // The other options are for the Matroska file
         Command += " -" + Option->first;
         if (!Option->second.empty())
             Command += ' ' + Option->second;
     }
     for (size_t i = 0; i < Attachments.size(); i++)
     {
-        if (!Global.Actions[Action_Version2])
+        if (!Global.Actions[Action_Version2] && !FrameMd5Only)
         {
             stringstream t;
             t << MapPos++;
@@ -356,9 +362,9 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     }
     stringstream t;
     t << MapPos++;
-    if (!IgnoreReversibilityFile)
+    if (!IgnoreReversibilityFile && !FrameMd5Only)
         Command += " -attach " + QuotedName(Global.rawcooked_reversibility_FileName) + " -metadata:s:" + t.str() + " mimetype=application/octet-stream -metadata:s:" + t.str() + " \"filename=RAWcooked reversibility data\" ";
-    if (Global.OutputFileName.empty())
+    if (Global.OutputFileName.empty() && !FrameMd5Only)
     {
         Global.OutputFileName = FileName;
         if (Global.OutputFileName.back() == '/'
@@ -369,8 +375,11 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
             Global.OutputFileName.pop_back();
         Global.OutputFileName += ".mkv";
     }
-    Command += " -f matroska ";
-    Command += QuotedName(Global.OutputFileName);
+    if (!FrameMd5Only)
+    {
+        Command += " -f matroska ";
+        Command += QuotedName(Global.OutputFileName);
+    }
     for (const auto& Option : Global.MoreOutputOptions)
     {
         Command += ' ';
@@ -415,11 +424,14 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     if (Global.DisplayCommand)
     {
         cout << Command;
-        if (Global.Actions[Action_Version2])
+        if (Global.Actions[Action_Version2] && !FrameMd5Only)
             cout << " && cat " << QuotedName(Global.rawcooked_reversibility_FileName) << " >> " << QuotedName(Global.OutputFileName);
 
         // Temporary files deleted by the displayed command after their use
-        cout << " && rm " << QuotedName(Global.rawcooked_reversibility_FileName);
+        if (!FrameMd5Only)
+            cout << " && rm " << QuotedName(Global.rawcooked_reversibility_FileName);
+        else if (!FilesToRemove.empty())
+            cout << " && rm";
         for (auto FileToRemove : FilesToRemove)
         {
             cout << ' ' << QuotedName(FileToRemove->FileName);

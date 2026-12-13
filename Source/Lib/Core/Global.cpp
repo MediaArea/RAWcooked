@@ -259,10 +259,10 @@ bool global::CheckFFmpeg(bool IsCompressed)
         }
     }
 
-    // FFmpeg binary is needed for encoding
-    if (IsCompressed || !Actions[Action_Encode] || DisplayCommand || !FFmpeg_Version().empty())
+    // FFmpeg binary is needed for encoding, and for the framemd5 file without encoding
+    if (IsCompressed || (!Actions[Action_Encode] && !FrameMd5Only()) || DisplayCommand || !FFmpeg_Version().empty())
         return true;
-    FFmpeg_Error = "Error: FFmpeg binary " + BinName + " can not be run, it is needed for encoding";
+    FFmpeg_Error = "Error: FFmpeg binary " + BinName + " can not be run, it is needed for " + (Actions[Action_Encode] ? "encoding" : "the framemd5 file");
     if (!BinName_IsProvided)
         FFmpeg_Error += " (ffmpeg-ma or ffmpeg is searched in the directory of the executable, in its ffmpeg, ffmpeg/lib or ffmpeg/bin subdirectory or in PATH)";
     FFmpeg_Error += '.';

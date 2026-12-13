@@ -117,6 +117,7 @@ public:
     const string& FFmpeg_Version(); // Version of the FFmpeg binary, empty if it can not be run
     bool FFmpeg_LimitedSlices(); // True if the FFmpeg binary is older than FFmpeg 8.0 (its FFV1 encoder does not accept 2x more slices per line than per column or 32 slices per column), false if unknown
     bool CheckFFmpeg(bool IsCompressed); // False if the FFmpeg binary (encoding) or the FFmpeg libraries (FFmpeg decoders) are needed and not available, FFmpeg_Error is then set
+    bool FrameMd5Only() const { return Actions[Action_FrameMd5] && !Actions[Action_Encode] && !Actions[Action_Info] && !AnalyzeOnly; } // FFmpeg is run for the framemd5 file only: no encoding, no Matroska file; nothing is written with --info
     string FFmpeg_Error;
 
     // Stats

@@ -445,6 +445,8 @@ ReturnValue Help(const char* /*Name*/)
         "       --framemd5\n"
         "              Compute the framemd5 of input frames and store it to a sidecar\n"
         "              file.\n"
+        "              With --no-encode, only this file is written: no encoding, no\n"
+        "              Matroska file.\n"
         "              See FFmpeg framemd5 documentation for more information.\n"
         "\n"
         "       --framemd5-an\n"

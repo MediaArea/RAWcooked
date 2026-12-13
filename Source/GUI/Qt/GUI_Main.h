@@ -212,7 +212,7 @@ private:
         enum report
         {
             Report_Rules,       // Rules of the active rule sets violated by each file (CSV)
-            Report_FrameMd5,    // Checksums of the frames: FFmpeg computes them during an encoding, it is an operation of kind Encode
+            Report_FrameMd5,    // Checksums of the frames, computed by FFmpeg after the analysis (no encoding): for a package which can be encoded
             Report_Sequence,    // Issues in the numbering of the files, the first one per column and track (CSV)
             Report_Sequence_Full, // Same, all the issues
             Report_Metadata,    // Metadata of each file (CSV or JSON)
