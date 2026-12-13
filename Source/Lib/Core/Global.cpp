@@ -1999,6 +1999,13 @@ void global::ProgressIndicator_Start(size_t Total)
 }
 
 //---------------------------------------------------------------------------
+void global::Edits_BackupLeft(const string& FileName)
+{
+    lock_guard<mutex> Lock(Edits_BackupsLeft_Mutex);
+    Edits_BackupsLeft.push_back(FileName);
+}
+
+//---------------------------------------------------------------------------
 bool global::InUse_Retry(const string& FileName)
 {
     // "Retry" for all the other files: a file is tried again without question during this time, then the user is asked again

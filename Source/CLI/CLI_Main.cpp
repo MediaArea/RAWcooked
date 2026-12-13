@@ -9,6 +9,7 @@
 #include <string>
 #include "Lib/Core/Core.h"
 #include "Lib/Core/Embarc_Cli.h"
+#include "Lib/Utils/FileIO/FileIO.h"
 #if defined(_WIN32) || defined(_WINDOWS)
     #define WIN32_LEAN_AND_MEAN
     #ifndef NOMINMAX
@@ -28,27 +29,75 @@ core Core;
 
 //---------------------------------------------------------------------------
 // Ctrl+C: clean stop (intermediate files deleted) if the processing handles it, else (or if pressed again) default handling (termination)
+// The termination waits for the end of the rewrite of a file by an edit, if one is in progress (the file is not left half written), except if Ctrl+C is pressed once more
+// What must be known about the files written meanwhile (e.g. a file which is not restored) is shown before this termination
 static const char Stop_Message[] = "\nStopping, press Ctrl+C again for terminating now.\n";
+static const char Stop_Wait_Message[] = "\nA file is being written again, terminating when it is done; press Ctrl+C again for terminating now (the file would be damaged, its previous content in the .rawcooked.orig file next to it).\n";
 #if defined(_WIN32) || defined(_WINDOWS)
 static BOOL WINAPI Stop_Handler(DWORD Type)
 {
-    if ((Type != CTRL_C_EVENT && Type != CTRL_BREAK_EVENT) || !Core.Global.Stop_IsHandled || Core.Global.Stop_Requested.exchange(true))
-        return FALSE;
     DWORD Written;
-    WriteFile(GetStdHandle(STD_ERROR_HANDLE), Stop_Message, sizeof(Stop_Message) - 1, &Written, nullptr);
-    return TRUE;
+    const auto IsCtrl = Type == CTRL_C_EVENT || Type == CTRL_BREAK_EVENT;
+    if (IsCtrl && Core.Global.Stop_IsHandled && !Core.Global.Stop_Requested.exchange(true))
+    {
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), Stop_Message, sizeof(Stop_Message) - 1, &Written, nullptr);
+        return TRUE;
+    }
+
+    // Termination
+    static atomic<bool> IsWaiting{ false };
+    if (IsWaiting.exchange(true))
+        return FALSE;
+    if (IsCtrl)
+    {
+        // By Stop_Terminate() at the end of the write if one is in progress; no wait here, the next Ctrl+C would not be seen (the handlers are called one at a time)
+        if (!File_Critical_Stop())
+            return FALSE;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), Stop_Wait_Message, sizeof(Stop_Wait_Message) - 1, &Written, nullptr);
+        return TRUE;
+    }
+    while (File_Critical_Stop()) // The console is closed, etc.: as long as the system lets it
+        Sleep(20);
+    return FALSE;
+}
+static void Stop_Terminate()
+{
+    DWORD Written;
+    const auto Messages = File_Critical_Messages();
+    if (!Messages.empty())
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), Messages.c_str(), (DWORD)Messages.size(), &Written, nullptr);
+    ExitProcess(STATUS_CONTROL_C_EXIT);
 }
 #else
 extern "C" void Stop_Handler(int Signal)
 {
-    if (!Core.Global.Stop_IsHandled || Core.Global.Stop_Requested.exchange(true))
+    if (Core.Global.Stop_IsHandled && !Core.Global.Stop_Requested.exchange(true))
     {
-        signal(Signal, SIG_DFL);
-        raise(Signal);
+        if (write(STDERR_FILENO, Stop_Message, sizeof(Stop_Message) - 1) < 0)
+            return;
         return;
     }
-    if (write(STDERR_FILENO, Stop_Message, sizeof(Stop_Message) - 1) < 0)
+
+    // Termination, by Stop_Terminate() at the end of the write if one is in progress
+    static volatile sig_atomic_t IsWaiting = 0;
+    if (!IsWaiting && File_Critical_Stop())
+    {
+        IsWaiting = 1;
+        if (write(STDERR_FILENO, Stop_Wait_Message, sizeof(Stop_Wait_Message) - 1) < 0)
+            return;
         return;
+    }
+    signal(Signal, SIG_DFL);
+    raise(Signal);
+}
+static void Stop_Terminate()
+{
+    const auto Messages = File_Critical_Messages();
+    if (!Messages.empty() && write(STDERR_FILENO, Messages.c_str(), Messages.size()) < 0)
+    {
+    }
+    signal(SIGINT, SIG_DFL);
+    raise(SIGINT);
 }
 #endif
 
@@ -121,14 +170,8 @@ inuse_answer InUse_Callback(const string& FileName, bool* All)
 //---------------------------------------------------------------------------
 int main(int argc, const char* argv[])
 {
-    #ifdef EMBARC
-        if (Embarc_Cli_IsCommandLine(argc, argv))
-            return Embarc_Cli_Main(argc, argv);
-    #endif
-
-    Core.Global.Ask_Callback = Ask_Callback;
-    Core.Global.Question_Callback = Question_Callback;
-    Core.Global.InUse_Callback = InUse_Callback;
+    // Also for the options of embARC (termination only)
+    File_Critical_AtEnd = Stop_Terminate;
     #if defined(_WIN32) || defined(_WINDOWS)
         SetConsoleCtrlHandler(Stop_Handler, TRUE);
     #else
@@ -138,5 +181,14 @@ int main(int argc, const char* argv[])
         sigemptyset(&Action.sa_mask);
         sigaction(SIGINT, &Action, nullptr);
     #endif
+
+    #ifdef EMBARC
+        if (Embarc_Cli_IsCommandLine(argc, argv))
+            return Embarc_Cli_Main(argc, argv);
+    #endif
+
+    Core.Global.Ask_Callback = Ask_Callback;
+    Core.Global.Question_Callback = Question_Callback;
+    Core.Global.InUse_Callback = InUse_Callback;
     return Core.Run(argv, argc);
 }

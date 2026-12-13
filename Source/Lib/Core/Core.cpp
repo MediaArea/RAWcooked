@@ -547,7 +547,7 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     }
     else
         S.FileMetadata.Clear();
-    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : function<bool(const string&)>())) { // The files of an edited track may be freed by the user
+    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse())) { // The files of an edited track may be freed by the user
         return true;
     }
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
@@ -739,7 +739,9 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
                 return Global.Question_Callback && Global.Question_Callback(Question);
             }
         };
-        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name) { return Global.InUse_Retry(Name); };
+        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>&) { return Global.InUse_Retry(Name); };
+        SingleFile.Edits_Rewrite->Run = Global.Edits_Run;
+        SingleFile.Edits_Rewrite->BackupLeft = [&Global](const string& Name) { Global.Edits_BackupLeft(Name); };
         if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
@@ -775,10 +777,12 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     SingleFile.FilePath = Name;
     SingleFile.FileMetadata = FileMetadata;
     SingleFile.Edits_Only = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !Global.Actions[Action_Info]; // Whether the content can be decoded does not matter
+    const auto Edits_IsLeftover = Global.Edits_Enabled && File_IsLeftover(*Name); // File left by an edit (temporary or backup file of a file written again): never edited, listed also when the edits are for another track
+    const auto Edits_AreWanted = Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && !Edits_IsLeftover; // Edits may be for one track only, the other tracks are not edited
 
     // Parse
     const auto IsNotParsed = Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]);
-    const auto FirstFile_HasIssue = IsNotParsed && Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && SingleFile.HasErrors() && SingleFile.Edit_IsPossible; // Issue about the content of the first file only: the files are edited, the run still fails
+    const auto FirstFile_HasIssue = IsNotParsed && Edits_AreWanted && SingleFile.HasErrors() && SingleFile.Edit_IsPossible; // Issue about the content of the first file only: the files are edited, the run still fails
     if (IsNotParsed && !FirstFile_HasIssue)
     {
         if (Core.Reports && SingleFile.IsDetected() && SingleFile.ParserCode < Uncompressed_Max)
@@ -796,6 +800,8 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
     if (!SingleFile.IsDetected() || SingleFile.ParserCode >= Uncompressed_Max)
         return false;
+    if (Edits_IsLeftover && SingleFile.IsEditable())
+        Global.Edits_Leftovers.push_back(*Name); // Listed at the end of the run
 
     // FFmpeg binary for encoding and FFmpeg libraries for the check after encoding, before the analysis of the other files
     if (!Global.CheckFFmpeg(false))
@@ -951,7 +957,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
     if (RemovedFiles.empty())
     {
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile, 1)) // Edits may be for one track only, the other tracks are not edited
+        if (Edits_AreWanted && Edits_Track(Global, SingleFile, 1))
             return true;
         if (FirstFile_HasIssue)
             return true;
@@ -996,7 +1002,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
         if (Global.Edits_Enabled && IsFileNotAccepted(Global, SingleFile.ParserCode == Parser_WAV || SingleFile.ParserCode == Parser_AIFF || SingleFile.ParserCode == Parser_AVI))
             return true; // Before the edit of the files, else the files are edited even if the command is refused
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName)) // Edits may be for one track only, the other tracks are not edited
+        if (Edits_AreWanted)
         {
             if (Global.Edits_FileCount && !Global.Edits_FileName.empty() && RemovedFiles.size() != Global.Edits_FileCount) // Not the files the caller knows, tested before the first write
             {
@@ -1517,7 +1523,7 @@ int core::ParseFile(size_t Files_Pos)
 
     // Open file
     // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
-    const auto InUse = [&](const string& Name)
+    const auto InUse = [&](const string& Name, const function<bool()>&)
     {
         return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(ParseInfo.FileMap) && Global.InUse_Retry(Name);
     };
@@ -1573,6 +1579,7 @@ int core::Run(const char* argv[], int argc)
     Global.Stop_Requested = false;
     if (int Value = Global.ManageCommandLine(argv, argc))
         return Value;
+    Global.Edits_Run = File_Run_New();
     VulkanDecoders_Devices = Global.VulkanDecoders;
 
     // Statistics and Vulkan device not found of a previous run are not kept either
@@ -2064,6 +2071,32 @@ int core::Run(const char* argv[], int argc)
             cerr << " (x" << Global.InUse_Ignored.size() << ')';
         cerr << ".\n";
         for (const auto& Name : Global.InUse_Ignored)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    }
+
+    // Edit, files which are not edited because they are files left by an edit
+    if (!Global.Edits_Leftovers.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: temporary or backup file left by an edit, not edited";
+        if (Global.Edits_Leftovers.size() > 1)
+            cerr << " (x" << Global.Edits_Leftovers.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.Edits_Leftovers)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    }
+
+    // Edit, backup files which are still there after the write of their file
+    if (!Global.Edits_BackupsLeft.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: backup file of an edit which could not be deleted, the file itself is complete: delete this backup file";
+        if (Global.Edits_BackupsLeft.size() > 1)
+            cerr << " (x" << Global.Edits_BackupsLeft.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.Edits_BackupsLeft)
             cerr << "       " << Name << '\n';
         cerr << flush;
     }

@@ -100,7 +100,7 @@ private:
     bool                        Edits_IsBigEndian = false;
     map<unsigned, string>       Edits_UserDefined; // User identification and user defined data (values may have variables): the size of the header may change, the file is then rewritten
     bool                        Edit_UserDefined_Prepare(dpx_userdefined& Plan); // True if the file can not be edited (the error is set), nothing is written
-    void                        Edit_UserDefined_Apply(const dpx_userdefined& Plan);
+    bool                        Edit_UserDefined_Apply(const dpx_userdefined& Plan); // True if something is written in the file, in place
 
     // Metadata
     void                        ListMetadataParser(vector<metadata_field>& Fields);

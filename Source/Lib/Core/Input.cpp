@@ -705,7 +705,7 @@ bool input::ReadErrors(filemap* FileMap, errors* Errors)
 }
 
 //---------------------------------------------------------------------------
-bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel, const function<bool(const string&)>& InUse)
+bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel, const file_inuse& InUse)
 {
     FileMap.ReadErrors_SetOwner(Errors);
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
@@ -728,7 +728,7 @@ bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, 
             }
             return true;
         }
-        if (!IsInUse || !InUse || !InUse(Name)) // The user is asked only once the file is open for reading, the opening for writing is tried again only if asked
+        if (!IsInUse || !InUse || !InUse(Name, {})) // The user is asked only once the file is open for reading, the opening for writing is tried again only if asked
             return false;
     }
 }

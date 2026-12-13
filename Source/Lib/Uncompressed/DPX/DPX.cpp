@@ -38,11 +38,19 @@ static const char* MessageText[] =
     "value too long or not a number for the file (edit)",
     "value violating a rule for the file (edit)",
     "file not written again for the user defined data, refused (edit)",
-    "temporary file (.rawcooked.tmp) can not be created or is already there (edit)",
+    "temporary file (.rawcooked.tmp) can not be created (edit)",
     "image data not the same after the rewrite of the file, CRC-32C mismatch, original file kept (edit)",
     "file not written again, not a regular file or a symbolic link to it (edit)",
     "symbolic link not resolved (dangling link or loop), file not edited (edit)",
-    "file not restored after a failed rewrite in place, its original content is in the .rawcooked.tmp file next to it or to the target of the link (edit)",
+    "file not restored after a failed rewrite in place, it is half written; its content before the rewrite is in the .rawcooked.orig file next to it or to the target of the link: copy this content over the file, then delete the .rawcooked.orig file (edit)",
+    "temporary file (.rawcooked.tmp) already there (e.g. from an edit which was interrupted before the file was changed), it is kept and the file is not edited: delete it, then edit again (edit)",
+    "file whose rewrite in place was interrupted or not undone (edit): it is half written, not decoded and not edited; its content before the rewrite is in the .rawcooked.orig file next to one of the names of the file (or next to the target of a link): copy this content over the file, then delete the .rawcooked.orig file",
+    "file changed by another program since its analysis, not edited (edit)",
+    "file having several names already edited with another value through another name, not edited again (edit)",
+    "backup file of the replace (.rawcooked.bak) already there, it is kept and the file is not edited (edit)",
+    "file not replaced and now named with the .rawcooked.bak suffix, its name must be given back; the edited copy is the .rawcooked.tmp file (edit)",
+    "backup of a previous rewrite in place (.rawcooked.orig) still there next to the file or to the target of the link, it is kept and the file is not edited; the file itself is complete: delete this backup, then edit again (edit)",
+    "file having several names whose rewrite in place failed through another name in this run, the file is as before and it is not written again (edit)",
 };
 
 enum code : uint8_t
@@ -62,6 +70,14 @@ enum code : uint8_t
     EditLink,
     EditLinkTarget,
     EditBackup,
+    EditTempThere,
+    EditInterrupted,
+    EditChanged,
+    EditLinkValue,
+    EditBak,
+    EditInBak,
+    EditOrigThere,
+    EditLinkFailed,
     Max
 };
 
@@ -1499,6 +1515,18 @@ void dpx::ParseBuffer()
         IsBigEndian = true;
         break;
     default:
+        if (File_IsRewriteMark(Buffer.Data(), Buffer.Size()) && File_IsRewriteName(FilePath ? *FilePath : FileName, ".dpx"))
+        {
+            // Rewrite in place by an edit interrupted or not undone: the file is half written, nothing of it is used and it is not edited (see Edit())
+            // Only a file which may be a DPX file (its name or its backup says it): another file beginning with these bytes is not a DPX file
+            SetDetected();
+            IsBigEndian = true;
+            Edit_IsPossible = true; // As another file which can not be edited: the other files of the track are edited
+            Undecodable(undecodable::EditInterrupted);
+            if (Errors)
+                Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditInterrupted, FilePath ? *FilePath : FileName);
+            return;
+        }
         Undecodable(undecodable::Header);
         return;
     }
@@ -1986,6 +2014,7 @@ struct dpx_userdefined
     uint32_t                    Offset_New = 0;
     uint32_t                    Size_New = 0;           // User-defined header length
     string                      Content;                // New content from the beginning of the user defined header, with its padding
+    vector<uint8_t>             Head;                   // Bytes of the file the plan is computed from: generic and industry specific headers (what the file has of them), then the user defined header
     bool                        Extend = false;         // The header ends before the user defined header, the standard header (2048 bytes) is created
     vector<pair<unsigned, const buffer*>> Fields;       // Other edits, written in the new header if the file is written again
 };
@@ -2045,13 +2074,19 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
     auto End = min(Buffer.Size(), FileMap->Readable_End());
     if (End < Generic_Size || (memcmp(Data, "SDPX", 4) && memcmp(Data, "XPDS", 4)))
         return Fail(undecodable::EditNotInHeader);
-    Plan.IsBigEndian = !memcmp(Data, "SDPX", 4);
+
+    // From a copy of the header, each byte is read once: a file is not written again if another program changed these bytes meanwhile (see Edit_UserDefined_Apply())
+    auto& Head = Plan.Head;
+    Head.assign(Data, Data + min(End, (size_t)UserDefined_Offset));
+    if (memcmp(Head.data(), "SDPX", 4) && memcmp(Head.data(), "XPDS", 4))
+        return Fail(undecodable::EditNotInHeader);
+    Plan.IsBigEndian = !memcmp(Head.data(), "SDPX", 4);
     const auto Get4 = [&](size_t Offset) {
-        return (uint32_t)Metadata_Unsigned(Data + Offset, 4, Plan.IsBigEndian);
+        return (uint32_t)Metadata_Unsigned(Head.data() + Offset, 4, Plan.IsBigEndian);
     };
     const uint64_t File_Size = FileMap->Size();
     Plan.Offset_Old = Get4(4);
-    const auto Start = Data_Start(Data, File_Size, Plan.IsBigEndian);
+    const auto Start = Data_Start(Head.data(), File_Size, Plan.IsBigEndian);
     if (!Start || Start != Plan.Offset_Old)
         return Fail(undecodable::EditNotInHeader); // The offset to image data of the file is not plausible, or an image element has a plausible offset before it: the end of the header is not sure
     const auto IsNotBefore = [&](size_t Offset, unsigned Begin) {
@@ -2080,6 +2115,11 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
         if ((size_t)UserDefined_Offset + Size_Old > End)
             return Fail(undecodable::BufferOverflow);
     }
+    if (!Plan.Extend) {
+        if (Head.size() < UserDefined_Offset)
+            return Fail(undecodable::BufferOverflow);
+        Head.insert(Head.end(), Data + UserDefined_Offset, Data + UserDefined_Offset + Size_Old);
+    }
 
     // New content, a field which is not edited is kept
     // User defined header smaller than the user identification: its bytes are the beginning of the user identification, and it keeps its length if nothing is added
@@ -2088,11 +2128,11 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
     if (HasValue[0])
         memcpy(&Content[0], Values[0].data(), Values[0].size());
     else if (Size_Old)
-        memcpy(&Content[0], Data + UserDefined_Offset, min(Size_Old, UserDefined_Id_Size));
+        memcpy(&Content[0], Head.data() + UserDefined_Offset, min(Size_Old, UserDefined_Id_Size));
     if (HasValue[1])
         Content += Values[1];
     else if (Size_Old > UserDefined_Id_Size)
-        Content.append((const char*)Data + UserDefined_Offset + UserDefined_Id_Size, Size_Old - UserDefined_Id_Size);
+        Content.append((const char*)Head.data() + UserDefined_Offset + UserDefined_Id_Size, Size_Old - UserDefined_Id_Size);
     if (!HasValue[0] && Size_Old < UserDefined_Id_Size && Content.size() == UserDefined_Id_Size)
         Content.resize(Size_Old);
     if (Content.find_first_not_of(string("\0\xFF", 2)) == string::npos)
@@ -2165,10 +2205,10 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
 }
 
 //---------------------------------------------------------------------------
-void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
+bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
 {
     if (!Plan.HasChange)
-        return;
+        return false;
     const auto Put4 = [&](uint8_t* Data, uint32_t Value) {
         for (unsigned i = 0; i < 4; i++)
             Data[Plan.IsBigEndian ? 3 - i : i] = (uint8_t)(Value >> (8 * i));
@@ -2176,20 +2216,40 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
 
     if (!Plan.Rewrite) {
         // In place, the user defined header is not bigger than the room for it
+        // The length after the content, and one write for both (with the bytes between them, as they are in the file): not a length without its content if a write fails
         const auto Data = const_cast<uint8_t*>(Buffer.Data());
-        Put4(Data + 32, Plan.Size_New);
         memcpy(Data + UserDefined_Offset, Plan.Content.data(), Plan.Content.size());
-        if (FileMap->Write(32, 36) || (!Plan.Content.empty() && FileMap->Write(UserDefined_Offset, UserDefined_Offset + Plan.Content.size())))
+        Put4(Data + 32, Plan.Size_New);
+        if (FileMap->Write(32, Plan.Content.empty() ? 36 : UserDefined_Offset + Plan.Content.size())) {
             Undecodable(undecodable::Write);
-        return;
+            return false;
+        }
+        return true;
     }
 
     // New file next to the file: the header with the new user defined header, then the image data as it is
-    const auto Fail = [&]() {
-        Undecodable(undecodable::Write);
+    // What must be known about a file (e.g. it is not restored) is said also when the program is terminated at the end of its write (termination asked by the user)
+    file_critical_hold Hold;
+    const auto Fail_Code = [&](undecodable::code Code) {
+        Undecodable(Code);
         if (Errors)
-            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::Write, FileName); // Listed after the message, the files which are not edited
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName); // Listed after the message, the files which are not edited
+        Hold.Message(string("\nError: undecodable ") + ParserName(ParserCode) + ' ' + undecodable::MessageText[Code] + ".\n       " + *FilePath + '\n');
+        return false;
     };
+    const auto Fail = [&]() {
+        return Fail_Code(undecodable::Write);
+    };
+    const auto BackupLeft = [&](const string& Name) {
+        // The file is complete: only a warning
+        Edit_Moved.BackupLeft = Name;
+        if (Edits_Rewrite && Edits_Rewrite->BackupLeft)
+            Edits_Rewrite->BackupLeft(Name);
+        Hold.Message("\nWarning: backup file of an edit which could not be deleted, the file itself is complete: delete this backup file.\n       " + Name + '\n');
+    };
+
+    // The file is not written if another program changed it since it was read: size and modification time (read before the image data), and bytes of the header
+    auto State = FileMap->State();
     const size_t File_Size = FileMap->Size();
     const auto Image_Size = File_Size - Plan.Offset_Old;
     const auto Delta = (int64_t)Plan.Offset_New - (int64_t)Plan.Offset_Old;
@@ -2201,13 +2261,13 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     };
     if (Plan.Extend) {
         // Standard header: the missing part has the values "not set" of the standard
-        memcpy(Header.data(), Buffer.Data(), Plan.Offset_Old);
+        memcpy(Header.data(), Plan.Head.data(), Plan.Offset_Old);
         memset(Header.data() + Plan.Offset_Old, 0xFF, UserDefined_Offset - Plan.Offset_Old);
         Length(24, Generic_Size, Generic_Size);
         Length(28, UserDefined_Offset - Generic_Size, UserDefined_Offset - Generic_Size);
     }
     else
-        memcpy(Header.data(), Buffer.Data(), UserDefined_Offset);
+        memcpy(Header.data(), Plan.Head.data(), UserDefined_Offset);
     size_t Industry_End = 0; // End of the edited fields of the industry specific header, its length covers them as when the fields are written in the file
     for (const auto& Field : Plan.Fields) {
         memcpy(Header.data() + Field.first, Field.second->Data(), Field.second->Size());
@@ -2234,11 +2294,17 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     for (unsigned i = 0; i < ElementCount; i++)
         Shift4(ImageElement_Offset + ImageElement_Size * i + 28);
 
-    const auto Fail_Code = [&](undecodable::code Code) {
-        Undecodable(Code);
-        if (Errors)
-            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName);
-    };
+    // Header of the file as it must still be when the file is written: the bytes the new header is built from, then the rest up to the image data (not kept)
+    vector<uint8_t> Head_Old(Plan.Head.begin(), Plan.Head.begin() + min(Plan.Head.size(), (size_t)Plan.Offset_Old));
+    if (Head_Old.size() < Plan.Offset_Old) {
+        FileMap->Header_Extend(Plan.Offset_Old);
+        Buffer = *FileMap;
+        const auto End = min(min(Buffer.Size(), FileMap->Readable_End()), (size_t)Plan.Offset_Old);
+        if (End > Head_Old.size())
+            Head_Old.insert(Head_Old.end(), Buffer.Data() + Head_Old.size(), Buffer.Data() + End);
+    }
+    State.Bytes = Head_Old.data();
+    State.Bytes_Size = Head_Old.size();
 
     // A symbolic link is resolved: the file it points to is written again, the link is kept
     string Target;
@@ -2256,8 +2322,9 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         default:
             return Fail();
     }
-    const auto Temp = Target + ".rawcooked.tmp";
-    const auto InUse = Edits_Rewrite ? Edits_Rewrite->InUse : function<bool(const string&)>(); // File used by another program: it may be tried again
+    const auto Temp = Target + File_Suffix_Temp;
+    const auto Original = Target + File_Suffix_Original;
+    const auto InUse = Edits_Rewrite ? Edits_Rewrite->InUse : file_inuse(); // File used by another program: it may be tried again
     const auto Reopen = [&]() {
         // The new file is the parsed file
         if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
@@ -2268,27 +2335,48 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
 
     if (IsInPlace) {
         // Several names: the file is written again in place, once for all its names, after it is closed (it is not written while it is open, whatever the name)
-        // Its backup (the temporary file) restores it if something fails, it is kept if even this fails
-        const auto Rewrites = FileMap->Rewrites();
+        // Its backup (first the temporary file) restores it if something fails, it is kept if even this fails
+        rewrite_file Content;
+        Content.Head = Header.data();
+        Content.Head_Size = Header.size();
+        Content.Tail_Offset = Plan.Offset_Old;
+        Content.File_Size = File_Size;
+        Content.State = State;
+        Content.Rewrites = FileMap->Rewrites();
+        Content.Run = Edits_Rewrite ? Edits_Rewrite->Run : 0;
         FileMap->Close();
         Buffer = *FileMap;
         rewrite_info Info;
-        const auto Result = File_Rewrite(Target, Temp, Header.data(), Header.size(), Plan.Offset_Old, File_Size, Rewrites, Info, InUse);
+        const auto Result = File_Rewrite(Target, Temp, Original, Content, Info, InUse, &Hold);
         Edit_Moved.IsChecked = Info.IsChecked;
         Edit_Moved.Crc_Before = Info.Crc_Before;
         Edit_Moved.Crc_After = Info.Crc_After;
         Edit_Moved.IsMoved = Result == rewrite::Done || Result == rewrite::Same; // Same: already done through another name
+        if (Info.IsBackupLeft)
+            BackupLeft(Original);
         Reopen();
         switch (Result) {
             case rewrite::Done:
             case rewrite::Same:
-                return;
+                return false;
+            case rewrite::OtherValue:
+                return Fail_Code(undecodable::EditLinkValue);
+            case rewrite::Changed:
+                return Fail_Code(undecodable::EditChanged);
+            case rewrite::Interrupted:
+                return Fail_Code(undecodable::EditInterrupted); // The file map is the one of the half written file
+            case rewrite::BackupThere:
+                return Fail_Code(undecodable::EditOrigThere); // Also for the target of a link
+            case rewrite::TempThere:
+                return Fail_Code(undecodable::EditTempThere); // Not from this run, it is kept
             case rewrite::NoBackup:
-                return Fail_Code(undecodable::EditTemp); // Not from this run, it is kept
+                return Fail_Code(undecodable::EditTemp);
             case rewrite::Checksum:
                 return Fail_Code(undecodable::EditChecksum);
             case rewrite::NotRestored:
                 return Fail_Code(undecodable::EditBackup);
+            case rewrite::Failed:
+                return Fail_Code(undecodable::EditLinkFailed);
             default:
                 return Fail();
         }
@@ -2307,8 +2395,9 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     auto IsWritten = false;
     {
         file Out;
-        if (Out.Open_WriteMode(string(), Temp, true, false, nullptr, true, true)) // Its permissions are the ones of the file only when it replaces it
-            return Fail_Code(undecodable::EditTemp); // Not created, e.g. a file with this name is already there: it is not from this run, it is kept
+        const auto Out_Result = Out.Open_WriteMode(string(), Temp, true, false, nullptr, true, true); // Its permissions are the ones of the file only when it replaces it
+        if (Out_Result)
+            return Fail_Code(Out_Result == file::Error_FileAlreadyExists ? undecodable::EditTempThere : undecodable::EditTemp); // A file with this name is not from this run, it is kept
         IsWritten = !Out.Write(Header.data(), Header.size());
         for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
             IsWritten = !Out.Write(Image + Pos, min(Chunk, Image_Size - Pos));
@@ -2341,15 +2430,26 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     Source.Close();
     FileMap->Close();
     Buffer = *FileMap;
-    const auto Replace_Result = File_Replace(Temp, Target, InUse);
-    Edit_Moved.IsMoved = !Replace_Result;
-    if (Replace_Result)
+    const auto Replace_Result = File_Replace(Temp, Target, State, InUse, &Hold);
+    Edit_Moved.IsMoved = Replace_Result == file_replace::Done || Replace_Result == file_replace::DoneBackupLeft;
+    if (!Edit_Moved.IsMoved && Replace_Result != file_replace::InBackup) // The file with the backup name: the edited copy is kept too
         File_Delete(Temp);
+    if (Replace_Result == file_replace::DoneBackupLeft)
+        BackupLeft(Target + File_Suffix_Backup);
     Reopen();
-    if (Replace_Result == 2)
-        Fail_Code(undecodable::EditTemp); // Backup file of the replace already there: it is not from this run, it is kept
-    else if (Replace_Result)
-        Fail();
+    switch (Replace_Result) {
+        case file_replace::Done:
+        case file_replace::DoneBackupLeft:
+            return false;
+        case file_replace::Changed:
+            return Fail_Code(undecodable::EditChanged);
+        case file_replace::BackupThere:
+            return Fail_Code(undecodable::EditBak); // Not from this run, it is kept
+        case file_replace::InBackup:
+            return Fail_Code(undecodable::EditInBak);
+        default:
+            return Fail();
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -2358,6 +2458,8 @@ void dpx::Edit()
     Edit_Moved = {};
     Edit_IsDone = false;
     Edit_IsPossible = true;
+    if (File_IsRewriteMark(Buffer.Data(), Buffer.Size()))
+        return; // Half written file (see the parsing, the error is set there): nothing more is written in it, whatever the edit
     if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
 
@@ -2368,11 +2470,27 @@ void dpx::Edit()
         edit_errors(dpx& Parser_) : Parser(Parser_), HadErrors(Parser_.HasErrors()) { Parser.Info.reset(Info_HasErrors); }
         ~edit_errors() { Parser.Edit_IsDone = !Parser.HasErrors(); if (HadErrors) Parser.SetErrors(); }
     } Edit_Errors(*this);
-    if (FileMap && !FileMap->IsWritable()) { // Opened only for reading, it can not be written
-        Undecodable(undecodable::Write);
+    const auto Fail = [&](undecodable::code Code) {
+        Undecodable(Code);
         if (Errors)
-            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::Write, FileName); // Listed after the message, the files which are not edited
-        return;
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName); // Listed after the message, the files which are not edited
+    };
+    if (FileMap && !FileMap->IsWritable()) // Opened only for reading, it can not be written
+        return Fail(undecodable::Write);
+
+    // File having several names: one edit at a time whatever the name used, from the comparison of its content with the wanted content to the writes
+    struct links_edit {
+        filemap* const FileMap;
+        const uint64_t Run;
+        bool IsBegun;
+        bool IsChanged;
+        ~links_edit() { End(); }
+        void End() { if (IsBegun) FileMap->Edit_End(Run, IsChanged); IsBegun = false; }
+    } Links_Edit{ FileMap, Edits_Rewrite ? Edits_Rewrite->Run : 0, false, false };
+    if (FileMap) {
+        if (!FileMap->Edit_Begin())
+            return Fail(undecodable::Write);
+        Links_Edit.IsBegun = true;
     }
 
     // Numbers in the endianness of this file, the edits for the other endianness are created only when a file needs them (a sequence has usually one endianness)
@@ -2471,6 +2589,7 @@ void dpx::Edit()
         for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile })
             for (const auto& Edit : *List)
                 UserDefined.Fields.emplace_back(Edit.first, &Edit.second);
+        Links_Edit.End(); // The file is closed then written again, its other names are handled there
         Edit_UserDefined_Apply(UserDefined);
         return;
     }
@@ -2496,6 +2615,15 @@ void dpx::Edit()
         }
     }
 
+    // File having several names, already changed in this run through another of its names: another content is not written (e.g. a value depending on the name)
+    auto HasChange = UserDefined.HasChange;
+    for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile, (const map<unsigned, buffer>*)&Lengths })
+        for (const auto& Edit : *List)
+            if (memcmp((const void*)(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size()))
+                HasChange = true;
+    if (HasChange && FileMap && FileMap->Edit_IsDone(Links_Edit.Run))
+        return Fail(undecodable::EditLinkValue);
+
     size_t Changed_Begin = (size_t)-1;
     size_t Changed_End = 0;
     for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile, (const map<unsigned, buffer>*)&Lengths }) {
@@ -2510,12 +2638,17 @@ void dpx::Edit()
     }
 
     // Only the header is in memory if the file is not memory mapped, one write for all edits
-    if (Changed_End && FileMap && FileMap->Write(Changed_Begin, Changed_End)) {
-        Undecodable(undecodable::Write);
-        return;
+    // The change of a file having several names is registered only when something is written
+    if (Changed_End && FileMap) {
+        if (FileMap->Write(Changed_Begin, Changed_End)) {
+            Undecodable(undecodable::Write);
+            return;
+        }
+        Links_Edit.IsChanged = true;
     }
 
-    Edit_UserDefined_Apply(UserDefined);
+    if (Edit_UserDefined_Apply(UserDefined))
+        Links_Edit.IsChanged = true;
 }
 
 //---------------------------------------------------------------------------

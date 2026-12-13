@@ -403,6 +403,7 @@ struct file
     string                      Path;
     uint64_t                    FileSize = 0;
     bool                        IsDpx = false;
+    bool                        IsInterrupted = false;  // Half written file (rewrite in place by an edit interrupted or not undone): not a DPX file
     bool                        NotFound = false;
     bool                        IsBigEndian = true;
     bool                        HasIndustry = false;    // Industry specific header read
@@ -714,6 +715,7 @@ void File_Read(filemap& FileMap, file& File)
     const auto IsMagic = !memcmp(H.data(), "SDPX", 4) || !memcmp(H.data(), "XPDS", 4);
     const auto IsVersion = (H[Version] == 'v' || H[Version] == 'V') && H[Version + 1] >= '1' && H[Version + 1] <= '9' && H[Version + 2] == '.' && H[Version + 3] >= '0' && H[Version + 3] <= '9';
     File.IsDpx = IsMagic && IsVersion;
+    File.IsInterrupted = File_IsRewriteMark(H.data(), H.size()) && File_IsRewriteName(File.Path, ".dpx");
     if (!File.IsDpx)
     {
         File.Header.clear();
@@ -1354,6 +1356,11 @@ string Native_Message(errors& Errors)
 void Edit_File(input_base_uncompressed& Parser, errors& Errors, const file& File, edit_result& Result)
 {
     Errors.ClearErrors();
+    if (File_IsLeftover(File.Path))
+    {
+        Result.Message = "Temporary or backup file left by an edit, file not edited: " + File.Path;
+        return;
+    }
     filemap FileMap;
     // Only the header is read and written, as the native edit (memory map on Windows)
     #if defined(_WIN32) || defined(_WINDOWS)
@@ -1453,6 +1460,7 @@ void ApplyChanges(const string& Input, const map<string, file>& Files)
             First->Parse(buffer_view());
         First->Edits_Rewrite = make_shared<input_base_uncompressed::edits_rewrite>();
         First->Edits_Rewrite->Question = Rewrite_IsAccepted;
+        First->Edits_Rewrite->Run = File_Run_New();
         First->Track_FileCount = Files.size();
         stringstream Messages; // Refused values, one line per edit
         auto Cerr = cerr.rdbuf(Messages.rdbuf());
@@ -1521,6 +1529,8 @@ void ApplyChanges(const string& Input, const map<string, file>& Files)
         const auto& Result = Results[i];
         if (Result.Moved.IsChecked && Result.Moved.Crc_Before != Result.Moved.Crc_After)
             Mismatches.push_back(List[i]->Name + " - Original: " + Hash_Text(Result.Moved.Crc_Before) + " New: " + Hash_Text(Result.Moved.Crc_After));
+        if (!Result.Moved.BackupLeft.empty())
+            Out_Line("Backup file of an edit which could not be deleted, the file itself is complete: delete this backup file: " + Result.Moved.BackupLeft);
         if (!Result.IsEdited)
         {
             Out_Line(Result.Message);
@@ -1615,6 +1625,8 @@ int Run(int argc, const char* argv[])
     {
         if (File.NotFound)
             Out_Line("File not found checking is dpx");
+        if (File.IsInterrupted)
+            Out_Line("File whose rewrite in place was interrupted or not undone (edit): it is half written, not read and not edited; its content before the rewrite is in the .rawcooked.orig file next to one of the names of the file (or next to the target of a link): copy this content over the file, then delete the .rawcooked.orig file: " + File.Path);
         if (!File.IsDpx)
             continue;
         Valid++;

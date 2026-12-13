@@ -100,6 +100,11 @@ public:
     hashes*                     Hashes = nullptr;
     errors                      Errors;
     bool                        Edits_Accepted = false; // A track accepted the edits
+    uint64_t                    Edits_Run = 0; // File_Run_New() of this run, see File_Rewrite()
+    vector<string>              Edits_Leftovers; // Tracks which are not edited because they are files left by an edit (temporary or backup file), first file of each one
+    vector<string>              Edits_BackupsLeft; // Backup files which could not be deleted after the write of their file by an edit (the files are complete)
+    mutex                       Edits_BackupsLeft_Mutex;
+    void                        Edits_BackupLeft(const string& FileName); // From any thread
     bitset<Parser_Max>          Edits_NotEditable; // Formats of the tracks which are not images and can not be edited, such tracks are left as they are
     ask_callback                Ask_Callback = nullptr;
     question_callback           Question_Callback = nullptr;

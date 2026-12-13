@@ -322,7 +322,9 @@ public:
         mutex                   Mutex;
         uint8_t                 Answer = 0; // 0 not asked, 1 accepted, 2 refused
         function<bool(const string&)> Question; // False: the files are not rewritten
-        function<bool(const string&)> InUse; // A file can not be written because it is used by another program (its name is given): true if it must be tried again; not tried again if not set
+        file_inuse              InUse; // A file can not be written because it is used by another program: true if it must be tried again; not tried again if not set
+        uint64_t                Run = 0; // File_Run_New() of the run: a file having several names is changed once in a run, whatever the name used; not checked if 0
+        function<void(const string&)> BackupLeft; // A backup file of a file written again could not be deleted (the file itself is complete): called with its name, from any thread
     };
     shared_ptr<edits_rewrite>   Edits_Rewrite; // Question asked once, before the first file is rewritten by an edit; rewritten without question if not set; before AddEdits()
     struct edit_moved // Image data of the last parsed file moved by an edit (the file is written again)
@@ -331,6 +333,7 @@ public:
         bool                    IsMoved = false; // The file is replaced
         uint32_t                Crc_Before = 0; // Of the image data
         uint32_t                Crc_After = 0;
+        string                  BackupLeft; // Backup file which could not be deleted (the file itself is complete), if any
     };
     edit_moved                  Edit_Moved;
     bool                        Edit_IsDone = false; // The edits were applied to the last parsed file (or it already had the values), whatever the parsing says about its content
