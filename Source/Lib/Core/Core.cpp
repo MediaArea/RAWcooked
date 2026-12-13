@@ -745,9 +745,12 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
         SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>& IsFree) { return Global.InUse_Retry(Name, IsFree); };
         SingleFile.Edits_Rewrite->Run = Global.Edits_Run;
         SingleFile.Edits_Rewrite->BackupLeft = [&Global](const string& Name) { Global.Edits_BackupLeft(Name); };
+        SingleFile.Edits_Rewrite->IsStopped = [&Global]() { return Global.Cancel || Global.Stop_Requested; }; // The file being changed is finished, the other ones are not begun
+        SingleFile.Edits_Rewrite->Done = &Global.Edits_Files_Done;
         if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
+        Global.Edits_Files_Total += FileCount;
         return false;
     }
     if (SingleFile.IsSequence)

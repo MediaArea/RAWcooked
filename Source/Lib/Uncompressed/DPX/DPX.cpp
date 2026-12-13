@@ -2240,6 +2240,13 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     const auto Fail = [&]() {
         return Fail_Code(undecodable::Write);
     };
+    const auto IsStopped = [&]() {
+        // Stop requested: a file which is not yet changed is left as it is
+        if (!Edits_Rewrite || !Edits_Rewrite->IsStopped || !Edits_Rewrite->IsStopped())
+            return false;
+        Edit_IsStopped = true;
+        return true;
+    };
     const auto BackupLeft = [&](const string& Name) {
         // The file is complete: only a warning
         Edit_Moved.BackupLeft = Name;
@@ -2344,6 +2351,8 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         Content.State = State;
         Content.Rewrites = FileMap->Rewrites();
         Content.Run = Edits_Rewrite ? Edits_Rewrite->Run : 0;
+        if (Edits_Rewrite)
+            Content.IsStopped = Edits_Rewrite->IsStopped;
         FileMap->Close();
         Buffer = *FileMap;
         rewrite_info Info;
@@ -2358,6 +2367,9 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         switch (Result) {
             case rewrite::Done:
             case rewrite::Same:
+                return false;
+            case rewrite::Stopped:
+                Edit_IsStopped = true;
                 return false;
             case rewrite::OtherValue:
                 return Fail_Code(undecodable::EditLinkValue);
@@ -2393,18 +2405,24 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         return Fail();
     static const size_t Chunk = 16 * 1024 * 1024;
     auto IsWritten = false;
+    if (IsStopped())
+        return false;
     {
         file Out;
         const auto Out_Result = Out.Open_WriteMode(string(), Temp, true, false, nullptr, true, true); // Its permissions are the ones of the file only when it replaces it
         if (Out_Result)
             return Fail_Code(Out_Result == file::Error_FileAlreadyExists ? undecodable::EditTempThere : undecodable::EditTemp); // A file with this name is not from this run, it is kept
         IsWritten = !Out.Write(Header.data(), Header.size());
-        for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
+        for (size_t Pos = 0; IsWritten && Pos < Image_Size && !IsStopped(); Pos += Chunk)
             IsWritten = !Out.Write(Image + Pos, min(Chunk, Image_Size - Pos));
-        if (IsWritten && Out.Flush()) // On the disk before it replaces the file
+        if (IsWritten && !Edit_IsStopped && Out.Flush()) // On the disk before it replaces the file
             IsWritten = false;
         if (Out.Close())
             IsWritten = false;
+    }
+    if (Edit_IsStopped || IsStopped()) {
+        File_Delete(Temp); // The file itself is not changed
+        return false;
     }
 
     // What is written is read back before it replaces the file: the header as it was built and the same image data (CRC-32C before and after)
@@ -2430,7 +2448,7 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     Source.Close();
     FileMap->Close();
     Buffer = *FileMap;
-    const auto Replace_Result = File_Replace(Temp, Target, State, InUse, &Hold);
+    const auto Replace_Result = File_Replace(Temp, Target, State, InUse, &Hold, Edits_Rewrite ? Edits_Rewrite->IsStopped : function<bool()>());
     Edit_Moved.IsMoved = Replace_Result == file_replace::Done || Replace_Result == file_replace::DoneBackupLeft;
     if (!Edit_Moved.IsMoved && Replace_Result != file_replace::InBackup) // The file with the backup name: the edited copy is kept too
         File_Delete(Temp);
@@ -2440,6 +2458,9 @@ bool dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     switch (Replace_Result) {
         case file_replace::Done:
         case file_replace::DoneBackupLeft:
+            return false;
+        case file_replace::Stopped:
+            Edit_IsStopped = true;
             return false;
         case file_replace::Changed:
             return Fail_Code(undecodable::EditChanged);
@@ -2457,18 +2478,29 @@ void dpx::Edit()
 {
     Edit_Moved = {};
     Edit_IsDone = false;
+    Edit_IsStopped = false;
     Edit_IsPossible = true;
     if (File_IsRewriteMark(Buffer.Data(), Buffer.Size()))
         return; // Half written file (see the parsing, the error is set there): nothing more is written in it, whatever the edit
     if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
+    if (Edits_Rewrite && Edits_Rewrite->IsStopped && Edits_Rewrite->IsStopped()) {
+        Edit_IsStopped = true; // Stop requested: the edit of the file is not begun
+        return;
+    }
 
     // The errors of the edit apart from the ones of the parsing
     struct edit_errors {
         dpx& Parser;
         const bool HadErrors;
         edit_errors(dpx& Parser_) : Parser(Parser_), HadErrors(Parser_.HasErrors()) { Parser.Info.reset(Info_HasErrors); }
-        ~edit_errors() { Parser.Edit_IsDone = !Parser.HasErrors(); if (HadErrors) Parser.SetErrors(); }
+        ~edit_errors() {
+            Parser.Edit_IsDone = !Parser.HasErrors() && !Parser.Edit_IsStopped;
+            if (Parser.Edit_IsDone && Parser.Edits_Rewrite && Parser.Edits_Rewrite->Done)
+                ++*Parser.Edits_Rewrite->Done;
+            if (HadErrors)
+                Parser.SetErrors();
+        }
     } Edit_Errors(*this);
     const auto Fail = [&](undecodable::code Code) {
         Undecodable(Code);

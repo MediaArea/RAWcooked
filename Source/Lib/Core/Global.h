@@ -101,6 +101,8 @@ public:
     hashes*                     Hashes = nullptr;
     errors                      Errors;
     bool                        Edits_Accepted = false; // A track accepted the edits
+    uint64_t                    Edits_Files_Total = 0; // Count of files of the tracks which accepted the edits
+    atomic<uint64_t>            Edits_Files_Done{ 0 }; // Count of these files having the wanted values (edited, or they already had the values), e.g. after a stop or a cancellation
     uint64_t                    Edits_Run = 0; // File_Run_New() of this run, see File_Rewrite()
     vector<string>              Edits_Leftovers; // Tracks which are not edited because they are files left by an edit (temporary or backup file), first file of each one
     vector<string>              Edits_BackupsLeft; // Backup files which could not be deleted after the write of their file by an edit (the files are complete)

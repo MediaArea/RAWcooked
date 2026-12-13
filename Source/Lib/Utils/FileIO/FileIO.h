@@ -112,16 +112,18 @@ uint64_t File_Run_New();
 // State, if known: size, modification time and first bytes of To when From was computed from it, checked just before the replace (on Windows other programs can not write in To from this check)
 // InUse: called with To if it can not be replaced because it is used by another program
 // Hold: see file_critical_hold
+// IsStopped: if set, called before the replace and before a new try of it; true if a stop is requested, To is then left as it is
 enum class file_replace
 {
     Done,
     DoneBackupLeft,             // Done, but the backup file of the replace (Windows only), which is the previous file, could not be deleted
     NotDone,                    // To is as before
+    Stopped,                    // IsStopped said to stop before the replace: To is as before
     Changed,                    // To has not the size, the modification time or the first bytes of State: not replaced
     BackupThere,                // The backup file of the replace (Windows only) is already there and not empty (not from this run, it is kept) or still open by another program; To is as before
     InBackup,                   // The replace failed and To could not get its name back (Windows only): it has the name of the backup file
 };
-file_replace File_Replace(const string& From, const string& To, const file_state& State = {}, const file_inuse& InUse = {}, file_critical_hold* Hold = nullptr);
+file_replace File_Replace(const string& From, const string& To, const file_state& State = {}, const file_inuse& InUse = {}, file_critical_hold* Hold = nullptr, const function<bool()>& IsStopped = {});
 // 0 if the file can be replaced, 1 if it is a symbolic link or a reparse point, 2 if it has several hard links (the other names would not be replaced), 3 if not found
 // With Target: a symbolic link is resolved, Target is the path of the file it points to (else To) and the result is about this file; 4 if the link can not be resolved (dangling link, loop)
 int File_Replace_Check(const string& To, string* Target = nullptr);
@@ -149,6 +151,7 @@ enum class rewrite
     Interrupted,                // The file begins with File_Rewrite_Mark (a previous rewrite was interrupted or not undone, the file is half written): not written
     BackupThere,                // Backup is already there (from a previous rewrite) and the file is complete: not written, Backup must be deleted first
     TempThere,                  // Temp is already there (not from this run, it is kept), the file is as before
+    Stopped,                    // Content.IsStopped said to stop before the file was changed: the file is as before, nothing is left
     NoBackup,                   // Temp or Backup can not be created, the file is as before
     Checksum,                   // The bytes from Tail_Offset were not the same after the rewrite, the file is restored
     NotRestored,                // The file is not as before and not as wanted (it begins with File_Rewrite_Mark), its previous content is in Backup
@@ -170,6 +173,7 @@ struct rewrite_file
     file_state                  State;
     uint64_t                    Rewrites = 0;
     uint64_t                    Run = 0;
+    function<bool()>            IsStopped;              // If set, called before the copy of the file and before the file is changed: true if a stop is requested, the file is then left as it is
 };
 rewrite File_Rewrite(const string& FileName, const string& Temp, const string& Backup, const rewrite_file& Content, rewrite_info& Info, const file_inuse& InUse = {}, file_critical_hold* Hold = nullptr);
 int File_Delete(const string& FileName); // Not 0 if not done; a file briefly open by another program (e.g. an antivirus) is tried again for a while

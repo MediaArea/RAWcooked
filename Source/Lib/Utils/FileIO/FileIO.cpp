@@ -3150,7 +3150,9 @@ rewrite File_Rewrite(const string& FileName, const string& Temp_Name, const stri
     if (Size != File_Size || (Content.State.IsKnown && (!HasState || !State.IsSame(Content.State))) || Content.State.Bytes_Size > File_Size || !File.HasBytes(Content.State.Bytes, Content.State.Bytes_Size))
         return rewrite::Changed;
 
-    // Copy of the file, on the disk and compared with the file
+    // Copy of the file, on the disk and compared with the file; not begun after a stop request
+    if (Content.IsStopped && Content.IsStopped())
+        return rewrite::Stopped;
     file_rw Backup;
     if (!Backup.Open(Temp_Name, file_rw::Mode_Create))
         return Backup.IsThere ? rewrite::TempThere : rewrite::NoBackup; // A file with this name is not from this run, it is kept
@@ -3159,6 +3161,13 @@ rewrite File_Rewrite(const string& FileName, const string& Temp_Name, const stri
     {
         Backup.Delete();
         return rewrite::NotDone;
+    }
+
+    // Stop requested during the copy: the file is not changed
+    if (Content.IsStopped && Content.IsStopped())
+    {
+        Backup.Delete();
+        return rewrite::Stopped;
     }
 
     // From now up to the end, not cut by the termination of the program asked by the user
@@ -3301,7 +3310,7 @@ static file_replace Backup_Create(const wstring& Name)
 #endif
 
 //---------------------------------------------------------------------------
-file_replace File_Replace(const string& From, const string& To, const file_state& State, const file_inuse& InUse, file_critical_hold* Hold)
+file_replace File_Replace(const string& From, const string& To, const file_state& State, const file_inuse& InUse, file_critical_hold* Hold, const function<bool()>& IsStopped)
 {
     if (File_Replace_Check(To))
         return file_replace::NotDone;
@@ -3315,6 +3324,10 @@ file_replace File_Replace(const string& From, const string& To, const file_state
     const auto IsUsed = [](DWORD Error) { return Error == ERROR_SHARING_VIOLATION || Error == ERROR_ACCESS_DENIED || Error == ERROR_LOCK_VIOLATION; };
     for (int i = 0;; i++)
     {
+        // Not begun and not tried again after a stop request: nothing is changed yet
+        if (IsStopped && IsStopped())
+            return file_replace::Stopped;
+
         // Handle of the replaced file kept up to the replace: no other program writes in the file from now (the ones reading it are not disturbed)
         struct guard
         {
@@ -3369,6 +3382,11 @@ file_replace File_Replace(const string& From, const string& To, const file_state
                 Backup_DeleteIfEmpty(Backup_W);
                 return file_replace::NotDone;
             }
+            if (IsStopped && IsStopped())
+            {
+                Backup_DeleteIfEmpty(Backup_W);
+                return file_replace::Stopped;
+            }
             if (ReplaceFileW(To_W.c_str(), From_W.c_str(), Backup_W.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
             {
                 Guard.Close();
@@ -3417,6 +3435,8 @@ file_replace File_Replace(const string& From, const string& To, const file_state
     }
 #else
     (void)Hold; // The replace is one step
+    if (IsStopped && IsStopped())
+        return file_replace::Stopped;
     // Same extended attributes and ACLs (before the permissions, which may forbid it), owner, group (if allowed) and permissions as the replaced file
     struct stat Info;
     if (lstat(To.c_str(), &Info))

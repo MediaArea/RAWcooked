@@ -13,6 +13,7 @@
 #include "Lib/Compressed/RAWcooked/RAWcooked.h"
 #include "Lib/Utils/Errors/Errors.h"
 #include "Lib/Utils/FileIO/FileIO.h"
+#include <atomic>
 #include <bitset>
 #include <cstdint>
 #include <functional>
@@ -325,6 +326,8 @@ public:
         file_inuse              InUse; // A file can not be written because it is used by another program: true if it must be tried again; not tried again if not set
         uint64_t                Run = 0; // File_Run_New() of the run: a file having several names is changed once in a run, whatever the name used; not checked if 0
         function<void(const string&)> BackupLeft; // A backup file of a file written again could not be deleted (the file itself is complete): called with its name, from any thread
+        function<bool()>        IsStopped; // True if a stop is requested (from any thread): a file to write again which is not yet changed is left as it is, without error
+        atomic<uint64_t>*       Done = nullptr; // If set, count of files having the wanted values after their edit (edited, or they already had the values)
     };
     shared_ptr<edits_rewrite>   Edits_Rewrite; // Question asked once, before the first file is rewritten by an edit; rewritten without question if not set; before AddEdits()
     struct edit_moved // Image data of the last parsed file moved by an edit (the file is written again)
@@ -337,6 +340,7 @@ public:
     };
     edit_moved                  Edit_Moved;
     bool                        Edit_IsDone = false; // The edits were applied to the last parsed file (or it already had the values), whatever the parsing says about its content
+    bool                        Edit_IsStopped = false; // The last parsed file is not edited because a stop was requested before it was changed (see edits_rewrite::IsStopped), it is as before
     bool                        Edit_IsPossible = false; // The header of the last parsed file can be edited (the edit may still be refused, e.g. a field after the header), whatever the parsing says about its content
     bool                        Edits_Only = false; // The files are only edited (no other action needs their content): an issue about the content which does not prevent an edit is not reported; before the parsing of the first file
     static string               Edit_Escape(const string& Value); // Value of an edit with escape sequences (field with metadata_field::Escaped) from a value as it is read
