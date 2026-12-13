@@ -1386,6 +1386,24 @@ static gui_track Track_From(const stream& Source)
         for (const metadata::field& Field : Source.Metadata->Fields())
             Track.Fields.push_back(Field_From(Field));
     }
+    if (Source.Rules && !Track.Fields.empty())
+    {
+        // The rules are about the fields of the summary: same list, the one of the format
+        Track.HasRules = true;
+        Track.Rules_FileCount = Source.Rules->FileCount();
+        for (uint8_t i = 0; i < RuleSet_Max; i++)
+            Track.Rules_FileCounts.push_back(Source.Rules->FileCount((rule_set)i));
+        for (const metadata_rules::rule& Rule : Source.Rules->Rules())
+        {
+            if (Rule.Info.Field >= Track.Fields.size())
+                continue;
+            gui_rule Item;
+            Item.RuleSet = Rule.Info.RuleSet;
+            Item.Message = FromLocal(Rule.Info.Message);
+            Item.FileCount = Rule.FileCount;
+            Track.Fields[Rule.Info.Field].Rules.push_back(Item);
+        }
+    }
     return Track;
 }
 
@@ -1514,6 +1532,7 @@ void GUI_Job::run()
         Core->Global.AnalyzeOnly = AnalyzeOnly;
         Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;
         Core->Global.Metadata_Enabled = Metadata;
+        Core->Global.RuleSets_CollectAll = Rules;
         Core->Global.Edits_FileName = ToLocal(Edits_FileName);
         Core->Global.Edits_FileCount = (size_t)Edits_FileCount;
         if (Overwrite)
@@ -1544,6 +1563,7 @@ void GUI_Job::run()
 
         // Results
         IsLicenseIgnored = Core->Global.IgnoreLicenseKey;
+        IsEditAccepted = Core->Global.Edits_Accepted;
         Tracks.reserve(Core->Output.Streams.size());
         for (const stream& Stream : Core->Output.Streams)
             Tracks.push_back(Track_From(Stream));
@@ -1876,4 +1896,35 @@ QString GUI_Job::Help_Options()
 QString GUI_Job::Help_Edits()
 {
     return Console_Capture([] { ::Help_Edit(); });
+}
+
+//---------------------------------------------------------------------------
+int GUI_Job::RuleSets_Count()
+{
+    return RuleSet_Max;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::RuleSet_Name(int RuleSet)
+{
+    return RuleSet >= 0 && RuleSet < RuleSet_Max ? FromLocal(::RuleSet_Name((rule_set)RuleSet)) : QString();
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet)
+{
+    // The flavor of a track starts with the name of its format
+    const QString Format = Flavor.section(QLatin1Char('/'), 0, 0);
+    for (int i = 0; i < Uncompressed_Max; i++)
+    {
+        if (Format != QLatin1String(ParserName((parser)i)))
+            continue;
+        metadata_rule Rule;
+        if (!Rules_CheckValue((parser)i, ToLocal(Field), ToLocal(Value), (rule_sets)(RuleSets & RuleSets_All), Rule))
+            break;
+        if (RuleSet)
+            *RuleSet = Rule.RuleSet;
+        return FromLocal(Rule.Message);
+    }
+    return QString();
 }

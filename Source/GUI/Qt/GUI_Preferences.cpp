@@ -86,9 +86,9 @@ GUI_Preferences::GUI_Preferences(GUI_Options* Options_, QWidget* Parent)
 
     resize(Size);
 
-    // Values
+    // Values, the ones which are saved: not the temporary ones
     for (size_t Pos = 0; Pos < List_Count; Pos++)
-        Value_Set(Pos, Options->Value(QString::fromLatin1(List[Pos].Name)));
+        Value_Set(Pos, Options->Value(QString::fromLatin1(List[Pos].Name), false));
     Preset_Apply(false);
 }
 
@@ -201,6 +201,8 @@ void GUI_Preferences::Create()
     QStringList Groups; // A tab per group, in the order of the first option of each group
     std::vector<QGridLayout*> Grids;
     std::vector<int> Rows;
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    RuleSets_Widgets.assign((size_t)RuleSets.size(), nullptr);
     for (size_t Pos = 0; Pos < List_Count; Pos++)
     {
         const gui_option& Option = List[Pos];
@@ -225,6 +227,18 @@ void GUI_Preferences::Create()
             Pages.push_back(ScrollArea);
             Grids.push_back(Grid);
             Rows.push_back(0);
+
+            // What the tab is about, if it is said once for all its options
+            const QString Group_Help = GUI_Options::Group_Help(Option.Group);
+            if (!Group_Help.isEmpty())
+            {
+                QLabel* Label = new QLabel(Group_Help);
+                Label->setTextFormat(Qt::PlainText);
+                Label->setWordWrap(true);
+                Label->setContentsMargins(0, 0, 0, Help_Indent / 2);
+                Grid->addWidget(Label, 0, 0, 1, 2);
+                Rows.back()++;
+            }
         }
         Widgets_Page[Pos] = Page;
         QGridLayout* Grid = Grids[Page];
@@ -238,8 +252,17 @@ void GUI_Preferences::Create()
         QWidget* Widget = nullptr;
         if (Option.Type == gui_option::Type_Bool)
         {
-            Widget = new QCheckBox(GUI_Options::tr(Option.Label));
-            Grid->addWidget(Widget, Row, 0, 1, 2);
+            QCheckBox* CheckBox = new QCheckBox(GUI_Options::tr(Option.Label));
+            Grid->addWidget(CheckBox, Row, 0, 1, 2);
+            Widget = CheckBox;
+
+            // A rule set is not active without the ones before it
+            const int RuleSet = (int)RuleSets.indexOf(QLatin1String(Option.Name));
+            if (RuleSet >= 0)
+            {
+                RuleSets_Widgets[RuleSet] = CheckBox;
+                connect(CheckBox, &QCheckBox::toggled, this, [this, RuleSet](bool IsChecked) { RuleSets_Cascade(RuleSet, IsChecked); });
+            }
         }
         else
         {
@@ -345,6 +368,15 @@ void GUI_Preferences::Create()
     // Options at the top of their tab
     for (size_t Page = 0; Page < Grids.size(); Page++)
         Grids[Page]->setRowStretch(Rows[Page], 1);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Preferences::RuleSets_Cascade(int RuleSet, bool IsChecked)
+{
+    // Checked: with the rule sets before it. Not checked: without the rule sets after it, which need it
+    for (int i = 0; i < (int)RuleSets_Widgets.size(); i++)
+        if (RuleSets_Widgets[i] && (IsChecked ? i < RuleSet : i > RuleSet))
+            RuleSets_Widgets[i]->setChecked(IsChecked);
 }
 
 //---------------------------------------------------------------------------

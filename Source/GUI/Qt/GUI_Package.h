@@ -20,6 +20,15 @@
 //***************************************************************************
 
 //---------------------------------------------------------------------------
+// Rule of a rule set about a metadata field, with the files of the track violating it
+struct gui_rule
+{
+    int                         RuleSet = 0;        // Position in the rule sets of the library (see GUI_Job::RuleSet_Name)
+    QString                     Message;            // What is expected, as the library says it
+    quint64                     FileCount = 0;      // Files violating the rule
+};
+
+//---------------------------------------------------------------------------
 // Metadata field of a track, summarized for all the files of the track
 struct gui_field
 {
@@ -47,6 +56,7 @@ struct gui_field
     QString                     First;              // Value in the first file, empty if not set
     QString                     Last;               // Value in the last file
     kind                        Kind = Kind_Same;
+    std::vector<gui_rule>       Rules;              // Rules of all the rule sets about the field, sorted by rule set; the user interface shows the ones of the active rule sets
 
     // Edition, not yet written in the files
     bool                        IsModified = false;
@@ -77,6 +87,9 @@ struct gui_track
     bool                        IsMetadataComplete = true; // False if the metadata of some files could not be read
     bool                        IsMetadataPartial = false; // Only the first and the last files were read (quick analysis): the metadata is the one of these files, the files between them are not known
     std::vector<gui_field>      Fields;
+    bool                        HasRules = false;   // The files were checked against the rules of their format (gui_field::Rules)
+    quint64                     Rules_FileCount = 0; // Count of files checked
+    std::vector<quint64>        Rules_FileCounts;   // Per rule set, count of files violating at least a rule of it
 
     bool                        IsModified() const; // At least a field is modified
     size_t                      Modified_Count() const;

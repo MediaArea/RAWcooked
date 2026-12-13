@@ -17,6 +17,7 @@
 class GUI_Main;
 class GUI_Main_Metadata_Delegate;
 class GUI_Main_Metadata_Tree;
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QTreeWidgetItem;
@@ -54,6 +55,7 @@ private:
 
     // Widgets
     QLineEdit*                  Filter = nullptr;
+    QCheckBox*                  Violations = nullptr;   // Only the fields violating the active rule sets are shown
     QLabel*                     Help = nullptr;
     GUI_Main_Metadata_Tree*     Tree = nullptr;
     friend class GUI_Main_Metadata_Delegate;
@@ -79,7 +81,7 @@ private:
     // Items
     QTreeWidgetItem*            Item_Find(size_t Package, size_t Track) const; // Item of a track, nullptr if it has none
     void                        Item_Field_Update(QTreeWidgetItem* Item); // Texts and look of a field
-    void                        Item_Track_Update(QTreeWidgetItem* Item); // Texts of a track and of its groups (items of fields are not changed)
+    void                        Item_Track_Update(QTreeWidgetItem* Item); // Texts and marks of a track and of its groups (items of fields are not changed)
 
     // Edition
     bool                        Field_Edit(QTreeWidgetItem* Item, const QString& Text); // Text typed by the user in the editor
@@ -90,6 +92,7 @@ private:
 
     // View
     void                        Filter_Apply();
+    bool                        Filter_IsSet() const; // Not all the fields are shown
     void                        Columns_Measure();
     void                        Columns_Fit();
     void                        Help_Color(); // Hint in the grey of the place holders of the theme

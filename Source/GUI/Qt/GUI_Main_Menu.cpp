@@ -321,8 +321,25 @@ void GUI_Main::Menu_Create()
     Menu_Options_License->setMenuRole(QAction::NoRole);
     connect(Menu_Options_License, &QAction::triggered, this, &GUI_Main::OnMenu_Options_License);
 
+    // Options of the preferences which are often changed for a package: here they are for this instance of the program only, nothing is saved
+    Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this instance only)"), this);
+    Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    for (int i = 0; i < RuleSets.size(); i++)
+    {
+        QAction* Action = new QAction(GUI_Options::Label(RuleSets[i]), this);
+        Action->setCheckable(true);
+        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed: the preferences are not changed"));
+        Action->setMenuRole(QAction::NoRole);
+        connect(Action, &QAction::triggered, this, [this, i](bool IsChecked) { OnMenu_Options_Temporary_Rules(i, IsChecked); });
+        Menu_Options_Temporary_Rules->addAction(Action);
+        Menu_Options_Temporary_Rules_List.push_back(Action);
+    }
+    Menu_Options_Temporary_Update();
+
     Menu_Options = menuBar()->addMenu(tr("&Options"));
     Menu_Options->addAction(Menu_Options_Preferences);
+    Menu_Options->addMenu(Menu_Options_Temporary);
     Menu_Options->addAction(Menu_Options_License);
 
     //Menu Help
@@ -348,8 +365,16 @@ void GUI_Main::Menu_Create()
 
     //Status tips of the disabled items
     QObject* Tips = new menu_tips(this);
-    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_View, Menu_Options, Menu_Help })
+    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
         Menu->installEventFilter(Tips);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Menu_Options_Temporary_Update()
+{
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    for (int i = 0; i < RuleSets.size() && i < (int)Menu_Options_Temporary_Rules_List.size(); i++)
+        Menu_Options_Temporary_Rules_List[i]->setChecked(Options.Value(RuleSets[i]) == QLatin1String("1"));
 }
 
 //---------------------------------------------------------------------------
@@ -652,15 +677,40 @@ void GUI_Main::OnMenu_Options_Preferences()
 
     //Showing
     const QString Before = Analysis_Options(Options);
+    const int RuleSets_Before = Options.RuleSets();
     GUI_Preferences Preferences(&Options, this);
     Preferences.exec();
 
     //More encodings at the same time may be allowed: the next ones of the queue start now
     Encodings_Start();
+    //The saved preferences replace the temporary ones. The violations of all the rule sets are known: no new analysis for them
+    Menu_Options_Temporary_Update();
+    if (Options.RuleSets() != RuleSets_Before)
+        Metadata->Refresh();
 
     //The open packages were analyzed with the options as they were
     if (!Packages.empty() && Analysis_Options(Options) != Before)
         Status_Set(tr("Analysis options changed: use Actions > Analyze again to apply them to the open packages"));
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Options_Temporary_Rules(int RuleSet, bool IsChecked)
+{
+    if (!Action_Begin())
+    {
+        Menu_Options_Temporary_Update(); // Not changed
+        return;
+    }
+
+    //A rule set is active with the ones before it, as in the preferences
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    for (int i = 0; i < RuleSets.size(); i++)
+        if (i == RuleSet || (IsChecked ? i < RuleSet : i > RuleSet))
+            Options.Value_Temporary_Set(RuleSets[i], IsChecked ? QStringLiteral("1") : QStringLiteral("0"));
+    Menu_Options_Temporary_Update();
+
+    //The violations of all the rule sets are known: no new analysis
+    Metadata->Refresh();
 }
 
 //---------------------------------------------------------------------------

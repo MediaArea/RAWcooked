@@ -880,6 +880,8 @@ void GUI_Main::Menu_Update()
 
     // Options, Help
     Menu_Enable(Menu_Options_Preferences, !Busy, Running);
+    for (QAction* Action : Menu_Options_Temporary_Rules_List)
+        Menu_Enable(Action, !Busy, Running);
     Menu_Enable(Menu_Options_License, !Busy, Running);
     Menu_Enable(Menu_Help_Help, !Busy, Running);
     Menu_Enable(Menu_Help_About, !Busy, Running);
@@ -1332,6 +1334,7 @@ void GUI_Main::Operations_Start()
             case operation::Analyze : Job->AnalyzeOnly = true;
                                       Job->FirstLast = Operation_Current.FirstLast;
                                       Job->Metadata = true;
+                                      Job->Rules = true; // All the rule sets: the ones which are shown can change without another analysis
                                       break;
             case operation::Edit    : Job->Edits_FileName = Package.Tracks[Operation_Current.Track].FileName;
                                       Job->Edits_FileCount = Package.Tracks[Operation_Current.Track].FileCount; // Nothing is written if the files changed since they were analyzed
@@ -1750,7 +1753,7 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     if (Done->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
         Hints += tr("A file is bigger than the maximum size of attachments: Options > Preferences > %1, then Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
     if (Operation.Kind == operation::Edit)
-        Hints += tr("A part of the files may already have the new values.");
+        Hints += Job->IsEditAccepted ? tr("A part of the files may already have the new values.") : tr("No file was changed."); // Edits refused by the library (e.g. a value violating an active rule set) are refused before the first write
     for (const QString& Hint : Hints)
     {
         if (!Package.Messages.contains(Hint))
@@ -2011,8 +2014,10 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
         return;
     }
 
-    // The files are written one after the other
-    if (Result == Result_Canceled)
+    // The files are written one after the other, none if the library refused the edits
+    if (!Job->IsEditAccepted)
+        Package.Status = Result == Result_Canceled ? tr("Save canceled, no file was changed") : tr("Save failed, no file was changed: %1").arg(Package.Status);
+    else if (Result == Result_Canceled)
         Package.Status = tr("Save canceled, a part of the files may have the new values");
     else
         Package.Status = tr("Save failed, a part of the files may have the new values: %1").arg(Package.Status);

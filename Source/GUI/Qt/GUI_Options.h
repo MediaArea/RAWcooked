@@ -77,14 +77,21 @@ public:
     static QString              Values_Pattern(const gui_option& Option); // Regular expression of a text (of the name of a file, without its directory), empty if any text is fine
     static bool                 Value_IsValid(const gui_option& Option, const QString& Value, QString* Why = nullptr); // False for a value the option can not have, Why then gets the reason if there is one to tell
     static QString              Where(const QString& Name); // Tab and label of an option in the preferences, for a message which sends the user to it
+    static QString              Label(const QString& Name); // Label of an option in the preferences
+    static QString              Group_Help(const char* Group); // Text at the top of a tab of the preferences (Group as in gui_option), empty if it has none
 
     // Preset of the checks: the option which decides the value of other options
     static const gui_option*    Preset();
     static QStringList          Preset_Values(const QString& Preset, const gui_option& Option); // Values the option can have after this preset, the one the preset gives first; empty if the preset does not decide it
 
+    // Rule sets about the metadata: an option each, in the order of the rule sets of the library (a rule set activates the ones before it)
+    static QStringList          RuleSets_Names(); // Names of their options
+    int                         RuleSets() const; // The active ones, a bit per rule set (1 << position), with the ones they activate
+
     // Values
-    QString                     Value(const QString& Name) const; // If not set: the value the preset gives, else the default value
-    void                        Value_Set(const QString& Name, const QString& Value);
+    QString                     Value(const QString& Name, bool WithTemporary = true) const; // If not set: the value the preset gives, else the default value. WithTemporary: the temporary value if there is one, else the one of the preferences
+    void                        Value_Set(const QString& Name, const QString& Value); // Value of the preferences, a temporary value of the option is forgotten
+    void                        Value_Temporary_Set(const QString& Name, const QString& Value); // Value for this instance of the program only, never saved
     bool                        Save(); // False if the settings can not be written
     static QString              Settings_FileName();
 
@@ -107,6 +114,7 @@ public:
 
 private:
     QMap<QString, QString>      Values;         // Only the values which are set
+    QMap<QString, QString>      Values_Temporary; // Values for this instance of the program only, used instead of the ones of the preferences
     static const gui_option*    Find(const QString& Name); // nullptr if unknown
     void                        Load();
 };

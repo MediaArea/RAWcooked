@@ -40,6 +40,7 @@ public:
     bool                        AnalyzeOnly = false;    // Inputs are analyzed as for an encoding but nothing is written or run
     bool                        Metadata = false;       // Tracks get the summary of the metadata of their files
     bool                        FirstLast = false;      // With AnalyzeOnly: only the first and the last files of a sequence are read (gui_track::IsMetadataPartial)
+    bool                        Rules = false;          // Fields of the tracks get the files violating the rules of all the rule sets, whatever the rule sets of the arguments
     QString                     Edits_FileName;         // If not empty, edits (--edit) are only for the track having this first file (gui_track::FileName)
     quint64                     Edits_FileCount = 0;    // With Edits_FileName: count of files of this track as analyzed (sequences), nothing is written if it changed; 0 if unknown
     bool                        Overwrite = false;      // The encoder overwrites its output files without asking (the user already accepted it)
@@ -54,6 +55,7 @@ public:
     // Results, when finished
     int                         ExitCode = 1;           // 0 if no issue
     bool                        IsLicenseIgnored = false; // The library ignores the license (a build which does so, for each of its runs): tracks with IsNotLicensed are processed anyway
+    bool                        IsEditAccepted = false; // Edits (--edit): a track took them, its files may have the new values, also when the run failed; else no file was written
     std::vector<gui_track>      Tracks;                 // Uncompressed content found in the inputs (Name is not yet relative to the package)
     QStringList                 Attachments;            // Other files found in the inputs, as the library names them
     bool                        IsCompressed = false;   // Inputs are compressed content (Matroska): Compressed is not empty and there is no track, also when the run failed
@@ -109,6 +111,13 @@ public:
     static QString              Library_Version();
     static QString              Help_Options();         // Help of the command line options, as rawcooked --help
     static QString              Help_Edits();           // List of the fields which can be edited, as rawcooked --help-edit
+
+    // Rule sets about the metadata, in the order of the library; several of them are a bit per rule set (1 << position)
+    static int                  RuleSets_Count();
+    static QString              RuleSet_Name(int RuleSet); // e.g. FADGI-SR
+    // What is expected by the first rule of these rule sets which this value of a field (name as for an edit) violates, empty if none; RuleSet then gets the rule set of this rule
+    // Flavor: the one of the track of the field, for its format. Rules about a file (its name, its size) are not checked. May be called while a job is running
+    static QString              Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet = nullptr);
 
 protected:
     void                        run() override;
