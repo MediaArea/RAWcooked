@@ -21,6 +21,7 @@ rawcooked_SOURCES = \
     ../../../Source/Lib/Compressed/RAWcooked/Track.cpp \
     ../../../Source/Lib/Core/Core.cpp \
     ../../../Source/Lib/Core/Embarc.cpp \
+    ../../../Source/Lib/Core/Embarc_Cli.cpp \
     ../../../Source/Lib/Core/Global.cpp \
     ../../../Source/Lib/Core/Help.cpp \
     ../../../Source/Lib/Core/Input.cpp \

@@ -332,6 +332,7 @@ public:
         uint32_t                Crc_After = 0;
     };
     edit_moved                  Edit_Moved;
+    bool                        Edit_IsDone = false; // The edits were applied to the last parsed file (or it already had the values), whatever the parsing says about its content
     static string               Edit_Escape(const string& Value); // Value of an edit with escape sequences (field with metadata_field::Escaped) from a value as it is read
     static bool                 Edit_Unescape(string& Value); // The opposite, with backslash + n (line feed), r (carriage return), t (tab) or backslash; false if a backslash is before another character
     int                         ListEdits();

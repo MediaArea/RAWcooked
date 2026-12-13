@@ -8,6 +8,7 @@
 #include <iostream>
 #include <string>
 #include "Lib/Core/Core.h"
+#include "Lib/Core/Embarc_Cli.h"
 #if defined(_WIN32) || defined(_WINDOWS)
     #define WIN32_LEAN_AND_MEAN
     #ifndef NOMINMAX
@@ -98,6 +99,11 @@ bool Question_Callback(const string& Question)
 //---------------------------------------------------------------------------
 int main(int argc, const char* argv[])
 {
+    #ifdef EMBARC
+        if (Embarc_Cli_IsCommandLine(argc, argv))
+            return Embarc_Cli_Main(argc, argv);
+    #endif
+
     Core.Global.Ask_Callback = Ask_Callback;
     Core.Global.Question_Callback = Question_Callback;
     #if defined(_WIN32) || defined(_WINDOWS)

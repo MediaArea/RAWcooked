@@ -54,7 +54,7 @@
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-static bool IsUTF8(const char* Name, size_t Size)
+bool IsUTF8(const char* Name, size_t Size)
 {
     auto Current = (const uint8_t*)Name;
     auto End = Current + Size;
@@ -1696,7 +1696,7 @@ bool file::CreateDirectories(const string& Name, created_directories* CreatedDir
 //---------------------------------------------------------------------------
 // file
 
-file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate, created_directories* CreatedDirectories)
+file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate, created_directories* CreatedDirectories, bool CreateMissingDirectories)
 {
     Close();
 
@@ -1715,6 +1715,11 @@ file::return_value file::Open_WriteMode(const string& BaseDirectory, const strin
     if (P == -1)
 #endif
     {
+        if (!CreateMissingDirectories)
+        {
+            Private = (void*)-1;
+            return Error_FileCreate;
+        }
         if (!CreateParentDirectories(FullName, CreatedDirectories))
         {
             Private = (void*)-1;

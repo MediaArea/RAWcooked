@@ -25,6 +25,9 @@ inline wstring WideFileName(const string& FileName) { return WideFileName(FileNa
 string NarrowFileName(const wchar_t* FileName);
 #endif //defined(_WIN32) || defined(_WINDOWS)
 
+// Text is valid UTF-8 (no overlong form, no surrogate, nothing above U+10FFFF)
+bool IsUTF8(const char* Name, size_t Size);
+
 // File names are in UTF-8, except on Linux (any byte sequence) and on Windows versions without the activeCodePage of the manifest (ANSI code page, names in UTF-8 in files converted to it)
 // File names in files of previous versions on Windows are in the ANSI code page of Windows
 // Name which is not UTF-8 (from a previous version on Windows) converted to UTF-8, false if the name is already UTF-8
@@ -193,7 +196,7 @@ public:
         Error_FileWrite,
         Error_Seek,
     };
-    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false, created_directories* CreatedDirectories = nullptr); // The missing directories are created, and added to CreatedDirectories
+    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false, created_directories* CreatedDirectories = nullptr, bool CreateMissingDirectories = true); // The missing directories are created (if CreateMissingDirectories), and added to CreatedDirectories
     static bool                 CreateDirectories(const string& Name, created_directories* CreatedDirectories = nullptr); // Directory and its missing parents (added to CreatedDirectories), true if the directory exists
     bool                        IsOpen() { return Private == (void*)-1 ? false : true; }
     return_value                Write(const uint8_t* Buffer, size_t Size);

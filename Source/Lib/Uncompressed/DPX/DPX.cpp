@@ -780,6 +780,19 @@ void dpx::ListMetadataParser(vector<metadata_field>& Fields)
 }
 
 //---------------------------------------------------------------------------
+bool dpx::Field_Location(const string& Name, unsigned& Offset, unsigned& Size)
+{
+    for (const auto& EditInfo : EditList)
+        if (Name == EditInfo.Name)
+        {
+            Offset = EditInfo.Offset;
+            Size = EditInfo.Size;
+            return true;
+        }
+    return false;
+}
+
+//---------------------------------------------------------------------------
 // Unsigned integer of Size bytes (8 max)
 static uint64_t Metadata_Unsigned(const uint8_t* Data, unsigned Size, bool IsBigEndian)
 {
@@ -2337,8 +2350,17 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
 void dpx::Edit()
 {
     Edit_Moved = {};
+    Edit_IsDone = false;
     if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
+
+    // The errors of the edit apart from the ones of the parsing
+    struct edit_errors {
+        dpx& Parser;
+        const bool HadErrors;
+        edit_errors(dpx& Parser_) : Parser(Parser_), HadErrors(Parser_.HasErrors()) { Parser.Info.reset(Info_HasErrors); }
+        ~edit_errors() { Parser.Edit_IsDone = !Parser.HasErrors(); if (HadErrors) Parser.SetErrors(); }
+    } Edit_Errors(*this);
     if (FileMap && !FileMap->IsWritable()) { // Opened only for reading, it can not be written
         Undecodable(undecodable::Write);
         if (Errors)

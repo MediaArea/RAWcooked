@@ -33,6 +33,18 @@ struct DirEntry
     file_metadata Metadata;
 };
 
+// Files of a directory and of its sub-directories, in the order of the system, also the hidden ones (as ZIP archivers), without the RAWcooked reversibility data files
+// Directories in Dirs if not nullptr; true if a directory can not be read (error displayed)
+enum directory_list_flags : uint8_t
+{
+    DirectoryList_SkipHidden = 1 << 0, // Hidden files and directories not listed (POSIX: names beginning with a dot)
+    DirectoryList_AllFiles = 1 << 1, // Also the reversibility data files
+    DirectoryList_FollowLinks = 1 << 2, // POSIX: a symbolic link to a directory is a directory
+    DirectoryList_Quiet = 1 << 3, // No error displayed
+};
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0);
+bool IsDir(const char* Name);
+
 // Flavor, frame size and orientation of the first file of a sequence, the other files must have the same ones (FFmpeg would convert their frames)
 struct sequence_format
 {

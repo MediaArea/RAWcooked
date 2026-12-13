@@ -483,6 +483,40 @@ If the video encoding format is \fIffv1\fR, you can set the multithreaded encodi
 The default value is variable between \fI16\fR and \fI1024\fR (\fI384\fR with FFmpeg older than 8.0), depending on the video frame size and depth.
 .br
 If the video encoder is ffv1_vulkan, the default value is the FFmpeg default value.
+.SS EMBARC COMPATIBILITY OPTIONS
+Options of embARC CLI 1.4.2 for DPX files, with the same outputs. With one of these options and no option of RAWcooked, the command line is the one of embARC: one input (file, or directory with its subdirectories) and only these options. The program named embarc (any case) always behaves as embARC CLI, whatever the command line.
+.br
+Not as embARC: the CSV and JSON outputs have the values of each image element and of each reserved field, arrays have all their values, and the texts and arrays which are not edited keep their bytes.
+.TP
+.B -print
+Print the metadata of each file.
+.TP
+.B -csv \fIvalue
+Store the metadata of each file in the CSV file \fIvalue\fR.
+.TP
+.B -json \fIvalue
+Store the metadata of each file in the JSON file \fIvalue\fR.
+.TP
+.B -conformanceInputJSON \fIvalue
+Test the metadata of each file with the rules of the JSON file \fIvalue\fR, e.g. {"Rules": [{"Column": "CREATOR", "Operator": "NOT_EMPTY", "Value": ""}]}, and store the results in a CSV file.
+.TP
+.B -conformanceOutputCSV \fIvalue
+Set the name of the file of the results of the rules to \fIvalue\fR.
+.br
+Default value is \fIembarc_cli_conformance_report_<yyyy-MM-dd>.csv\fR (local time) in the directory of the rule file.
+.TP
+.B -applyChangesFromJSON \fIvalue
+Edit the metadata of each file with the changes of the JSON file \fIvalue\fR (see --edit-file), as --edit does it: only the edited fields are written, in the file. A file written again with its image data (see --edit) is accepted without question, and is replaced if the CRC-32C of its image data is the same after.
+.TP
+.B -mixedAsciiMode \fIvalue
+Display texts having bytes which are not printable ASCII: \fI0\fR (the other bytes as [0xNN]), \fI1\fR (the whole field in hexadecimal).
+.br
+Only for this command (embARC keeps it for next runs).
+.br
+Default value is \fI0\fR.
+.TP
+.B -help
+Print the list of the options of embARC.
 .SH EXAMPLE: Encoding using the --all action
 .B rawcooked --all /path_to_av_raw_data/
 This command comprises several commands into one '--all' (see above) that ensures safe image sequence encoding steps are taken. Please see individual flag differences to understand the differences between its use during encoding and decoding.

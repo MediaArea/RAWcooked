@@ -72,6 +72,7 @@ public:
 
     // Header (generic and industry specific)
     size_t                      HeaderSize() { return 2048; }
+    static bool                 Field_Location(const string& Name, unsigned& Offset, unsigned& Size); // Place in the header of the field having this name (as in ListMetadata()), Size is 0 for the user defined data (up to the end of the user defined header); false if not a field
 
     // Info about flavors
     static size_t               BytesPerBlock(flavor Flavor);

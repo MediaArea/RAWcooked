@@ -445,12 +445,14 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-// All files, also the hidden ones, as ZIP archivers. Returns true if a directory can not be read (error displayed)
-static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs);
-static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, bool IsDirFromFileRead, uintmax_t FileSize = 0)
+static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, bool IsDirFromFileRead, uintmax_t FileSize = 0)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
+        #if !defined(_WIN32) && !defined(_WINDOWS)
+            if ((Flags & DirectoryList_SkipHidden) && File_Name[0] == '.')
+                return false;
+        #endif //!defined(_WIN32) && !defined(_WINDOWS)
         if (Dir_Name[Dir_Name.size() - 1] != '/' && Dir_Name[Dir_Name.size() - 1] != '\\')
             Dir_Name += PathSeparator;
         string File_Name_Complete = Dir_Name;
@@ -458,15 +460,15 @@ static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector
             Dir_Name += PathSeparator;
         File_Name_Complete += File_Name;
         if (IsDirFromFileRead)
-            return DetectSequence_FromDir(File_Name_Complete.c_str(), Files, Dirs);
-        if (File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
+            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, Flags);
+        if ((Flags & DirectoryList_AllFiles) || File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
             Files.push_back({File_Name_Complete, FileSize});
     }
     return false;
 }
 
 //---------------------------------------------------------------------------
-static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs)
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags)
 {
     string Dir_Name2 = Dir_Name;
     bool HasError = false; // Of this directory
@@ -497,8 +499,10 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
         else
         {
             do {
+                if ((Flags & DirectoryList_SkipHidden) && (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+                    continue;
                 uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
                     HasError_Sub = true;
             }
             while (FindNextFileW(hFind, &FindFileData));
@@ -525,17 +529,19 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
                 //A file
                 string File_Name(DirEnt->d_name);
                 bool isDir;
+                const auto FollowLinks = (Flags & DirectoryList_FollowLinks) != 0;
 #if defined(DT_DIR)
-                if (DirEnt->d_type != DT_UNKNOWN) {
+                if (DirEnt->d_type != DT_UNKNOWN && !(FollowLinks && DirEnt->d_type == DT_LNK)) {
                     isDir = (DirEnt->d_type == DT_DIR);
                 }
                 else
 #endif
                 {
                     struct stat Stat;
-                    isDir = !lstat((Dir_Name2 + PathSeparator + File_Name).c_str(), &Stat) && S_ISDIR(Stat.st_mode); // A link is not a directory, as when the type is known
+                    const auto Name = Dir_Name2 + PathSeparator + File_Name;
+                    isDir = !(FollowLinks ? stat(Name.c_str(), &Stat) : lstat(Name.c_str(), &Stat)) && S_ISDIR(Stat.st_mode); // A link is not a directory (except with FollowLinks), as when the type is known
                 }
-                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, isDir))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, isDir))
                     HasError_Sub = true;
             }
 
@@ -543,7 +549,7 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
         }
     #endif
 
-    if (HasError)
+    if (HasError && !(Flags & DirectoryList_Quiet))
         cerr << "Error: directory " << Dir_Name << " can not be read." << endl;
     return HasError || HasError_Sub;
 }
@@ -568,7 +574,7 @@ int input::AnalyzeInputs(global& Global)
             }
             Global.HasAtLeastOneDir = true;
 
-            if (DetectSequence_FromDir(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
+            if (Directory_List(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
                 return 1; // Its content would be silently missing
         }
         else

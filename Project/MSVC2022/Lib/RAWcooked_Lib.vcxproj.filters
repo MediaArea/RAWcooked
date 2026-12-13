@@ -423,6 +423,9 @@
     <ClInclude Include="..\..\..\Source\Lib\Core\Embarc.h">
       <Filter>Header Files\Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Core\Embarc_Cli.h">
+      <Filter>Header Files\Core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Core\Global.h">
       <Filter>Header Files\Core</Filter>
     </ClInclude>
@@ -624,6 +627,9 @@
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Core\Embarc.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\Source\Lib\Core\Embarc_Cli.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Core\Global.cpp">

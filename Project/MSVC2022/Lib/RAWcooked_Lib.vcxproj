@@ -28,6 +28,7 @@
     <ClInclude Include="..\..\..\Source\Lib\Core\Config.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Core.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Embarc.h" />
+    <ClInclude Include="..\..\..\Source\Lib\Core\Embarc_Cli.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Global.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Help.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Input.h" />
@@ -114,6 +115,7 @@
     <ClCompile Include="..\..\..\Source\Lib\Compressed\RAWcooked\Track.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Core.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Embarc.cpp" />
+    <ClCompile Include="..\..\..\Source\Lib\Core\Embarc_Cli.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Global.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Help.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Input.cpp" />

@@ -138,6 +138,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Core/Config.h \
     $$PWD/../../Source/Lib/Core/Core.h \
     $$PWD/../../Source/Lib/Core/Embarc.h \
+    $$PWD/../../Source/Lib/Core/Embarc_Cli.h \
     $$PWD/../../Source/Lib/Core/Global.h \
     $$PWD/../../Source/Lib/Core/Help.h \
     $$PWD/../../Source/Lib/Core/Input.h \
@@ -242,6 +243,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Track.cpp \
     $$PWD/../../Source/Lib/Core/Core.cpp \
     $$PWD/../../Source/Lib/Core/Embarc.cpp \
+    $$PWD/../../Source/Lib/Core/Embarc_Cli.cpp \
     $$PWD/../../Source/Lib/Core/Global.cpp \
     $$PWD/../../Source/Lib/Core/Help.cpp \
     $$PWD/../../Source/Lib/Core/Input.cpp \
