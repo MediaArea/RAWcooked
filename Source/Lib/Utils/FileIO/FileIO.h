@@ -43,12 +43,32 @@ void FileName_Sanitize(string& Name);
 string TempFileName(const string& Prefix, const string& Suffix);
 // File To replaced by the file From (same directory), in one step: To is the previous file or the new one, whatever happens; not 0 if not done (From is kept)
 // Attributes, permissions, owner (if possible), extended attributes and ACLs (Linux, macOS) and creation time (Windows, macOS) of To are kept; refused if File_Replace_Check() refuses To
+// 2 if the backup file of the replace (To + ".rawcooked.bak", Windows only) is already there and not empty (not from this run, it is kept) or still open by another program
 int File_Replace(const string& From, const string& To);
 // 0 if the file can be replaced, 1 if it is a symbolic link or a reparse point, 2 if it has several hard links (the other names would not be replaced), 3 if not found
 // With Target: a symbolic link is resolved, Target is the path of the file it points to (else To) and the result is about this file; 4 if the link can not be resolved (dangling link, loop)
 int File_Replace_Check(const string& To, string* Target = nullptr);
-// File content replaced in place (same file, its other names see the change): Data1 then Data2 from the beginning, then end of file, written to the disk; not 0 if not done
-int File_WriteInPlace(const string& FileName, const uint8_t* Data1, size_t Size1, const uint8_t* Data2 = nullptr, size_t Size2 = 0);
+// File having several names (hard links) written again in place, its other names see the change: Head, then the bytes of the file from Tail_Offset (e.g. a bigger header before the same content)
+// The file is known by its volume and file ID (Windows) or by its device and inode, whatever the name used: one rewrite at a time for a file, when no file map has it open (the ones of the caller
+// are closed before the call), and no file map of it is opened meanwhile (the opening waits)
+// Rewrites: filemap::Rewrites() of the file map from which Head was computed; a file written again since then through another name is not written again (what was read from it is outdated)
+// The file is first copied to Backup (never a file already there), which restores it if something fails; Backup is deleted, except if the file could not be restored
+enum class rewrite
+{
+    Done,                       // Written again, with the same bytes from Tail_Offset (CRC-32C before and after)
+    Same,                       // Written again since Rewrites through another name, with this content: nothing to do
+    NotDone,                    // The file is as before (not written or restored), e.g. it can not be opened, its size is not File_Size, or it has another content since Rewrites
+    NoBackup,                   // Backup can not be created or is already there, the file is as before
+    Checksum,                   // The bytes from Tail_Offset were not the same after the rewrite, the file is restored
+    NotRestored,                // The file is not as before and not as wanted, its previous content is in Backup
+};
+struct rewrite_info
+{
+    bool                        IsChecked = false;      // The CRC-32C values are computed
+    uint32_t                    Crc_Before = 0;         // Of the bytes from Tail_Offset
+    uint32_t                    Crc_After = 0;
+};
+rewrite File_Rewrite(const string& FileName, const string& Backup, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info);
 int File_Delete(const string& FileName); // Not 0 if not done
 
 // Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()
@@ -123,6 +143,7 @@ public:
     int                         Write(size_t Begin, size_t End);
     bool                        IsOpen() { return Private == (decltype(Private))-1 ? false : true; }
     bool                        IsWritable() { return AlsoWrite; } // Opened also for writing
+    uint64_t                    Rewrites() { return Links_Rewrites; } // Count of rewrites (File_Rewrite()) of the file when it was opened, whatever the name used, for File_Rewrite(); before Close()
     int                         Remap(size_t Begin = 0, size_t End = 0);
     int                         Close();
 
@@ -162,6 +183,8 @@ private:
     void*                       Map = nullptr; // Memory map, with the count of its users
     string                      FileName; // Name of the file of the memory map, for its read errors
     const void*                 ReadErrors_Owner = nullptr;
+    void*                       Links_Node = nullptr; // File having several names, see File_Rewrite()
+    uint64_t                    Links_Rewrites = 0;
     size_t                      Header_Size = 0; // Count of bytes read in header mode
     uint8_t*                    Header_Buffer = nullptr; // Buffer for header mode, kept for the next files, aligned for reads without the file cache
     size_t                      Header_Buffer_Size = 0;
@@ -196,7 +219,7 @@ public:
         Error_FileWrite,
         Error_Seek,
     };
-    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false, created_directories* CreatedDirectories = nullptr, bool CreateMissingDirectories = true); // The missing directories are created (if CreateMissingDirectories), and added to CreatedDirectories
+    return_value                Open_WriteMode(const string& BaseDirectory_Source, const string& OutputFileName_Source, bool RejectIfExists = false, bool Truncate = false, created_directories* CreatedDirectories = nullptr, bool CreateMissingDirectories = true, bool IsPrivate = false); // The missing directories are created (if CreateMissingDirectories), and added to CreatedDirectories; IsPrivate: a created file is readable and writable only by the user (permissions, not on Windows), e.g. a temporary copy of a file whose permissions are set later
     static bool                 CreateDirectories(const string& Name, created_directories* CreatedDirectories = nullptr); // Directory and its missing parents (added to CreatedDirectories), true if the directory exists
     bool                        IsOpen() { return Private == (void*)-1 ? false : true; }
     return_value                Write(const uint8_t* Buffer, size_t Size);

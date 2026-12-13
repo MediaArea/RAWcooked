@@ -2234,15 +2234,6 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     for (unsigned i = 0; i < ElementCount; i++)
         Shift4(ImageElement_Offset + ImageElement_Size * i + 28);
 
-    // Image data from the memory map of the file if there is one, else from another one
-    filemap Source;
-    const uint8_t* Image = nullptr;
-    if (Buffer.Size() >= File_Size && FileMap->Readable_End() >= File_Size)
-        Image = Buffer.Data() + Plan.Offset_Old;
-    else if (!Source.Open_ReadMode(*FilePath) && Source.Size() == File_Size)
-        Image = Source.Data() + Plan.Offset_Old;
-    if (!Image)
-        return Fail();
     const auto Fail_Code = [&](undecodable::code Code) {
         Undecodable(Code);
         if (Errors)
@@ -2266,82 +2257,57 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
             return Fail();
     }
     const auto Temp = Target + ".rawcooked.tmp";
-    static const size_t Chunk = 16 * 1024 * 1024;
-
-    if (IsInPlace) {
-        // Several names: the file is copied to a backup file, then written again in place; the backup restores it if something fails, it is kept if even this fails
-        const auto Original = Image - Plan.Offset_Old;
-        const auto Crc_Before = CRC32C(Image, Image_Size);
-        filemap Backup;
-        {
-            file Out;
-            if (Out.Open_WriteMode(string(), Temp, true, false))
-                return Fail_Code(undecodable::EditTemp); // Not from this run, it is kept
-            auto IsBackup = true;
-            for (size_t Pos = 0; IsBackup && Pos < File_Size; Pos += Chunk)
-                IsBackup = !Out.Write(Original + Pos, min(Chunk, File_Size - Pos));
-            if (IsBackup && Out.Flush())
-                IsBackup = false;
-            if (Out.Close())
-                IsBackup = false;
-            if (!IsBackup || Backup.Open_ReadMode(Temp) || Backup.Size() != File_Size || memcmp(Backup.Data(), Original, File_Size)) {
-                Backup.Close();
-                File_Delete(Temp);
-                return Fail();
-            }
-        }
-
-        // From now the original content is read from the backup, the file is not open (a file open with sharing can not be written on Windows)
-        Source.Close();
-        FileMap->Close();
-        Buffer = *FileMap;
-        auto IsWritten = !File_WriteInPlace(Target, Header.data(), Header.size(), Backup.Data() + Plan.Offset_Old, Image_Size);
-        auto IsSameImage = true;
-        if (IsWritten) {
-            filemap Check;
-            IsWritten = !Check.Open_ReadMode(Target) && Check.Size() == Header.size() + Image_Size && !memcmp(Check.Data(), Header.data(), Header.size());
-            if (IsWritten) {
-                Edit_Moved.IsChecked = true;
-                Edit_Moved.Crc_Before = Crc_Before;
-                Edit_Moved.Crc_After = CRC32C(Check.Data() + Header.size(), Image_Size);
-                IsSameImage = Edit_Moved.Crc_Before == Edit_Moved.Crc_After;
-            }
-        }
-        auto IsRestored = true;
-        if (!IsWritten || !IsSameImage) {
-            IsRestored = !File_WriteInPlace(Target, Backup.Data(), File_Size);
-            if (IsRestored) {
-                filemap Check;
-                IsRestored = !Check.Open_ReadMode(Target) && Check.Size() == File_Size && !memcmp(Check.Data(), Backup.Data(), File_Size);
-            }
-        }
-        Backup.Close();
-        if (IsRestored)
-            File_Delete(Temp);
-        Edit_Moved.IsMoved = IsWritten && IsSameImage;
+    const auto Reopen = [&]() {
+        // The new file is the parsed file
         if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
             FileMap->Open_ReadMode(*FilePath);
         Buffer = *FileMap;
         FileSize = Buffer.Size();
-        if (!IsRestored)
-            Fail_Code(undecodable::EditBackup);
-        else if (!IsWritten)
-            Fail();
-        else if (!IsSameImage)
-            Fail_Code(undecodable::EditChecksum);
-        return;
+    };
+
+    if (IsInPlace) {
+        // Several names: the file is written again in place, once for all its names, after it is closed (it is not written while it is open, whatever the name)
+        // Its backup (the temporary file) restores it if something fails, it is kept if even this fails
+        const auto Rewrites = FileMap->Rewrites();
+        FileMap->Close();
+        Buffer = *FileMap;
+        rewrite_info Info;
+        const auto Result = File_Rewrite(Target, Temp, Header.data(), Header.size(), Plan.Offset_Old, File_Size, Rewrites, Info);
+        Edit_Moved.IsChecked = Info.IsChecked;
+        Edit_Moved.Crc_Before = Info.Crc_Before;
+        Edit_Moved.Crc_After = Info.Crc_After;
+        Edit_Moved.IsMoved = Result == rewrite::Done || Result == rewrite::Same; // Same: already done through another name
+        Reopen();
+        switch (Result) {
+            case rewrite::Done:
+            case rewrite::Same:
+                return;
+            case rewrite::NoBackup:
+                return Fail_Code(undecodable::EditTemp); // Not from this run, it is kept
+            case rewrite::Checksum:
+                return Fail_Code(undecodable::EditChecksum);
+            case rewrite::NotRestored:
+                return Fail_Code(undecodable::EditBackup);
+            default:
+                return Fail();
+        }
     }
 
+    // Image data from the memory map of the file if there is one, else from another one
+    filemap Source;
+    const uint8_t* Image = nullptr;
+    if (Buffer.Size() >= File_Size && FileMap->Readable_End() >= File_Size)
+        Image = Buffer.Data() + Plan.Offset_Old;
+    else if (!Source.Open_ReadMode(*FilePath) && Source.Size() == File_Size)
+        Image = Source.Data() + Plan.Offset_Old;
+    if (!Image)
+        return Fail();
+    static const size_t Chunk = 16 * 1024 * 1024;
     auto IsWritten = false;
     {
         file Out;
-        if (Out.Open_WriteMode(string(), Temp, true, false)) {
-            // Not created, e.g. a file with this name is already there: it is not from this run, it is kept
-            Undecodable(undecodable::EditTemp);
-            if (Errors)
-                Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditTemp, FileName);
-            return;
-        }
+        if (Out.Open_WriteMode(string(), Temp, true, false, nullptr, true, true)) // Its permissions are the ones of the file only when it replaces it
+            return Fail_Code(undecodable::EditTemp); // Not created, e.g. a file with this name is already there: it is not from this run, it is kept
         IsWritten = !Out.Write(Header.data(), Header.size());
         for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
             IsWritten = !Out.Write(Image + Pos, min(Chunk, Image_Size - Pos));
@@ -2367,25 +2333,21 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         File_Delete(Temp);
         if (IsSameImage)
             return Fail();
-        Undecodable(undecodable::EditChecksum);
-        if (Errors)
-            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditChecksum, FileName);
-        return;
+        return Fail_Code(undecodable::EditChecksum);
     }
 
-    // The file is replaced in one step, after it is closed (a file which is open can not be replaced on Windows); then the new file is the parsed file
+    // The file is replaced in one step, after it is closed (a file which is open can not be replaced on Windows)
     Source.Close();
     FileMap->Close();
     Buffer = *FileMap;
-    const auto IsReplaced = !File_Replace(Temp, Target);
-    Edit_Moved.IsMoved = IsReplaced;
-    if (!IsReplaced)
+    const auto Replace_Result = File_Replace(Temp, Target);
+    Edit_Moved.IsMoved = !Replace_Result;
+    if (Replace_Result)
         File_Delete(Temp);
-    if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
-        FileMap->Open_ReadMode(*FilePath);
-    Buffer = *FileMap;
-    FileSize = Buffer.Size();
-    if (!IsReplaced)
+    Reopen();
+    if (Replace_Result == 2)
+        Fail_Code(undecodable::EditTemp); // Backup file of the replace already there: it is not from this run, it is kept
+    else if (Replace_Result)
         Fail();
 }
 

@@ -10,9 +10,14 @@
 #endif
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <new>
 #include <sstream>
 #include <fstream>
 #include <system_error>
@@ -39,6 +44,7 @@
     #if defined(__APPLE__)
         #include <mach/mach.h> // Available memory
         #include <copyfile.h> // Metadata of a replaced file
+        #include <sys/attr.h> // Creation date of a replaced file
         #include <sys/time.h>
     #endif
     #if defined(__linux__)
@@ -46,6 +52,7 @@
     #endif
 #endif
 #include "Lib/Utils/FileIO/FileIO.h"
+#include "Lib/Utils/CRC32/CRC32C.h"
 #if defined(_WIN32) || defined(_WINDOWS)
     #define pclose _pclose
 #else
@@ -568,6 +575,139 @@ struct private_buffered
 };
 
 //---------------------------------------------------------------------------
+// Files having several names (hard links), known by their volume and file ID (Windows) or by their device and inode, whatever the name used
+// A rewrite in place of such a file (File_Rewrite()) changes what is read through its other names: one rewrite at a time for a file,
+// not while a file map has the file open, no file map of the file is opened meanwhile, and a file map knows the count of rewrites of the file when it was opened
+struct links_id
+{
+    uint64_t                    Volume = 0;
+    uint64_t                    File = 0;
+
+    bool operator<(const links_id& Other) const { return Volume != Other.Volume ? Volume < Other.Volume : File < Other.File; }
+    bool operator!=(const links_id& Other) const { return Volume != Other.Volume || File != Other.File; }
+};
+struct links_file
+{
+    size_t                      Readers = 0;            // File maps having the file open
+    size_t                      Waiting = 0;            // Rewrites waiting for the end of another one
+    bool                        IsWriting = false;      // A rewrite is in progress or waits for the file maps to be closed
+    uint64_t                    Rewrites = 0;           // Count of rewrites which changed the content of the file
+    rewrite_info                Info;                   // Of the last rewrite
+};
+typedef map<links_id, links_file>::value_type links_node;
+struct links
+{
+    mutex                       Mutex;
+    condition_variable          Changed;
+    map<links_id, links_file>   Files;
+    size_t                      Writers = 0;            // Rewrites in progress
+    atomic<uint64_t>            Ended{ 0 };             // Count of finished rewrites
+};
+static links& Links()
+{
+    static links* const Value = new links; // Never deleted, file maps may be closed when the program exits
+    return *Value;
+}
+
+//---------------------------------------------------------------------------
+// Identity of an open file (Windows) or of a file from its status, false if not available; with SeveralNames, also false if the file has only one name
+#if defined(_WIN32) || defined(_WINDOWS)
+static bool Links_Id(HANDLE File, links_id& Id, bool SeveralNames)
+{
+    if (SeveralNames)
+    {
+        // Known without the other queries
+        FILE_STANDARD_INFO Standard;
+        if (!GetFileInformationByHandleEx(File, FileStandardInfo, &Standard, sizeof(Standard)) || Standard.NumberOfLinks < 2 || Standard.Directory)
+            return false;
+    }
+    BY_HANDLE_FILE_INFORMATION Info;
+    if (!GetFileInformationByHandle(File, &Info))
+        return false;
+    Id.Volume = Info.dwVolumeSerialNumber;
+    Id.File = ((uint64_t)Info.nFileIndexHigh << 32) | Info.nFileIndexLow;
+    return true;
+}
+#else
+static bool Links_Id(const struct stat& Info, links_id& Id, bool SeveralNames)
+{
+    if (SeveralNames && (Info.st_nlink < 2 || !S_ISREG(Info.st_mode)))
+        return false;
+    Id.Volume = (uint64_t)Info.st_dev;
+    Id.File = (uint64_t)Info.st_ino;
+    return true;
+}
+#endif
+
+//---------------------------------------------------------------------------
+// Identity of a file from its name, also while the file is open without sharing
+static bool Links_Id(const string& FileName, links_id& Id)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    const auto Handle = CreateFileW(WideFileName(FileName).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return false;
+    const auto IsOk = Links_Id(Handle, Id, false);
+    CloseHandle(Handle);
+    return IsOk;
+#else
+    struct stat Info;
+    return !stat(FileName.c_str(), &Info) && Links_Id(Info, Id, false);
+#endif
+}
+
+//---------------------------------------------------------------------------
+// A file map has the file open; true if the file is being rewritten: it must be closed, then opened again after Links_Wait()
+static bool Links_Add(const links_id& Id, void*& Node, uint64_t& Rewrites)
+{
+    auto& L = Links();
+    lock_guard<mutex> Lock(L.Mutex);
+    const auto File = L.Files.emplace(Id, links_file()).first;
+    if (File->second.IsWriting)
+        return true;
+    File->second.Readers++;
+    Node = &*File;
+    Rewrites = File->second.Rewrites;
+    return false;
+}
+
+//---------------------------------------------------------------------------
+// Nothing is kept about a file which is not in use and was not rewritten
+static void Links_Forget(links& L, links_node* Node)
+{
+    const auto& File = Node->second;
+    if (!File.Readers && !File.Waiting && !File.IsWriting && !File.Rewrites)
+        L.Files.erase(Node->first);
+}
+
+//---------------------------------------------------------------------------
+// The file map closed the file
+static void Links_Remove(void* Node_)
+{
+    auto& L = Links();
+    const auto Node = (links_node*)Node_;
+    lock_guard<mutex> Lock(L.Mutex);
+    if (--Node->second.Readers)
+        return;
+    const auto IsWaitedFor = Node->second.IsWriting;
+    Links_Forget(L, Node);
+    if (IsWaitedFor)
+        L.Changed.notify_all();
+}
+
+//---------------------------------------------------------------------------
+// Waits for the end of a rewrite; false if no rewrite is in progress and none ended since Ended was read
+static bool Links_Wait(uint64_t Ended)
+{
+    auto& L = Links();
+    unique_lock<mutex> Lock(L.Mutex);
+    if (L.Ended == Ended && !L.Writers)
+        return false;
+    L.Changed.wait(Lock, [&] { return L.Ended != Ended; });
+    return true;
+}
+
+//---------------------------------------------------------------------------
 int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewStyle, size_t Begin, size_t End, bool AlsoWrite_, const directory* Dir)
 {
     Close();
@@ -744,11 +884,26 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
     static const DWORD DesiredAccess[2] = { GENERIC_READ, GENERIC_READ | GENERIC_WRITE };
     static const DWORD ShareMode[2] = { FILE_SHARE_READ, FILE_SHARE_READ | FILE_SHARE_WRITE };
     static const DWORD Flags[2] = { FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, FILE_ATTRIBUTE_NORMAL };
-    auto NewFile = FileName_Relative ? CreateFile_Relative(Dir->Private, FileName_Relative, DesiredAccess[AlsoWrite], ShareMode[AlsoWrite]) : INVALID_HANDLE_VALUE;
-    if (NewFile == INVALID_HANDLE_VALUE)
-        NewFile = CreateFileW(WideFileName(FileName).c_str(), DesiredAccess[AlsoWrite], ShareMode[AlsoWrite], 0, OPEN_EXISTING, Dir ? (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS) : Flags[AlsoWrite], 0);
-    if (NewFile == INVALID_HANDLE_VALUE)
-        return 1;
+    HANDLE NewFile;
+    for (;;)
+    {
+        const uint64_t Rewrites_Ended = Links().Ended;
+        NewFile = FileName_Relative ? CreateFile_Relative(Dir->Private, FileName_Relative, DesiredAccess[AlsoWrite], ShareMode[AlsoWrite]) : INVALID_HANDLE_VALUE;
+        if (NewFile == INVALID_HANDLE_VALUE)
+            NewFile = CreateFileW(WideFileName(FileName).c_str(), DesiredAccess[AlsoWrite], ShareMode[AlsoWrite], 0, OPEN_EXISTING, Dir ? (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS) : Flags[AlsoWrite], 0);
+        if (NewFile == INVALID_HANDLE_VALUE)
+        {
+            // A file being rewritten through another of its names is opened without sharing, it is opened after the rewrite
+            if (GetLastError() == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
+                continue;
+            return 1;
+        }
+        links_id Id;
+        if (!Links_Id(NewFile, Id, true) || !Links_Add(Id, Links_Node, Links_Rewrites))
+            break;
+        CloseHandle(NewFile);
+        Links_Wait(Rewrites_Ended);
+    }
 
     // Size of the file from the file mapping object (known without I/O), FileSize is not used: it may be outdated
     // (e.g. size from the directory listing, the directory entry of a hard link keeps the old size after a change of the file through another link)
@@ -765,7 +920,8 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
     {
         if (NewMapping)
             CloseHandle(NewMapping);
-        CloseHandle(NewFile);
+        Private = NewFile;
+        Close();
         return 1;
     }
     Private = NewFile;
@@ -774,11 +930,29 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
     // Else 0-byte file (CreateFileMapping does not support 0-byte files), so we will map manually to nullptr
 #else
     static const int oflag[2] = { O_RDONLY, O_RDWR };
-    auto fd = FileName_Relative ? openat(Dir->Private, FileName_Relative, oflag[AlsoWrite], 0) : -1;
-    if (fd == -1)
-        fd = open(FileName, oflag[AlsoWrite], 0);
-    if (fd == -1)
-        return 1;
+    int fd;
+    struct stat Fstat;
+    bool HasStat;
+    for (;;)
+    {
+        const uint64_t Rewrites_Ended = Links().Ended;
+        fd = FileName_Relative ? openat(Dir->Private, FileName_Relative, oflag[AlsoWrite], 0) : -1;
+        if (fd == -1)
+            fd = open(FileName, oflag[AlsoWrite], 0);
+        if (fd == -1)
+            return 1;
+
+        // A file being rewritten through another of its names is opened after the rewrite
+        HasStat = !fstat(fd, &Fstat);
+        links_id Id;
+        if (!HasStat || !Links_Id(Fstat, Id, true) || !Links_Add(Id, Links_Node, Links_Rewrites))
+            break;
+        close(fd);
+        Links_Wait(Rewrites_Ended);
+    }
+    Private = fd;
+    if (Links_Node)
+        FileSize = Fstat.st_size; // The known size may be outdated, the file may be changed through another of its names
     if (Dir)
     {
         #if defined(POSIX_FADV_RANDOM)
@@ -789,20 +963,18 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
     }
     if (!FileSize)
     {
-        struct stat Fstat;
-        if (fstat(fd, &Fstat))
+        if (!HasStat)
         {
-            close(fd);
+            Close();
             return 1;
         }
         FileSize = Fstat.st_size;
     }
     if (sizeof(size_t) < 8 && FileSize >> 32) // Mapping 4+ GiB files is not supported in 32-bit mode
     {
-        close(fd);
+        Close();
         return 1;
     }
-    Private = fd;
 #endif
 
     AssignKeepDataBase(FileSize); // Intermediate, Remap() will set the data pointer
@@ -882,15 +1054,30 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
 #if defined(_WIN32) || defined(_WINDOWS)
     static const DWORD DesiredAccess[2] = { GENERIC_READ, GENERIC_READ | GENERIC_WRITE };
     static const DWORD ShareMode[2] = { FILE_SHARE_READ, FILE_SHARE_READ | FILE_SHARE_WRITE };
-    auto NewFile = FileName_Relative ? CreateFile_Relative(Dir->Private, FileName_Relative, DesiredAccess[AlsoWrite], ShareMode[AlsoWrite]) : INVALID_HANDLE_VALUE;
-    if (NewFile == INVALID_HANDLE_VALUE)
-        NewFile = CreateFileW(WideFileName(FileName).c_str(), DesiredAccess[AlsoWrite], ShareMode[AlsoWrite], 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | (IsWholeFile ? (FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN) : FILE_FLAG_RANDOM_ACCESS), 0);
-    if (NewFile == INVALID_HANDLE_VALUE)
+    HANDLE NewFile;
+    for (;;)
     {
-        Close();
-        return 1;
+        const uint64_t Rewrites_Ended = Links().Ended;
+        NewFile = FileName_Relative ? CreateFile_Relative(Dir->Private, FileName_Relative, DesiredAccess[AlsoWrite], ShareMode[AlsoWrite]) : INVALID_HANDLE_VALUE;
+        if (NewFile == INVALID_HANDLE_VALUE)
+            NewFile = CreateFileW(WideFileName(FileName).c_str(), DesiredAccess[AlsoWrite], ShareMode[AlsoWrite], 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | (IsWholeFile ? (FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN) : FILE_FLAG_RANDOM_ACCESS), 0);
+        if (NewFile == INVALID_HANDLE_VALUE)
+        {
+            // As in Open_ReadMode()
+            if (GetLastError() == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
+                continue;
+            Close();
+            return 1;
+        }
+        links_id Id;
+        if (!Links_Id(NewFile, Id, true) || !Links_Add(Id, Links_Node, Links_Rewrites))
+            break;
+        CloseHandle(NewFile);
+        Links_Wait(Rewrites_Ended);
     }
     Private = NewFile;
+    if (Links_Node)
+        FileSize = 0; // The known size may be outdated, the file may be changed through another of its names
     if (!FileSize)
     {
         LARGE_INTEGER FileSize_Temp;
@@ -903,19 +1090,36 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
     }
 #else
     static const int oflag[2] = { O_RDONLY, O_RDWR };
-    auto fd = FileName_Relative ? openat(Dir->Private, FileName_Relative, oflag[AlsoWrite], 0) : -1;
-    #if defined(O_DIRECT)
-        if (fd == -1 && IsWholeFile)
-            fd = open(FileName.c_str(), oflag[AlsoWrite] | O_DIRECT, 0); // Linux and others, may be not supported by the file system
-    #endif
-    if (fd == -1)
-        fd = open(FileName.c_str(), oflag[AlsoWrite], 0);
-    if (fd == -1)
+    int fd;
+    struct stat Fstat;
+    bool HasStat;
+    for (;;)
     {
-        Close();
-        return 1;
+        const uint64_t Rewrites_Ended = Links().Ended;
+        fd = FileName_Relative ? openat(Dir->Private, FileName_Relative, oflag[AlsoWrite], 0) : -1;
+        #if defined(O_DIRECT)
+            if (fd == -1 && IsWholeFile)
+                fd = open(FileName.c_str(), oflag[AlsoWrite] | O_DIRECT, 0); // Linux and others, may be not supported by the file system
+        #endif
+        if (fd == -1)
+            fd = open(FileName.c_str(), oflag[AlsoWrite], 0);
+        if (fd == -1)
+        {
+            Close();
+            return 1;
+        }
+
+        // As in Open_ReadMode()
+        HasStat = !fstat(fd, &Fstat);
+        links_id Id;
+        if (!HasStat || !Links_Id(Fstat, Id, true) || !Links_Add(Id, Links_Node, Links_Rewrites))
+            break;
+        close(fd);
+        Links_Wait(Rewrites_Ended);
     }
     Private = fd;
+    if (Links_Node)
+        FileSize = Fstat.st_size; // The known size may be outdated, the file may be changed through another of its names
     if (IsWholeFile)
     {
         #if defined(F_NOCACHE)
@@ -934,8 +1138,7 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
     }
     if (!FileSize)
     {
-        struct stat Fstat;
-        if (fstat(fd, &Fstat))
+        if (!HasStat)
         {
             Close();
             return 1;
@@ -1595,6 +1798,20 @@ int filemap::Close()
     }
 #endif
 
+    // No more a user of a file having several names, once the file is closed
+    struct links_remove
+    {
+        void*& Node;
+        uint64_t& Rewrites;
+        ~links_remove()
+        {
+            if (Node)
+                Links_Remove(Node);
+            Node = nullptr;
+            Rewrites = 0;
+        }
+    } Links_Remove_AtEnd{ Links_Node, Links_Rewrites };
+
     // Close file
     if (Private != (decltype(Private))-1)
     {
@@ -1696,13 +1913,14 @@ bool file::CreateDirectories(const string& Name, created_directories* CreatedDir
 //---------------------------------------------------------------------------
 // file
 
-file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate, created_directories* CreatedDirectories, bool CreateMissingDirectories)
+file::return_value file::Open_WriteMode(const string& BaseDirectory, const string& OutputFileName_Source, bool RejectIfExists, bool Truncate, created_directories* CreatedDirectories, bool CreateMissingDirectories, bool IsPrivate)
 {
     Close();
 
     string FullName = BaseDirectory + OutputFileName_Source;
 
 #if defined(_WIN32) || defined(_WINDOWS)
+    (void)IsPrivate; // The file has the permissions of its directory
     HANDLE& P = (HANDLE&)Private;
     DWORD CreationDisposition = Truncate ? (RejectIfExists ? TRUNCATE_EXISTING : CREATE_ALWAYS) : (RejectIfExists ? CREATE_NEW : OPEN_ALWAYS);
     P = CreateFileW(WideFileName(FullName).c_str(), GENERIC_WRITE, 0, 0, CreationDisposition, FILE_ATTRIBUTE_NORMAL, 0);
@@ -1710,7 +1928,7 @@ file::return_value file::Open_WriteMode(const string& BaseDirectory, const strin
 #else
     int& P = (int&)Private;
     const int flags = O_WRONLY | O_CREAT | (RejectIfExists ? O_EXCL : 0) | (Truncate ? O_TRUNC : 0);
-    const mode_t Mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+    const mode_t Mode = IsPrivate ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     P = open(FullName.c_str(), flags, Mode);
     if (P == -1)
 #endif
@@ -1999,9 +2217,25 @@ static void File_CopyMetadata(const string& From, const string& To)
     if (To_Handle != -1)
     {
         #if defined(__APPLE__)
-            // Also the creation date and the flags, but the modification time is the one of the new content
+            // Also the flags, but the modification time is the one of the new content
             fcopyfile(From_Handle, To_Handle, nullptr, COPYFILE_METADATA | COPYFILE_STAT);
             futimes(To_Handle, nullptr);
+
+            // Creation date, not copied by fcopyfile(); after the other times (a modification time before the creation date changes it)
+            struct attrlist Attributes;
+            memset(&Attributes, 0, sizeof(Attributes));
+            Attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+            Attributes.commonattr = ATTR_CMN_CRTIME;
+            struct
+            {
+                u_int32_t       Size;
+                struct timespec Time;
+            } __attribute__((aligned(4), packed)) Created;
+            if (!fgetattrlist(From_Handle, &Attributes, &Created, sizeof(Created), 0) && Created.Size == sizeof(Created))
+            {
+                struct timespec Time = Created.Time;
+                fsetattrlist(To_Handle, &Attributes, &Time, sizeof(Time), 0);
+            }
         #else
             // POSIX ACLs are the system.posix_acl_* attributes
             auto Size = flistxattr(From_Handle, nullptr, 0);
@@ -2030,58 +2264,457 @@ static void File_CopyMetadata(const string& From, const string& To)
 #endif
 
 //---------------------------------------------------------------------------
-int File_WriteInPlace(const string& FileName, const uint8_t* Data1, size_t Size1, const uint8_t* Data2, size_t Size2)
-{
-    const uint8_t* const Datas[2] = { Data1, Data2 };
-    const size_t Sizes[2] = { Size1, Size2 };
-    static const size_t Chunk = 1 << 30;
-    auto IsOk = true;
 #if defined(_WIN32) || defined(_WINDOWS)
-    const auto FileName_W = WideFileName(FileName);
-    HANDLE Handle;
+// File deleted, it may be briefly open by another program (e.g. an antivirus); false if it is still there
+static bool File_Delete_Retry(const wstring& Name)
+{
     for (int i = 0;; i++)
     {
-        Handle = CreateFileW(FileName_W.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (DeleteFileW(Name.c_str()))
+            return true;
+        const auto Error = GetLastError();
+        if (Error == ERROR_FILE_NOT_FOUND)
+            return true;
+        if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_ACCESS_DENIED && Error != ERROR_LOCK_VIOLATION))
+            return false;
+        Sleep(25);
+    }
+}
+#endif
+
+//---------------------------------------------------------------------------
+// File read and written at any offset; opened for writing, nothing else can open it on Windows (no sharing)
+class file_rw
+{
+public:
+    enum mode
+    {
+        Mode_Read,
+        Mode_ReadWrite,
+        Mode_Create,                 // New file, never a file already there, readable and writable only by the user (permissions, not on Windows)
+    };
+
+                                ~file_rw() { Close(); }
+
+    bool                        Open(const string& Name, mode Mode);
+    bool                        Id(links_id& Id);
+    bool                        Size(uint64_t& Size);
+    bool                        Read(uint64_t Offset, uint8_t* Data, size_t Size);
+    bool                        Write(uint64_t Offset, const uint8_t* Data, size_t Size);
+    bool                        Resize(uint64_t Size);
+    bool                        Flush(); // Written to the disk
+    void                        Close();
+    bool                        Delete(); // Closed, and no more in its directory
+
+private:
+    #if defined(_WIN32) || defined(_WINDOWS)
+    HANDLE                      Handle = INVALID_HANDLE_VALUE;
+    wstring                     Name;
+    #else
+    int                         Handle = -1;
+    string                      Name;
+    #endif
+};
+
+//---------------------------------------------------------------------------
+bool file_rw::Open(const string& Name_, mode Mode)
+{
+    Close();
+#if defined(_WIN32) || defined(_WINDOWS)
+    Name = WideFileName(Name_);
+    static const DWORD Access[] = { GENERIC_READ, GENERIC_READ | GENERIC_WRITE, GENERIC_READ | GENERIC_WRITE | DELETE };
+    static const DWORD Share[] = { FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, 0 };
+    for (int i = 0;; i++)
+    {
+        Handle = CreateFileW(Name.c_str(), Access[Mode], Share[Mode], nullptr, Mode == Mode_Create ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (Handle != INVALID_HANDLE_VALUE)
-            break;
+            return true;
 
         // The file may be briefly open by another program (e.g. an antivirus)
         const auto Error = GetLastError();
-        if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_LOCK_VIOLATION))
-            return 1;
+        if (Mode != Mode_ReadWrite || i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_LOCK_VIOLATION))
+            return false;
         Sleep(25);
     }
-    for (int i = 0; i < 2; i++)
-        for (size_t Pos = 0; IsOk && Pos < Sizes[i];)
-        {
-            const auto Size = (DWORD)min(Sizes[i] - Pos, Chunk);
-            DWORD Written;
-            IsOk = WriteFile(Handle, Datas[i] + Pos, Size, &Written, nullptr) && Written == Size;
-            Pos += Size;
-        }
-    IsOk = IsOk && SetEndOfFile(Handle) && FlushFileBuffers(Handle);
-    if (!CloseHandle(Handle))
-        IsOk = false;
 #else
-    const auto Handle = open(FileName.c_str(), O_WRONLY);
-    if (Handle == -1)
-        return 1;
-    for (int i = 0; i < 2; i++)
-        for (size_t Pos = 0; IsOk && Pos < Sizes[i];)
-        {
-            const auto Written = write(Handle, Datas[i] + Pos, min(Sizes[i] - Pos, Chunk));
-            if (Written == -1 && errno == EINTR)
-                continue;
-            IsOk = Written > 0;
-            if (IsOk)
-                Pos += (size_t)Written;
-        }
-    IsOk = IsOk && !ftruncate(Handle, (off_t)(Size1 + Size2)) && !fsync(Handle);
-    if (close(Handle))
-        IsOk = false;
+    Name = Name_;
+    static const int Flags[] = { O_RDONLY, O_RDWR, O_RDWR | O_CREAT | O_EXCL };
+    Handle = open(Name.c_str(), Flags[Mode], S_IRUSR | S_IWUSR);
+    return Handle != -1;
 #endif
-    return IsOk ? 0 : 1;
 }
+
+//---------------------------------------------------------------------------
+bool file_rw::Id(links_id& Id)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    return Links_Id(Handle, Id, false);
+#else
+    struct stat Info;
+    return !fstat(Handle, &Info) && Links_Id(Info, Id, false);
+#endif
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Size(uint64_t& Size)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    LARGE_INTEGER Value;
+    if (!GetFileSizeEx(Handle, &Value))
+        return false;
+    Size = (uint64_t)Value.QuadPart;
+#else
+    struct stat Info;
+    if (fstat(Handle, &Info))
+        return false;
+    Size = (uint64_t)Info.st_size;
+#endif
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Read(uint64_t Offset, uint8_t* Data, size_t Size)
+{
+    while (Size)
+    {
+#if defined(_WIN32) || defined(_WINDOWS)
+        OVERLAPPED Overlapped = {};
+        Overlapped.Offset = (DWORD)Offset;
+        Overlapped.OffsetHigh = (DWORD)(Offset >> 32);
+        DWORD Done = 0;
+        if (!ReadFile(Handle, Data, Size < 0x40000000 ? (DWORD)Size : 0x40000000, &Done, &Overlapped) || !Done)
+            return false;
+#else
+        const auto Done = pread(Handle, Data, Size, (off_t)Offset);
+        if (Done <= 0)
+        {
+            if (Done && errno == EINTR)
+                continue;
+            return false; // Also the end of the file, all the bytes are expected
+        }
+#endif
+        Offset += (size_t)Done;
+        Data += (size_t)Done;
+        Size -= (size_t)Done;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Write(uint64_t Offset, const uint8_t* Data, size_t Size)
+{
+    while (Size)
+    {
+#if defined(_WIN32) || defined(_WINDOWS)
+        OVERLAPPED Overlapped = {};
+        Overlapped.Offset = (DWORD)Offset;
+        Overlapped.OffsetHigh = (DWORD)(Offset >> 32);
+        DWORD Done = 0;
+        if (!WriteFile(Handle, Data, Size < 0x40000000 ? (DWORD)Size : 0x40000000, &Done, &Overlapped) || !Done)
+            return false;
+#else
+        const auto Done = pwrite(Handle, Data, Size, (off_t)Offset);
+        if (Done <= 0)
+        {
+            if (Done && errno == EINTR)
+                continue;
+            return false;
+        }
+#endif
+        Offset += (size_t)Done;
+        Data += (size_t)Done;
+        Size -= (size_t)Done;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Resize(uint64_t Size)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    LARGE_INTEGER Value;
+    Value.QuadPart = (LONGLONG)Size;
+    return SetFilePointerEx(Handle, Value, nullptr, FILE_BEGIN) && SetEndOfFile(Handle);
+#else
+    return !ftruncate(Handle, (off_t)Size);
+#endif
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Flush()
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    return FlushFileBuffers(Handle) != 0;
+#else
+    return !fsync(Handle);
+#endif
+}
+
+//---------------------------------------------------------------------------
+void file_rw::Close()
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    if (Handle != INVALID_HANDLE_VALUE)
+        CloseHandle(Handle);
+    Handle = INVALID_HANDLE_VALUE;
+#else
+    if (Handle != -1)
+        close(Handle);
+    Handle = -1;
+#endif
+}
+
+//---------------------------------------------------------------------------
+bool file_rw::Delete()
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    // From the handle: nothing else has the file open, it is no more there when the handle is closed
+    FILE_DISPOSITION_INFO Info;
+    Info.DeleteFile = TRUE;
+    const auto IsDeleted = Handle != INVALID_HANDLE_VALUE && SetFileInformationByHandle(Handle, FileDispositionInfo, &Info, sizeof(Info));
+    Close();
+    return IsDeleted || File_Delete_Retry(Name);
+#else
+    const auto IsDeleted = !unlink(Name.c_str());
+    Close();
+    return IsDeleted;
+#endif
+}
+
+//---------------------------------------------------------------------------
+// The directory of the file is written to the disk (e.g. a new name in it), not on Windows
+static void Directory_Flush(const string& FileName)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    (void)FileName;
+#else
+    const auto Separator = FileName.rfind('/');
+    const auto Directory = Separator == string::npos ? string(".") : Separator ? FileName.substr(0, Separator) : string("/");
+    const auto Handle = open(Directory.c_str(), O_RDONLY | O_DIRECTORY);
+    if (Handle != -1)
+    {
+        fsync(Handle);
+        close(Handle);
+    }
+#endif
+}
+
+//---------------------------------------------------------------------------
+// One rewrite at a time for a file having several names
+class links_rewrite
+{
+public:
+    links_rewrite(const links_id& Id) : L(Links()), Lock(L.Mutex)
+    {
+        Node = &*L.Files.emplace(Id, links_file()).first;
+        auto& File = Node->second;
+        File.Waiting++;
+        L.Changed.wait(Lock, [&] { return !File.IsWriting; });
+        File.Waiting--;
+        File.IsWriting = true; // From now no file map opens the file
+        L.Writers++;
+    }
+
+    ~links_rewrite()
+    {
+        if (!Lock.owns_lock())
+            Lock.lock();
+        Node->second.IsWriting = false;
+        L.Writers--;
+        L.Ended++;
+        Links_Forget(L, Node);
+        L.Changed.notify_all();
+    }
+
+    // Until the first Unlock(), nothing else reads or changes this
+    links_file&                 File() { return Node->second; }
+
+    // The file maps having the file open are closed; false if they are still open after a while (e.g. the one of a file whose parsing is finished)
+    bool                        WaitReaders() { return L.Changed.wait_for(Lock, chrono::seconds(10), [&] { return !Node->second.Readers; }); }
+
+    void                        Unlock() { Lock.unlock(); }
+
+    // The content of the file is changed
+    void                        Rewritten(const rewrite_info& Info)
+    {
+        lock_guard<mutex> Lock_Temp(L.Mutex);
+        Node->second.Rewrites++;
+        Node->second.Info = Info;
+    }
+
+private:
+    links&                      L;
+    unique_lock<mutex>          Lock;
+    links_node*                 Node;
+};
+
+//---------------------------------------------------------------------------
+// The first Size bytes of the files are the same, false also if they can not be read; Buffer: 2 * Buffer_Size bytes
+static bool Rewrite_IsSame(file_rw& A, file_rw& B, uint64_t Size, uint8_t* Buffer, size_t Buffer_Size)
+{
+    for (uint64_t Pos = 0; Pos < Size;)
+    {
+        const auto Count = (size_t)min<uint64_t>(Buffer_Size, Size - Pos);
+        if (!A.Read(Pos, Buffer, Count) || !B.Read(Pos, Buffer + Buffer_Size, Count) || memcmp(Buffer, Buffer + Buffer_Size, Count))
+            return false;
+        Pos += Count;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+// Size bytes from From_Offset in From to To_Offset in To; false if not done; Crc, if not null: CRC-32C of the bytes from Crc_Offset in From
+static bool Rewrite_Copy(file_rw& From, uint64_t From_Offset, file_rw& To, uint64_t To_Offset, uint64_t Size, uint8_t* Buffer, size_t Buffer_Size, uint32_t* Crc = nullptr, uint64_t Crc_Offset = 0)
+{
+    for (uint64_t Pos = 0; Pos < Size;)
+    {
+        const auto Count = (size_t)min<uint64_t>(Buffer_Size, Size - Pos);
+        if (!From.Read(From_Offset + Pos, Buffer, Count) || !To.Write(To_Offset + Pos, Buffer, Count))
+            return false;
+        if (Crc && From_Offset + Pos + Count > Crc_Offset)
+        {
+            const auto Skip = Crc_Offset > From_Offset + Pos ? (size_t)(Crc_Offset - (From_Offset + Pos)) : 0;
+            *Crc = CRC32C(Buffer + Skip, Count - Skip, *Crc);
+        }
+        Pos += Count;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+rewrite File_Rewrite(const string& FileName, const string& Backup_Name, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info)
+{
+    Info = {};
+    if (Tail_Offset > File_Size)
+        return rewrite::NotDone;
+    const uint64_t Tail_Size = File_Size - Tail_Offset;
+    const uint64_t New_Size = Head_Size + Tail_Size;
+    static const size_t Buffer_Size = 4 * 1024 * 1024;
+    const unique_ptr<uint8_t[]> Buffer_Memory(new (nothrow) uint8_t[2 * Buffer_Size]);
+    const auto Buffer = Buffer_Memory.get();
+    if (!Buffer)
+        return rewrite::NotDone;
+
+    // The file, whatever the name used
+    links_id Id;
+    if (!Links_Id(FileName, Id))
+        return rewrite::NotDone;
+    links_rewrite Rewrite(Id);
+    file_rw File; // Closed before the end of the rewrite is known
+    uint64_t Size;
+    if (Rewrite.File().Rewrites != Rewrites)
+    {
+        // Written again through another name since it was read, what was read is outdated: not written again; nothing to do if it has the wanted content
+        const auto Info_Last = Rewrite.File().Info;
+        Rewrite.Unlock();
+        if (!File.Open(FileName, file_rw::Mode_Read) || !File.Size(Size) || Size != New_Size)
+            return rewrite::NotDone;
+        for (size_t Pos = 0; Pos < Head_Size;)
+        {
+            const auto Count = min(Buffer_Size, Head_Size - Pos);
+            if (!File.Read(Pos, Buffer, Count) || memcmp(Buffer, Head + Pos, Count))
+                return rewrite::NotDone;
+            Pos += Count;
+        }
+        Info = Info_Last;
+        return rewrite::Same;
+    }
+    if (!Rewrite.WaitReaders())
+        return rewrite::NotDone;
+    Rewrite.Unlock();
+
+    // Opened before anything is created: nothing is done for a file which can not be written
+    links_id Id_Open;
+    if (!File.Open(FileName, file_rw::Mode_ReadWrite) || !File.Id(Id_Open) || Id_Open != Id || !File.Size(Size) || Size != File_Size)
+        return rewrite::NotDone;
+
+    // Backup, on the disk and compared with the file before the file is changed
+    file_rw Backup;
+    if (!Backup.Open(Backup_Name, file_rw::Mode_Create))
+        return rewrite::NoBackup; // A file with this name is not from this run, it is kept
+    uint32_t Crc_Before = 0;
+    if (!Rewrite_Copy(File, 0, Backup, 0, File_Size, Buffer, Buffer_Size, &Crc_Before, Tail_Offset) || !Backup.Flush() || !Rewrite_IsSame(File, Backup, File_Size, Buffer, Buffer_Size))
+    {
+        Backup.Delete();
+        return rewrite::NotDone;
+    }
+    Directory_Flush(Backup_Name);
+
+    // New content, the bytes after the head are read from the backup (in the file, they are overwritten)
+    auto IsWritten = File.Write(0, Head, Head_Size) && Rewrite_Copy(Backup, Tail_Offset, File, Head_Size, Tail_Size, Buffer, Buffer_Size) && File.Resize(New_Size) && File.Flush();
+
+    // What is written is read back: the head as it was given and the same bytes after it (CRC-32C before and after)
+    auto IsSameTail = true;
+    if (IsWritten)
+    {
+        IsWritten = File.Size(Size) && Size == New_Size;
+        for (size_t Pos = 0; IsWritten && Pos < Head_Size;)
+        {
+            const auto Count = min(Buffer_Size, Head_Size - Pos);
+            IsWritten = File.Read(Pos, Buffer, Count) && !memcmp(Buffer, Head + Pos, Count);
+            Pos += Count;
+        }
+        uint32_t Crc_After = 0;
+        for (uint64_t Pos = 0; IsWritten && Pos < Tail_Size;)
+        {
+            const auto Count = (size_t)min<uint64_t>(Buffer_Size, Tail_Size - Pos);
+            IsWritten = File.Read(Head_Size + Pos, Buffer, Count);
+            Crc_After = CRC32C(Buffer, Count, Crc_After);
+            Pos += Count;
+        }
+        if (IsWritten)
+        {
+            Info.IsChecked = true;
+            Info.Crc_Before = Crc_Before;
+            Info.Crc_After = Crc_After;
+            IsSameTail = Crc_Before == Crc_After;
+        }
+    }
+    if (IsWritten && IsSameTail)
+    {
+        Rewrite.Rewritten(Info);
+        File.Close();
+        Backup.Delete();
+        return rewrite::Done;
+    }
+
+    // Restored from the backup, if the file is not as before (e.g. nothing was written); the backup is kept only if the file is not as before after that
+    const auto IsAsBefore = [&]() { return File.Size(Size) && Size == File_Size && Rewrite_IsSame(File, Backup, File_Size, Buffer, Buffer_Size); };
+    auto IsRestored = IsAsBefore();
+    if (!IsRestored)
+    {
+        // Compared also if a write fails, the file may be as before with what is written
+        Rewrite_Copy(Backup, 0, File, 0, File_Size, Buffer, Buffer_Size);
+        File.Resize(File_Size);
+        IsRestored = File.Flush() && IsAsBefore();
+    }
+    if (IsRestored)
+    {
+        File.Close();
+        Backup.Delete();
+        return IsSameTail ? rewrite::NotDone : rewrite::Checksum;
+    }
+    Rewrite.Rewritten(rewrite_info());
+    return rewrite::NotRestored;
+}
+
+//---------------------------------------------------------------------------
+#if defined(_WIN32) || defined(_WINDOWS)
+// File deleted if it is empty and not open by another program; false if it is still there
+static bool Backup_DeleteIfEmpty(const wstring& Name)
+{
+    const auto Handle = CreateFileW(Name.c_str(), GENERIC_READ | DELETE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION Info;
+    FILE_DISPOSITION_INFO Disposition;
+    Disposition.DeleteFile = TRUE;
+    const auto IsDeleted = GetFileInformationByHandle(Handle, &Info) && !(Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && !Info.nFileSizeHigh && !Info.nFileSizeLow
+        && SetFileInformationByHandle(Handle, FileDispositionInfo, &Disposition, sizeof(Disposition));
+    CloseHandle(Handle);
+    return IsDeleted;
+}
+#endif
 
 //---------------------------------------------------------------------------
 int File_Replace(const string& From, const string& To)
@@ -2099,11 +2732,25 @@ int File_Replace(const string& From, const string& To)
     {
         const auto Handle = CreateFileW(Backup_W.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (Handle == INVALID_HANDLE_VALUE)
-            return 1; // A file with this name is not from this run, it is kept
+        {
+            // A file with this name is not from this run, it is kept, except if it is empty (nothing is lost, e.g. from a replace which was interrupted)
+            // The one of a previous replace is there until the other programs having it open close it
+            const auto Error = GetLastError();
+            WIN32_FILE_ATTRIBUTE_DATA Data;
+            const auto HasData = GetFileAttributesExW(Backup_W.c_str(), GetFileExInfoStandard, &Data) != 0;
+            const auto IsThere = HasData || GetLastError() == ERROR_ACCESS_DENIED; // Access denied: being deleted
+            if (Error != ERROR_FILE_EXISTS && (Error != ERROR_ACCESS_DENIED || !IsThere))
+                return 1;
+            if (i >= 40 || (HasData && (Data.nFileSizeHigh || Data.nFileSizeLow)))
+                return 2;
+            if (!Backup_DeleteIfEmpty(Backup_W))
+                Sleep(25);
+            continue;
+        }
         CloseHandle(Handle);
         if (ReplaceFileW(To_W.c_str(), From_W.c_str(), Backup_W.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
         {
-            DeleteFileW(Backup_W.c_str());
+            File_Delete_Retry(Backup_W); // The previous file
             return 0;
         }
         const auto Error = GetLastError();
@@ -2114,7 +2761,7 @@ int File_Replace(const string& From, const string& To)
                 return 1;
         }
         else
-            DeleteFileW(Backup_W.c_str()); // The empty file created above
+            Backup_DeleteIfEmpty(Backup_W); // The empty file created above
 
         // The file may be briefly open by another program (e.g. an antivirus) after it was written or closed
         if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_ACCESS_DENIED && Error != ERROR_LOCK_VIOLATION && Error != ERROR_UNABLE_TO_REMOVE_REPLACED))
@@ -2137,14 +2784,7 @@ int File_Replace(const string& From, const string& To)
         return 1;
 
     // The new name is on the disk
-    const auto Separator = To.rfind('/');
-    const auto Directory = Separator == string::npos ? string(".") : Separator ? To.substr(0, Separator) : string("/");
-    const auto Handle = open(Directory.c_str(), O_RDONLY | O_DIRECTORY);
-    if (Handle != -1)
-    {
-        fsync(Handle);
-        close(Handle);
-    }
+    Directory_Flush(To);
     return 0;
 #endif
 }
