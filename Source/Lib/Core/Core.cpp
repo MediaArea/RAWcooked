@@ -153,6 +153,11 @@ int Help_Edit() {
         Parser->ListEdits();
         delete Parser;
     }
+    cout << "\nVariables in the value of a text or unsigned integer field, replaced for\n"
+            "each file:\n"
+            "  %FileName% (name of the file, without directory)\n"
+            "  %FramePosition% (position of the file in its track, the first one is 1)\n"
+            "  %FrameCount% (count of files of the track)\n";
 
     return ReturnValue_OK;
 }
@@ -569,11 +574,12 @@ static bool IsFileNotAccepted(global& Global, bool IsNotSequence)
 // Edits of a track, true if they are refused (the messages are shown)
 // Images in a format which can not be edited are an error
 // Another track which can not be edited (e.g. the audio of a package) is left as it is, the edits are for the other tracks
-static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile)
+static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, size_t FileCount)
 {
+    SingleFile.Track_FileCount = FileCount; // For the variables of the edits
     if (SingleFile.IsEditable())
     {
-        if (SingleFile.AddEdits(Global.Edits))
+        if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
         return false;
@@ -764,7 +770,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
     if (RemovedFiles.empty())
     {
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile)) // Edits may be for one track only, the other tracks are not edited
+        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile, 1)) // Edits may be for one track only, the other tracks are not edited
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
         Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap.Size());
@@ -815,7 +821,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
                 cerr << "Error: content changed since its analysis, nothing is edited (" << RemovedFiles.size() << " files instead of " << Global.Edits_FileCount << ", first file " << *Name << ")." << endl;
                 return true;
             }
-            if (Edits_Track(Global, SingleFile))
+            if (Edits_Track(Global, SingleFile, RemovedFiles.size()))
                 return true;
         }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited

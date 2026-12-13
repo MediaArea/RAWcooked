@@ -92,6 +92,7 @@ private:
     void                        Edit();
     map<unsigned, buffer>       Edits; // Numbers in the endianness of the first file
     map<unsigned, buffer>       Edits_OtherEndianness; // Created only if a file does not have the endianness of the first file
+    map<unsigned, string>       Edits_Variable; // Values with variables, the content of the field is created for each file
     bool                        Edits_IsBigEndian = false;
 
     // Metadata

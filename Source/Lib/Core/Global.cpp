@@ -5,6 +5,8 @@
  */
 
 //---------------------------------------------------------------------------
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cfloat>
 #include <climits>
@@ -464,6 +466,18 @@ int global::SetDecode(bool Value)
 }
 
 //---------------------------------------------------------------------------
+// Edit having this key in a list of edits (the case of the keys is ignored), end of the list if none
+static map<string, string>::iterator Edits_Find(map<string, string>& Edits, const string& Key)
+{
+    auto Lower = [](string Text) -> string { transform(Text.begin(), Text.end(), Text.begin(), ::tolower); return Text; };
+    const auto Key_Lower = Lower(Key);
+    auto Edit = Edits.begin();
+    while (Edit != Edits.end() && Lower(Edit->first) != Key_Lower)
+        ++Edit;
+    return Edit;
+}
+
+//---------------------------------------------------------------------------
 int global::SetEdit(const char* Value)
 {
     int Result = SetAll(false);
@@ -476,7 +490,110 @@ int global::SetEdit(const char* Value)
         return 1;
     }
     auto ValueS = string(Value);
-    Edits[ValueS.substr(0, Delimiter - Value)] = ValueS.substr(Delimiter - Value + 1);
+    const auto Key = ValueS.substr(0, Delimiter - Value);
+    const auto Previous = Edits_Find(Edits, Key);
+    if (Previous != Edits.end())
+        Edits.erase(Previous); // A later edit replaces the one having the same key, whatever the case of the key
+    Edits[Key] = ValueS.substr(Delimiter - Value + 1);
+    Edits_Enabled = true;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error)
+{
+    Edits.clear();
+    Error.clear();
+    filemap FileMap;
+    if (FileMap.Open_ReadMode(FileName))
+    {
+        Error = "file '" + FileName + "' can not be read";
+        return false;
+    }
+    const auto Data = (const char*)FileMap.Data();
+    const auto Size = FileMap.Size();
+    size_t Pos = Size >= 3 && !memcmp(Data, "\xEF\xBB\xBF", 3) ? 3 : 0; // BOM
+    for (size_t Line = 1; Pos < Size; Line++)
+    {
+        // Line without its end
+        auto End = Pos;
+        while (End < Size && Data[End] != '\n')
+            End++;
+        auto Text_End = End;
+        if (Text_End > Pos && Data[Text_End - 1] == '\r')
+            Text_End--;
+        auto Begin = Pos;
+        Pos = End + 1;
+        while (Begin < Text_End && (Data[Begin] == ' ' || Data[Begin] == '\t'))
+            Begin++;
+        if (Begin == Text_End || Data[Begin] == '#')
+            continue; // Empty line or comment
+
+        // Key without spaces around it, the value is kept as is
+        auto Delimiter = Begin;
+        while (Delimiter < Text_End && Data[Delimiter] != '=')
+            Delimiter++;
+        auto Key_End = Delimiter;
+        while (Key_End > Begin && (Data[Key_End - 1] == ' ' || Data[Key_End - 1] == '\t'))
+            Key_End--;
+        if (Delimiter == Text_End || Key_End == Begin)
+        {
+            Edits.clear();
+            Error = "line " + to_string(Line) + " of file '" + FileName + "' is not in the key=value form";
+            return false;
+        }
+        Edits.emplace_back(string(Data + Begin, Key_End - Begin), string(Data + Delimiter + 1, Text_End - Delimiter - 1));
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool Edits_Save(const string& FileName, const vector<pair<string, string>>& Edits, string& Error)
+{
+    Error.clear();
+    string Content;
+    for (const auto& Edit : Edits)
+    {
+        const auto& Key = Edit.first;
+        if (Key.empty() || Key.find_first_of("=\r\n") != string::npos || Key[0] == '#' || Key[0] == ' ' || Key[0] == '\t' || Key.back() == ' ' || Key.back() == '\t' || Edit.second.find_first_of("\r\n") != string::npos)
+        {
+            Error = "edit \"" + Key + "\" can not be stored in a file";
+            return false;
+        }
+        Content += Key;
+        Content += '=';
+        Content += Edit.second;
+        Content += '\n';
+    }
+    file File;
+    if (File.Open_WriteMode(FileName, string(), false, true))
+    {
+        Error = "file '" + FileName + "' can not be created";
+        return false;
+    }
+    const auto Write_Result = File.Write((const uint8_t*)Content.data(), Content.size());
+    if (File.Close() || Write_Result)
+    {
+        Error = "file '" + FileName + "' can not be written";
+        return false;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+int global::SetEditFile(const char* FileName)
+{
+    int Result = SetAll(false);
+    if (Result)
+        return Result;
+
+    vector<pair<string, string>> List;
+    string Error;
+    if (!Edits_Load(FileName, List, Error)) {
+        cerr << "Error: --edit-file, " << Error << ".\nSee --help-edit for the list of keys." << endl;
+        return 1;
+    }
+    Edits_FromFiles.insert(Edits_FromFiles.end(), List.begin(), List.end());
     Edits_Enabled = true;
     return 0;
 }
@@ -1175,6 +1292,14 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (Value)
                 return Value;
         }
+        else if (strcmp(argv[i], "--edit-file") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetEditFile(argv[++i]);
+            if (Value)
+                return Value;
+        }
         else if (strcmp(argv[i], "--encode") == 0)
         {
             int Value = SetEncode(true);
@@ -1608,6 +1733,25 @@ int global::ManageCommandLine(const char* argv[], int argc)
             Inputs.push_back(argv[i]);
             LogFile_IgnorePos.insert(i);
         }
+    }
+
+    // Edits of the files: an edit of a later file replaces the one of a previous file, an edit of the command line is kept
+    if (!Edits_FromFiles.empty()) {
+        map<string, string> Edits_Files;
+        for (const auto& Edit : Edits_FromFiles) {
+            const auto Previous = Edits_Find(Edits_Files, Edit.first);
+            if (Previous != Edits_Files.end())
+                Edits_Files.erase(Previous);
+            Edits_Files[Edit.first] = Edit.second;
+        }
+        for (const auto& Edit : Edits_Files)
+            if (Edits_Find(Edits, Edit.first) == Edits.end())
+                Edits[Edit.first] = Edit.second;
+        Edits_FromFiles.clear();
+    }
+    if (Edits_Enabled && Edits.empty()) {
+        cerr << "Error: --edit-file, no edit in the file (only empty lines or comments), nothing to edit.\nSee --help-edit for the list of keys." << endl;
+        return 1;
     }
 
     if (Edits_Enabled && Edit_Refused) {

@@ -334,6 +334,15 @@ Valid keys are listed by using --help-edit option.
 All other features are deactivated when using this option.
 .br
 Options which do not apply to an edit, e.g. about encoding, decoding or output, are refused.
+.br
+In the value of a text or unsigned integer field, %FileName% (name of the file, without directory), %FramePosition% (position of the file in its track, the first one is 1) and %FrameCount% (count of files of the track) are replaced for each file. A file whose value is then not valid is not edited.
+.br
+With the --rules-... options, a value violating a rule of these rule sets is refused, nothing is edited (with a variable in the value, the files whose value violates a rule are not edited).
+.TP
+.B --edit-file \fIvalue\fR
+Same with the edits of the text file \fIvalue\fR: a key=value line per edit, lines beginning with # and empty lines are ignored (UTF-8).
+.br
+Can be used several times, an edit of a later file or of --edit replaces the one of a file having the same key.
 .TP
 .B --hash
 Computes the hash of audio-visual RAW data files.

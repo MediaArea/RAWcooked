@@ -34,6 +34,8 @@ static const char* MessageText[] =
     "expected data size is bigger than real file size",
     "file can not be written (edit)",
     "field after the header of the file (edit)",
+    "value too long or not a number for the file (edit)",
+    "value violating a rule for the file (edit)",
 };
 
 enum code : uint8_t
@@ -45,6 +47,8 @@ enum code : uint8_t
     DataSize,
     Write,
     EditNotInHeader,
+    EditValue,
+    EditRule,
     Max
 };
 
@@ -269,6 +273,7 @@ void dpx::CopyCommonParser(const input_base_uncompressed& Parser)
 
     // Edits
     Edits = DPX.Edits;
+    Edits_Variable = DPX.Edits_Variable;
     Edits_IsBigEndian = DPX.Edits_IsBigEndian;
 
     // Temp
@@ -488,6 +493,17 @@ void dpx::AddEditsParser(map<string, string>& Edits)
                 NameFound = true;
                 if (EditList_IsReadOnly(EditInfo.Offset)) {
                     it->second = "can not be edited (read only field)";
+                    break;
+                }
+                if (Edit_HasVariable(it->second) && (EditInfo.Type == Edit_S || EditInfo.Type == Edit_U)) {
+                    // The content of the field is created for each file, a number has only digits around the variables
+                    if (EditInfo.Type == Edit_U && Edit_Variables(it->second, "1", 1, 1).find_first_not_of("0123456789") != string::npos) {
+                        it->second = "invalid unsigned integer value";
+                        break;
+                    }
+                    Edits_Variable[EditInfo.Offset] = it->second;
+                    it = Edits.erase(it);
+                    Found = true;
                     break;
                 }
                 if (it->second.empty() && EditInfo.Type != Edit_S) {
@@ -1829,7 +1845,7 @@ static size_t Header_End(const buffer_view& Buffer, filemap* FileMap)
 //---------------------------------------------------------------------------
 void dpx::Edit()
 {
-    if (Edits.empty())
+    if (Edits.empty() && Edits_Variable.empty())
         return;
     if (FileMap && !FileMap->IsWritable()) { // Opened only for reading, it can not be written
         Undecodable(undecodable::Write);
@@ -1853,30 +1869,78 @@ void dpx::Edit()
     }
     const auto& Edits_File = IsBigEndian == Edits_IsBigEndian ? Edits : Edits_OtherEndianness;
 
-    // All fields must be in the header of this file (a field after a shorter header would be written in the image data), else nothing is written in the file
-    const auto Header_Size = Header_End(Buffer, FileMap);
-    for (const auto& Edit : Edits_File) {
-        auto Edit_End = Edit.first + Edit.second.Size();
-        if (Edit_End > Buffer.Size() || (FileMap && Edit_End > FileMap->Readable_End())) {
-            Undecodable(undecodable::BufferOverflow);
+    // Values with variables: content of the fields for this file, nothing is written in the file if a value is not valid for it
+    map<unsigned, buffer> Edits_PerFile;
+    for (const auto& Edit : Edits_Variable) {
+        const edit_list* EditInfo = nullptr;
+        for (const auto& Item : EditList)
+            if (Item.Offset == Edit.first)
+                EditInfo = &Item;
+        if (!EditInfo)
+            continue;
+        const auto Value = Edit_Variables(Edit.second);
+        auto& EditBuffer = Edits_PerFile[Edit.first];
+        EditBuffer.Resize(EditInfo->Size);
+        uint64_t Number = 0;
+        auto IsValid = EditInfo->Type == Edit_S ? (Value.size() <= EditInfo->Size && Value.find('\xFF') == string::npos) : Edit_Unsigned(Value, EditInfo->Size, Number);
+        auto Code = undecodable::EditValue;
+        if (IsValid && Edits_RuleSets) {
+            metadata_rule Rule;
+            rule_file File;
+            const auto Name_Pos = FileName.find_last_of("/\\");
+            File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
+            if (FileMap)
+                File.Size = FileMap->Size();
+            if (CheckRuleParser(EditInfo->Name, Value, Edits_RuleSets, 0, Rule, &File)) {
+                IsValid = false;
+                Code = undecodable::EditRule;
+            }
+        }
+        if (!IsValid) {
+            Undecodable(Code);
+            if (Errors)
+                Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName); // Listed after the message, the files which are not edited
             return;
         }
-        if (Edit_End > Header_Size) {
-            Undecodable(undecodable::EditNotInHeader);
-            if (Errors)
-                Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditNotInHeader, FileName); // Listed after the message, the files which are not edited
-            return;
+        if (EditInfo->Type == Edit_S) {
+            memcpy(EditBuffer.Data(), Value.c_str(), Value.size());
+            memset(EditBuffer.Data() + Value.size(), 0, EditInfo->Size - Value.size());
+        }
+        else {
+            // Number in the endianness of this file
+            for (unsigned i = 0; i < EditInfo->Size; i++)
+                EditBuffer.Data()[IsBigEndian ? EditInfo->Size - 1 - i : i] = (uint8_t)(Number >> (8 * i));
+        }
+    }
+
+    // All fields must be in the header of this file (a field after a shorter header would be written in the image data), else nothing is written in the file
+    const auto Header_Size = Header_End(Buffer, FileMap);
+    for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile }) {
+        for (const auto& Edit : *List) {
+            auto Edit_End = Edit.first + Edit.second.Size();
+            if (Edit_End > Buffer.Size() || (FileMap && Edit_End > FileMap->Readable_End())) {
+                Undecodable(undecodable::BufferOverflow);
+                return;
+            }
+            if (Edit_End > Header_Size) {
+                Undecodable(undecodable::EditNotInHeader);
+                if (Errors)
+                    Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditNotInHeader, FileName); // Listed after the message, the files which are not edited
+                return;
+            }
         }
     }
 
     size_t Changed_Begin = (size_t)-1;
     size_t Changed_End = 0;
-    for (const auto& Edit : Edits_File) {
-        auto Edit_End = Edit.first + Edit.second.Size();
-        if (memcmp((const void*)(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size())) {
-            memcpy(const_cast<uint8_t*>(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size());
-            Changed_Begin = min(Changed_Begin, (size_t)Edit.first);
-            Changed_End = max(Changed_End, Edit_End);
+    for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile }) {
+        for (const auto& Edit : *List) {
+            auto Edit_End = Edit.first + Edit.second.Size();
+            if (memcmp((const void*)(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size())) {
+                memcpy(const_cast<uint8_t*>(Buffer.Data() + Edit.first), Edit.second.Data(), Edit.second.Size());
+                Changed_Begin = min(Changed_Begin, (size_t)Edit.first);
+                Changed_End = max(Changed_End, Edit_End);
+            }
         }
     }
 

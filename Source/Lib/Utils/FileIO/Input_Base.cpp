@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include <cmath>
+#include <cstring>
 #include <iostream>
 extern "C"
 {
@@ -307,6 +308,8 @@ void input_base_uncompressed::ParseBuffer_Init()
 void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
 {
     RAWcooked = Parser.RAWcooked;
+    Track_FileCount = Parser.Track_FileCount;
+    Edits_RuleSets = Parser.Edits_RuleSets;
     SetDetected();
     SetSupported();
 
@@ -375,10 +378,88 @@ size_t input_base_uncompressed::SliceCount(bool LimitedSlices)
     return num_h_slices * num_v_slices;
 }
 
+//---------------------------------------------------------------------------
+// Variables in the value of an edit
+static const char* const Edit_Variable_Names[] =
+{
+    "%FileName%",
+    "%FramePosition%",
+    "%FrameCount%",
+};
+static const size_t Edit_Variable_Count = sizeof(Edit_Variable_Names) / sizeof(const char*);
+
+//---------------------------------------------------------------------------
+// Variable at this position of the value of an edit, Edit_Variable_Count if none
+static size_t Edit_Variable_Find(const string& Value, size_t Pos)
+{
+    for (size_t i = 0; i < Edit_Variable_Count; i++)
+        if (!Value.compare(Pos, strlen(Edit_Variable_Names[i]), Edit_Variable_Names[i]))
+            return i;
+    return Edit_Variable_Count;
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::Edit_HasVariable(const string& Value)
+{
+    for (auto Pos = Value.find('%'); Pos != string::npos; Pos = Value.find('%', Pos + 1))
+        if (Edit_Variable_Find(Value, Pos) != Edit_Variable_Count)
+            return true;
+    return false;
+}
+
+//---------------------------------------------------------------------------
+string input_base_uncompressed::Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount)
+{
+    string Result;
+    size_t Begin = 0;
+    for (auto Pos = Value.find('%'); Pos != string::npos; Pos = Value.find('%', Pos))
+    {
+        const auto Variable = Edit_Variable_Find(Value, Pos);
+        if (Variable == Edit_Variable_Count)
+        {
+            Pos++; // Kept as is
+            continue;
+        }
+        Result.append(Value, Begin, Pos - Begin);
+        switch (Variable)
+        {
+        case 0:
+        {
+            const auto Name_Pos = FileName.find_last_of("/\\");
+            Result.append(FileName, Name_Pos == string::npos ? 0 : Name_Pos + 1, string::npos); // Without directory
+            break;
+        }
+        case 1: Result += to_string(FramePosition); break;
+        default: Result += to_string(FrameCount);
+        }
+        Pos += strlen(Edit_Variable_Names[Variable]);
+        Begin = Pos;
+    }
+    Result.append(Value, Begin, string::npos);
+    return Result;
+}
+
+//---------------------------------------------------------------------------
 int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted)
 {
+    return AddEdits(Edits_Wanted, 0);
+}
+
+//---------------------------------------------------------------------------
+int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, rule_sets RuleSets)
+{
+    Edits_RuleSets = RuleSets;
     auto Edits = Edits_Wanted; // The parser removes the edits it handles, the edits wanted must stay for the next sequences
     AddEditsParser(Edits);
+
+    // A value accepted by the parser must not violate a rule (a value with variables is checked for each file)
+    if (RuleSets)
+        for (const auto& Edit : Edits_Wanted) {
+            metadata_rule Rule;
+            if (Edits.find(Edit.first) == Edits.end() && !Edit_HasVariable(Edit.second) && CheckRule(Edit.first, Edit.second, RuleSets, Rule))
+                Edits[Edit.first] = string("violates the ") + RuleSet_Name(Rule.RuleSet) + " rules (" + Rule.Message + ')';
+        }
+
     auto HasUnknownName = false;
     for (auto& Edit : Edits) {
         cerr << "Edit \"" << Edit.first;
