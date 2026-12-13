@@ -20,6 +20,7 @@ rawcooked_SOURCES = \
     ../../../Source/Lib/Compressed/RAWcooked/Reversibility.cpp \
     ../../../Source/Lib/Compressed/RAWcooked/Track.cpp \
     ../../../Source/Lib/Core/Core.cpp \
+    ../../../Source/Lib/Core/Embarc.cpp \
     ../../../Source/Lib/Core/Global.cpp \
     ../../../Source/Lib/Core/Help.cpp \
     ../../../Source/Lib/Core/Input.cpp \
@@ -65,6 +66,7 @@ rawcooked_SOURCES = \
     ../../../Source/Lib/Utils/FileIO/FileMetadata.cpp \
     ../../../Source/Lib/Utils/FileIO/FileWriter.cpp \
     ../../../Source/Lib/Utils/FileIO/Input_Base.cpp \
+    ../../../Source/Lib/Utils/Json/Json.cpp \
     ../../../Source/Lib/Utils/MD5/MD5_Lanes.cpp \
     ../../../Source/Lib/Utils/Trace/Trace.cpp \
     ../../../Source/Lib/Utils/RawFrame/RawFrame.cpp

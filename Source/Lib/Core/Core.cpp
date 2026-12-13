@@ -15,6 +15,7 @@
 #include <sstream>
 #include <thread>
 #include "Lib/Core/Core.h"
+#include "Lib/Core/Embarc.h"
 #include "Lib/Core/Global.h"
 #include "Lib/Core/Input.h"
 #include "Lib/Core/Metadata.h"
@@ -28,6 +29,7 @@
 #include "Lib/Uncompressed/WAV/WAV.h"
 #include "Lib/Uncompressed/AIFF/AIFF.h"
 #include "Lib/Uncompressed/AVI/AVI.h"
+#include "Lib/Utils/Json/Json.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
 #include "Lib/Compressed/RAWcooked/RAWcooked.h"
 #include "Lib/CoDec/FFmpeg_Library.h"
@@ -178,16 +180,136 @@ int Help_Rules() {
 }
 
 //---------------------------------------------------------------------------
-bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File, const shared_ptr<const custom_rules>& Custom)
 {
     if (ParserCode >= Uncompressed_Max)
         return false;
     auto Parser = CreateParser(ParserCode, nullptr);
     if (!Parser)
         return false;
+    if (Custom && (RuleSets & (1 << RuleSet_Custom)))
+        Parser->SetCustomRules(Custom);
     auto IsViolated = Parser->CheckRule(Name, Value, RuleSets, Rule, File);
     delete Parser;
     return IsViolated;
+}
+
+//---------------------------------------------------------------------------
+// True if a format has a field with this name (whatever the case)
+static bool Rules_IsField(const string& Name)
+{
+    auto Name_Lower = Name;
+    transform(Name_Lower.begin(), Name_Lower.end(), Name_Lower.begin(), ::tolower);
+    for (int i = 0; i < Uncompressed_Max; i++) {
+        auto Parser = CreateParser(i, nullptr);
+        if (!Parser)
+            continue;
+        vector<metadata_field> Fields;
+        Parser->ListMetadata(Fields);
+        delete Parser;
+        for (const auto& Field : Fields) {
+            string Field_Lower = Field.Name;
+            transform(Field_Lower.begin(), Field_Lower.end(), Field_Lower.begin(), ::tolower);
+            if (Field_Lower == Name_Lower)
+                return true;
+        }
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool Rules_Parse(const char* Data, size_t Size, custom_rules& Rules, string& Error)
+{
+    static const size_t Rules_Max = 10000; // Positions of rules are 16-bit numbers
+
+    Rules = custom_rules();
+    json_value Json;
+    if (!Json_Parse(Data, Size, Json, Error))
+        return false;
+    const auto List = Json.Type == json_value::Object ? Json.Find("Rules") : nullptr;
+    if (!List || List->Type != json_value::Array) {
+        Error = "\"Rules\" array not found in the JSON object";
+        return false;
+    }
+    if (List->Items.size() > Rules_Max) {
+        Error = "too many rules, max is " + to_string(Rules_Max);
+        return false;
+    }
+    if (const auto Name = Json.Find("Name")) {
+        if (Name->Type != json_value::String || Name->Text.find_first_of("\r\n") != string::npos) {
+            Error = "\"Name\" is not a string on one line";
+            return false;
+        }
+        Rules.Name = Name->Text;
+    }
+    for (size_t i = 0; i < List->Items.size(); i++) {
+        const auto& Item = List->Items[i];
+        const auto Fail = [&](const string& Message) {
+            Rules = custom_rules();
+            Error = "rule " + to_string(i + 1) + ", " + Message;
+            return false;
+        };
+        if (Item.Type != json_value::Object)
+            return Fail("JSON object expected");
+        custom_rule Rule;
+
+        // Column of embARC, else name of a field
+        const auto Column = Item.Find("Column");
+        if (!Column || Column->Type != json_value::String)
+            return Fail("\"Column\" string not found");
+        switch (Embarc_Column(Column->Text, Rule.Column)) {
+        case embarc_column::NotSupported:
+            return Fail("column \"" + Column->Text + "\" is not supported");
+        case embarc_column::Unknown:
+            if (!Rules_IsField(Column->Text))
+                return Fail("unknown column \"" + Column->Text + "\" (see --help-rules)");
+            Rule.Column = Column->Text;
+            break;
+        default:;
+        }
+
+        const auto Operator = Item.Find("Operator");
+        if (!Operator || Operator->Type != json_value::String)
+            return Fail("\"Operator\" string not found");
+        Rule.Operator = custom_rule::Op_Max;
+        for (uint8_t j = 0; j < custom_rule::Op_Max; j++)
+            if (Operator->Text == CustomRule_OperatorName((custom_rule::op)j))
+                Rule.Operator = (custom_rule::op)j;
+        if (Rule.Operator == custom_rule::Op_Max)
+            return Fail("unknown operator \"" + Operator->Text + "\" (MIN, MAX, EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH or NOT_EMPTY expected)");
+
+        const auto Value = Item.Find("Value");
+        if (Value && Value->Type != json_value::String && Value->Type != json_value::Number)
+            return Fail("\"Value\" is not a string or a number");
+        if (Value)
+            Rule.Value = Value->Text;
+        else if (Rule.Operator != custom_rule::NotEmpty)
+            return Fail("\"Value\" not found");
+        if (Rule.Operator == custom_rule::Min || Rule.Operator == custom_rule::Max) {
+            char* End = nullptr;
+            if (Rule.Value.empty() || Rule.Value.find_first_not_of("0123456789+-.eE") != string::npos || (strtold(Rule.Value.c_str(), &End), End != Rule.Value.c_str() + Rule.Value.size()))
+                return Fail("\"Value\" is not a number");
+        }
+        Rule.Message = CustomRule_Message(Rule.Operator, Rule.Value);
+        Rules.Rules.push_back(std::move(Rule));
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool Rules_Load(const string& FileName, custom_rules& Rules, string& Error)
+{
+    Rules = custom_rules();
+    filemap FileMap;
+    if (FileMap.Open_ReadMode(FileName)) {
+        Error = "file '" + FileName + "' can not be read";
+        return false;
+    }
+    if (!Rules_Parse((const char*)FileMap.Data(), FileMap.Size(), Rules, Error)) {
+        Error = "file '" + FileName + "', " + Error;
+        return false;
+    }
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -228,10 +350,10 @@ static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed
 
 //---------------------------------------------------------------------------
 // Violations of the rule sets by the files of the tracks: a line per rule set having violations, with the count of files and the fields
-static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets)
+static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets, const custom_rules* Custom)
 {
     string Message;
-    for (uint8_t i = 0; i < RuleSet_Max; i++)
+    for (uint8_t i = 0; i < RuleSet_Count; i++)
     {
         if (!(RuleSets & (1 << i)))
             continue;
@@ -249,7 +371,7 @@ static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets)
         if (!FileCount)
             continue;
         Message += "Warning: ";
-        Message += RuleSet_Name((rule_set)i);
+        Message += RuleSet_Name((rule_set)i, Custom);
         Message += " rules: ";
         Message += to_string(FileCount);
         Message += FileCount > 1 ? " files in violation (" : " file in violation (";
@@ -746,7 +868,9 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
 
     // Check of the rules about the metadata of the files of the track, if the format has rules
-    const auto RuleSets = Global.RuleSets_CollectAll ? RuleSets_All : (rule_sets)(Global.RuleSets | (Core.Reports ? Core.Reports->RuleSets : 0)); // Also the rule sets of the report
+    const auto RuleSets = Global.RuleSets_CollectAll ? (rule_sets)(RuleSets_All | Global.RuleSets) : (rule_sets)(Global.RuleSets | (Core.Reports ? Core.Reports->RuleSets : 0)); // Also the rule sets of the report
+    if (Global.CustomRules)
+        SingleFile.SetCustomRules(Global.CustomRules); // Also for the edits
     if (RuleSets)
     {
         vector<metadata_rule> List;
@@ -756,7 +880,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
             vector<metadata_field> Fields;
             SingleFile.ListMetadata(Fields);
             Rules = make_shared<metadata_rules>();
-            Rules->Init(std::move(List), Fields, RuleSets);
+            Rules->Init(std::move(List), Fields, RuleSets, Global.CustomRules);
         }
     }
 
@@ -1652,7 +1776,7 @@ int core::Run(const char* argv[], int argc)
     // Violations of the rule sets: only shown, nothing is refused
     if (!Value && Global.RuleSets)
     {
-        const auto Warnings = Rules_Warnings(Output.Streams, Global.RuleSets);
+        const auto Warnings = Rules_Warnings(Output.Streams, Global.RuleSets, Global.CustomRules.get());
         if (!Warnings.empty())
             cerr << '\n' << Warnings << flush;
     }

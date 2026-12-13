@@ -1891,7 +1891,7 @@ void dpx::Edit()
             File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
             if (FileMap)
                 File.Size = FileMap->Size();
-            if (CheckRuleParser(EditInfo->Name, Value, Edits_RuleSets, 0, Rule, &File)) {
+            if (CheckRule(EditInfo->Name, Value, Edits_RuleSets, Rule, &File)) {
                 IsValid = false;
                 Code = undecodable::EditRule;
             }

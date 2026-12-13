@@ -16,6 +16,7 @@
 #include <bitset>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 using namespace std;
@@ -104,13 +105,46 @@ enum rule_set : uint8_t
     RuleSet_FADGI_SR,   // FADGI, strongly recommended
     RuleSet_FADGI_R,    // FADGI, recommended
     RuleSet_FADGI_O,    // FADGI, optional
-    RuleSet_Max
+    RuleSet_Max,        // Count of rule sets of the formats
+    RuleSet_Custom = RuleSet_Max, // Rules of the user (custom_rules), not linked to the other rule sets
+    RuleSet_Count
 };
 typedef uint8_t rule_sets; // A bit per rule set (1 << rule_set)
-static const rule_sets RuleSets_All = (1 << RuleSet_Max) - 1;
-const char* RuleSet_Name(rule_set RuleSet); // e.g. FADGI-SR
+static const rule_sets RuleSets_All = (1 << RuleSet_Max) - 1; // Rule sets of the formats
+struct custom_rules;
+const char* RuleSet_Name(rule_set RuleSet, const custom_rules* Custom = nullptr); // e.g. FADGI-SR; the custom rule set has the name of Custom if any, else Custom
 const char* RuleSet_Option(rule_set RuleSet); // Option of the command line activating the rule set, e.g. --rules-fadgi-sr
-rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value); // RuleSets with a rule set activated, and the rule sets it activates (FADGI-O activates FADGI-R, which activates FADGI-SR, which activates SMPTE-C), or with a rule set deactivated, and the rule sets activating it
+rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value); // RuleSets with a rule set activated, and the rule sets it activates (FADGI-O activates FADGI-R, which activates FADGI-SR, which activates SMPTE-C), or with a rule set deactivated, and the rule sets activating it; the custom rule set changes alone
+
+//---------------------------------------------------------------------------
+// Rules of the user about metadata fields, they are the custom rule set
+struct custom_rule
+{
+    enum op : uint8_t
+    {
+        Min,            // Number, not less than Value
+        Max,            // Number, not more than Value
+        Equals,         // Value (same number if the field is a number)
+        NotEquals,
+        Contains,
+        StartsWith,
+        EndsWith,
+        NotEmpty,
+        Op_Max
+    };
+    string                      Column;         // Name of the field (as for an edit), fields of the format before the fields common to all formats; the rule is not for the formats without this field
+    op                          Operator = NotEmpty;
+    string                      Value;
+    string                      Message;        // What is expected, shown when the rule is violated
+};
+struct custom_rules
+{
+    string                      Name;           // Of the rule set
+    vector<custom_rule>         Rules;
+};
+const char* CustomRule_OperatorName(custom_rule::op Operator); // e.g. STARTS_WITH
+string CustomRule_Message(custom_rule::op Operator, const string& Value); // What is expected by a rule
+bool CustomRule_IsViolated(const custom_rule& Rule, const string& Value, metadata_field::type Type); // True if the value of a field of this type (as in the metadata, empty if the field is not set) violates the rule
 
 //---------------------------------------------------------------------------
 // Rule of a rule set about a metadata field of a format
@@ -268,7 +302,8 @@ public:
     int                         ListEdits();
     void                        ListMetadata(vector<metadata_field>& Fields); // Fields of the format, same list for all files
     static size_t               ListMetadata_CommonCount(); // Count of fields of ListMetadata() which are common to all formats (the first ones), a format having no field of its own has only them
-    void                        ListRules(vector<metadata_rule>& Rules); // Rules of the format about the fields of ListMetadata(), same list for all files, sorted by rule set then by field; empty if the format has no rule
+    void                        SetCustomRules(const shared_ptr<const custom_rules>& Rules); // Rules of the user, they are the custom rule set of ListRules(), CheckRules() and CheckRule(); only the rules about a field of the format are used
+    void                        ListRules(vector<metadata_rule>& Rules); // Rules of the format about the fields of ListMetadata(), same list for all files, sorted by rule set then by field, then the custom rules; empty if the format has no rule
     void                        CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations); // Rules of these rule sets violated by a file having these values (from GetMetadata()): their positions in the list of ListRules(), sorted; only the values and File are used, so it is usable from any thread for any file of the format
     bool                        CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr); // True if this value of the field having this name (as for an edit) violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set); rules about the file are checked only with what is known in File; a rule about a field of an image element is checked whatever the count of image elements; no file is needed
     int                         ListRules_Help(); // Text about the rules of the format on the standard output, nothing if the format has no rule
@@ -282,6 +317,16 @@ protected:
     virtual void                Edit() {};
     string                      Edit_Variables(const string& Value) { return Edit_Variables(Value, FileName, Index + 1, Track_FileCount); } // Value of an edit for the parsed file, its variables are replaced
     rule_sets                   Edits_RuleSets = 0; // Rule sets for the values of the edits having variables
+    shared_ptr<const custom_rules> CustomRules;
+    struct custom_rule_field
+    {
+        size_t                  Rule;           // Position in CustomRules
+        size_t                  Field;          // Position of its field in the list of ListMetadata()
+        metadata_field::type    Type;
+        const char*             Name;
+    };
+    vector<custom_rule_field>   CustomRules_Fields; // Custom rules about a field of the format
+    size_t                      CustomRules_Offset = 0; // Position of the first one in the list of ListRules()
     virtual string              ListEditsParser() { return string(); } // Empty if the format can not be edited
     virtual void                ListMetadataParser(vector<metadata_field>& /*Fields*/) {}
     virtual void                GetMetadataParser(vector<string>& /*Values*/, vector<bool>* /*Missing*/) {}

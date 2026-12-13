@@ -137,6 +137,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Track.h \
     $$PWD/../../Source/Lib/Core/Config.h \
     $$PWD/../../Source/Lib/Core/Core.h \
+    $$PWD/../../Source/Lib/Core/Embarc.h \
     $$PWD/../../Source/Lib/Core/Global.h \
     $$PWD/../../Source/Lib/Core/Help.h \
     $$PWD/../../Source/Lib/Core/Input.h \
@@ -197,6 +198,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.h \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.h \
+    $$PWD/../../Source/Lib/Utils/Json/Json.h \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.h \
     $$PWD/../../Source/Lib/Utils/RawFrame/RawFrame.h \
     $$PWD/../../Source/Lib/Utils/Trace/Trace.h
@@ -238,6 +240,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Reversibility.cpp \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Track.cpp \
     $$PWD/../../Source/Lib/Core/Core.cpp \
+    $$PWD/../../Source/Lib/Core/Embarc.cpp \
     $$PWD/../../Source/Lib/Core/Global.cpp \
     $$PWD/../../Source/Lib/Core/Help.cpp \
     $$PWD/../../Source/Lib/Core/Input.cpp \
@@ -282,6 +285,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.cpp \
+    $$PWD/../../Source/Lib/Utils/Json/Json.cpp \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.cpp \
     $$PWD/../../Source/Lib/Utils/Trace/Trace.cpp \
     $$PWD/../../Source/Lib/Utils/RawFrame/RawFrame.cpp

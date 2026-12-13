@@ -310,6 +310,9 @@ void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
     RAWcooked = Parser.RAWcooked;
     Track_FileCount = Parser.Track_FileCount;
     Edits_RuleSets = Parser.Edits_RuleSets;
+    CustomRules = Parser.CustomRules;
+    CustomRules_Fields = Parser.CustomRules_Fields;
+    CustomRules_Offset = Parser.CustomRules_Offset;
     SetDetected();
     SetSupported();
 
@@ -457,7 +460,7 @@ int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, r
         for (const auto& Edit : Edits_Wanted) {
             metadata_rule Rule;
             if (Edits.find(Edit.first) == Edits.end() && !Edit_HasVariable(Edit.second) && CheckRule(Edit.first, Edit.second, RuleSets, Rule))
-                Edits[Edit.first] = string("violates the ") + RuleSet_Name(Rule.RuleSet) + " rules (" + Rule.Message + ')';
+                Edits[Edit.first] = string("violates the ") + RuleSet_Name(Rule.RuleSet, CustomRules.get()) + " rules (" + Rule.Message + ')';
         }
 
     auto HasUnknownName = false;
@@ -515,36 +518,169 @@ static const char* const RuleSet_Names[] =
     "FADGI-SR",
     "FADGI-R",
     "FADGI-O",
+    "Custom",
 };
-static_assert(RuleSet_Max == sizeof(RuleSet_Names) / sizeof(const char*), IncoherencyMessage);
+static_assert(RuleSet_Count == sizeof(RuleSet_Names) / sizeof(const char*), IncoherencyMessage);
 static const char* const RuleSet_Options[] =
 {
     "--rules-smpte-c",
     "--rules-fadgi-sr",
     "--rules-fadgi-r",
     "--rules-fadgi-o",
+    "--rules-file",
 };
-static_assert(RuleSet_Max == sizeof(RuleSet_Options) / sizeof(const char*), IncoherencyMessage);
+static_assert(RuleSet_Count == sizeof(RuleSet_Options) / sizeof(const char*), IncoherencyMessage);
 
 //---------------------------------------------------------------------------
-const char* RuleSet_Name(rule_set RuleSet)
+const char* RuleSet_Name(rule_set RuleSet, const custom_rules* Custom)
 {
-    return RuleSet < RuleSet_Max ? RuleSet_Names[RuleSet] : "";
+    if (RuleSet == RuleSet_Custom && Custom && !Custom->Name.empty())
+        return Custom->Name.c_str();
+    return RuleSet < RuleSet_Count ? RuleSet_Names[RuleSet] : "";
 }
 
 //---------------------------------------------------------------------------
 const char* RuleSet_Option(rule_set RuleSet)
 {
-    return RuleSet < RuleSet_Max ? RuleSet_Options[RuleSet] : "";
+    return RuleSet < RuleSet_Count ? RuleSet_Options[RuleSet] : "";
 }
 
 //---------------------------------------------------------------------------
 rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value)
 {
+    if (RuleSet >= RuleSet_Max)
+        return RuleSet >= RuleSet_Count ? RuleSets : (rule_sets)(Value ? RuleSets | (1 << RuleSet) : RuleSets & ~(1 << RuleSet)); // Not linked to the other rule sets
+
     // Each rule set activates the previous one
     if (Value)
         return (rule_sets)(RuleSets | (((rule_sets)1 << (RuleSet + 1)) - 1));
-    return (rule_sets)(RuleSets & (((rule_sets)1 << RuleSet) - 1));
+    return (rule_sets)(RuleSets & ((((rule_sets)1 << RuleSet) - 1) | ~RuleSets_All));
+}
+
+//---------------------------------------------------------------------------
+static const char* const CustomRule_OperatorNames[] =
+{
+    "MIN",
+    "MAX",
+    "EQUALS",
+    "NOT_EQUALS",
+    "CONTAINS",
+    "STARTS_WITH",
+    "ENDS_WITH",
+    "NOT_EMPTY",
+};
+static_assert(custom_rule::Op_Max == sizeof(CustomRule_OperatorNames) / sizeof(const char*), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+const char* CustomRule_OperatorName(custom_rule::op Operator)
+{
+    return Operator < custom_rule::Op_Max ? CustomRule_OperatorNames[Operator] : "";
+}
+
+//---------------------------------------------------------------------------
+string CustomRule_Message(custom_rule::op Operator, const string& Value)
+{
+    switch (Operator)
+    {
+    case custom_rule::Min: return Value + " or more expected";
+    case custom_rule::Max: return Value + " or less expected";
+    case custom_rule::Equals: return '"' + Value + "\" expected";
+    case custom_rule::NotEquals: return "other than \"" + Value + "\" expected";
+    case custom_rule::Contains: return "text with \"" + Value + "\" expected";
+    case custom_rule::StartsWith: return "text starting with \"" + Value + "\" expected";
+    case custom_rule::EndsWith: return "text ending with \"" + Value + "\" expected";
+    default: return "value expected";
+    }
+}
+
+//---------------------------------------------------------------------------
+// Number of a custom rule or of a field, false if the text is not only a number
+static bool CustomRule_Number(const string& Text, long double& Number)
+{
+    if (Text.empty() || Text.find_first_not_of("0123456789+-.eE") != string::npos)
+        return false; // Also the texts read as a number by strtold (spaces before, hexadecimal, infinity)
+    char* End;
+    Number = strtold(Text.c_str(), &End);
+    return End == Text.c_str() + Text.size();
+}
+
+//---------------------------------------------------------------------------
+bool CustomRule_IsViolated(const custom_rule& Rule, const string& Value, metadata_field::type Type)
+{
+    switch (Rule.Operator)
+    {
+    case custom_rule::Min:
+    case custom_rule::Max:
+    {
+        // A value which is not set or which is not a number violates the rule
+        long double Number, Expected;
+        if (!CustomRule_Number(Value, Number) || !CustomRule_Number(Rule.Value, Expected))
+            return true;
+        return Rule.Operator == custom_rule::Min ? Number < Expected : Number > Expected;
+    }
+    case custom_rule::Equals:
+    case custom_rule::NotEquals:
+    {
+        // Numbers are compared as numbers (e.g. 010 and 10)
+        long double Number, Expected;
+        const auto IsEqual = (Type == metadata_field::Unsigned || Type == metadata_field::Float) && CustomRule_Number(Value, Number) && CustomRule_Number(Rule.Value, Expected) ? Number == Expected : Value == Rule.Value;
+        return IsEqual != (Rule.Operator == custom_rule::Equals);
+    }
+    case custom_rule::Contains:
+        return Value.find(Rule.Value) == string::npos;
+    case custom_rule::StartsWith:
+        return Value.compare(0, Rule.Value.size(), Rule.Value) != 0;
+    case custom_rule::EndsWith:
+        return Value.size() < Rule.Value.size() || Value.compare(Value.size() - Rule.Value.size(), string::npos, Rule.Value) != 0;
+    default:
+        return Value.empty();
+    }
+}
+
+//---------------------------------------------------------------------------
+// Names of fields are compared as the keys of the edits
+static bool Metadata_SameName(const char* Name, const string& Name_Lower)
+{
+    if (!Name || strlen(Name) != Name_Lower.size())
+        return false;
+    for (size_t i = 0; i < Name_Lower.size(); i++)
+        if ((char)tolower((unsigned char)Name[i]) != Name_Lower[i])
+            return false;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::SetCustomRules(const shared_ptr<const custom_rules>& Rules)
+{
+    CustomRules = Rules;
+    CustomRules_Fields.clear();
+    CustomRules_Offset = 0;
+    if (!Rules)
+        return;
+
+    // Field of each rule: a field of the format, else a field common to all formats (a format may have a field with the name of a common field)
+    vector<metadata_field> Fields;
+    ListMetadata(Fields);
+    for (size_t i = 0; i < Rules->Rules.size(); i++)
+    {
+        auto Name_Lower = Rules->Rules[i].Column;
+        for (auto& Char : Name_Lower)
+            Char = (char)tolower((unsigned char)Char);
+        auto Field = Fields.size();
+        for (size_t j = Metadata_Common_Count; j < Fields.size() && Field == Fields.size(); j++)
+            if (Metadata_SameName(Fields[j].Name, Name_Lower))
+                Field = j;
+        for (size_t j = 0; j < Metadata_Common_Count && j < Fields.size() && Field == Fields.size(); j++)
+            if (Metadata_SameName(Fields[j].Name, Name_Lower))
+                Field = j;
+        if (Field < Fields.size())
+            CustomRules_Fields.push_back({ i, Field, Fields[Field].Type, Fields[Field].Name });
+    }
+    vector<metadata_rule> List;
+    ListRulesParser(List, Metadata_Common_Count);
+    CustomRules_Offset = List.size();
+    if (CustomRules_Offset + CustomRules_Fields.size() > 0xFFFF)
+        CustomRules_Fields.resize(0xFFFF - CustomRules_Offset); // Positions of rules are 16-bit numbers
 }
 
 //---------------------------------------------------------------------------
@@ -552,6 +688,8 @@ void input_base_uncompressed::ListRules(vector<metadata_rule>& Rules)
 {
     Rules.clear();
     ListRulesParser(Rules, Metadata_Common_Count);
+    for (const auto& Item : CustomRules_Fields)
+        Rules.push_back({ Item.Field, RuleSet_Custom, 0, CustomRules->Rules[Item.Rule].Message.c_str() });
 }
 
 //---------------------------------------------------------------------------
@@ -559,12 +697,34 @@ void input_base_uncompressed::CheckRules(const vector<string>& Values, const rul
 {
     Violations.clear();
     CheckRulesParser(Values, Metadata_Common_Count, File, RuleSets, Violations);
+    if (RuleSets & (1 << RuleSet_Custom))
+        for (size_t i = 0; i < CustomRules_Fields.size(); i++)
+        {
+            const auto& Item = CustomRules_Fields[i];
+            if (Item.Field < Values.size() && CustomRule_IsViolated(CustomRules->Rules[Item.Rule], Values[Item.Field], Item.Type))
+                Violations.push_back((uint16_t)(CustomRules_Offset + i));
+        }
 }
 
 //---------------------------------------------------------------------------
 bool input_base_uncompressed::CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
 {
-    return CheckRuleParser(Name, Value, RuleSets, Metadata_Common_Count, Rule, File);
+    if (CheckRuleParser(Name, Value, RuleSets, Metadata_Common_Count, Rule, File))
+        return true;
+    if (!(RuleSets & (1 << RuleSet_Custom)) || CustomRules_Fields.empty())
+        return false;
+
+    // Field having this name, as for an edit: a field of the format
+    auto Name_Lower = Name;
+    for (auto& Char : Name_Lower)
+        Char = (char)tolower((unsigned char)Char);
+    for (const auto& Item : CustomRules_Fields)
+        if (Item.Field >= Metadata_Common_Count && Metadata_SameName(Item.Name, Name_Lower) && CustomRule_IsViolated(CustomRules->Rules[Item.Rule], Value, Item.Type))
+        {
+            Rule = { Item.Field, RuleSet_Custom, 0, CustomRules->Rules[Item.Rule].Message.c_str() };
+            return true;
+        }
+    return false;
 }
 
 //---------------------------------------------------------------------------

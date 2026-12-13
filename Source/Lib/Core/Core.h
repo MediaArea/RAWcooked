@@ -66,6 +66,17 @@ int Help_Rules(); // List of the rules about the metadata of all formats, per ru
 //---------------------------------------------------------------------------
 // True if this value of a field (name as for an edit) of a format violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set)
 // No file is needed (e.g. value of an edit, of a template, or typed in a user interface); rules about the file (its name, its size) are checked only with what is known in File
-bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr);
+// Custom: rules of the user, checked if their rule set is in RuleSets
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr, const shared_ptr<const custom_rules>& Custom = nullptr);
+
+//---------------------------------------------------------------------------
+// Rules of the user from a JSON text (--rules-file), in the format of the conformance input of embARC:
+// {"Rules": [{"Column": "CREATOR", "Operator": "STARTS_WITH", "Value": "US, "}]}
+// Column: column of embARC (e.g. COPYRIGHT_STATEMENT) or name of a field (as for an edit, e.g. Copyright)
+// Operator: MIN, MAX (Value is a number), EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH, NOT_EMPTY (Value is not used)
+// Value: string or number. A "Name" string next to "Rules" is the name of the rule set (not in embARC), other members are ignored
+// False if the text is not valid (JSON, column, operator, value), Error is then the message, with the line and column or the position of the rule
+bool Rules_Parse(const char* Data, size_t Size, custom_rules& Rules, string& Error);
+bool Rules_Load(const string& FileName, custom_rules& Rules, string& Error); // Same from a file, false also if the file can not be read
 
 #endif

@@ -606,6 +606,19 @@ int global::SetRuleSet(rule_set RuleSet, bool Value)
 }
 
 //---------------------------------------------------------------------------
+int global::SetRulesFile(const char* FileName)
+{
+    auto Rules = make_shared<custom_rules>();
+    string Error;
+    if (!Rules_Load(FileName, *Rules, Error)) {
+        cerr << "Error: --rules-file, " << Error << '.' << endl;
+        return 1;
+    }
+    CustomRules = Rules;
+    return SetRuleSet(RuleSet_Custom, true);
+}
+
+//---------------------------------------------------------------------------
 int global::SetMetadataShow(bool Value)
 {
     Metadata_Show = Value;
@@ -1561,6 +1574,14 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (i + 1 == argc)
                 return Error_Missing(argv[i]);
             if (int Value = SetVersion(argv[++i]))
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-file") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetRulesFile(argv[++i]);
+            if (Value)
                 return Value;
         }
         else if (RuleSet_FromOption(argv[i], RuleSet_Value) != RuleSet_Max)

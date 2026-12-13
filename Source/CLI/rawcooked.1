@@ -250,6 +250,13 @@ Same for the rules of --rules-fadgi-r.
 .B --no-rules-fadgi-o
 Same for the rules of --rules-fadgi-o.
 .TP
+.B --rules-file \fIvalue\fR
+Same with the rules of the JSON file \fIvalue\fR, as their own rule set (Custom, or the "Name" of the file), without the other rule sets. Format of the file (the one of the conformance input of embARC):
+.br
+{"Rules": [{"Column": "Creator", "Operator": "STARTS_WITH", "Value": "US, "}]}
+.br
+Column is the name of a field (see --help-edit) or of a column of embARC (e.g. COPYRIGHT_STATEMENT). Operator is MIN, MAX, EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH or NOT_EMPTY (no Value).
+.TP
 .B --metadata
 Show the summary of the metadata of each track after the analysis of the files: per group and field, the value if it is the same in all files, first --> last if the values are a sequence, else (multiple values).
 .TP

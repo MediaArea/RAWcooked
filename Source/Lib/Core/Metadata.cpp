@@ -171,8 +171,9 @@ void metadata::Finish()
 }
 
 //---------------------------------------------------------------------------
-void metadata_rules::Init(vector<metadata_rule>&& Rules, const vector<metadata_field>& Fields, rule_sets RuleSets)
+void metadata_rules::Init(vector<metadata_rule>&& Rules, const vector<metadata_field>& Fields, rule_sets RuleSets, const shared_ptr<const custom_rules>& Custom_Source)
 {
+    Custom = Custom_Source;
     Rules_Value.clear();
     Rules_Value.resize(Rules.size());
     for (size_t i = 0; i < Rules.size(); i++)
@@ -241,7 +242,7 @@ void metadata_rules::Add(uint64_t Index, const vector<uint16_t>& Violations)
         auto& Rule = Rules_Value[Violation];
         Ranges_Add(Ranges[Violation], Index);
         Rule.FileCount++;
-        if (Rule.Info.RuleSet < RuleSet_Max && !(RuleSets & (1 << Rule.Info.RuleSet)))
+        if (Rule.Info.RuleSet < RuleSet_Count && !(RuleSets & (1 << Rule.Info.RuleSet)))
         {
             RuleSets |= (rule_sets)(1 << Rule.Info.RuleSet);
             FileCount_RuleSet[Rule.Info.RuleSet]++; // A file is counted once per rule set
@@ -688,7 +689,7 @@ void reports::Add(uint64_t Index, const string& FileName, uint64_t FileSize, con
             Text += ',';
             Reports_Csv(Text, Rule.Field.Name);
             Text += ',';
-            Text += RuleSet_Name(Rule.Info.RuleSet);
+            Reports_Csv(Text, Track_Rules->RuleSet_Name(Rule.Info.RuleSet));
             Text += ',';
             Reports_Csv(Text, Rule.Info.Message ? Rule.Info.Message : "");
             Text += "\r\n";

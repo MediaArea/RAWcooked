@@ -94,7 +94,7 @@ public:
     };
 
     // Fill
-    void                        Init(vector<metadata_rule>&& Rules, const vector<metadata_field>& Fields, rule_sets RuleSets); // Rules and fields of the format, rule sets which are checked
+    void                        Init(vector<metadata_rule>&& Rules, const vector<metadata_field>& Fields, rule_sets RuleSets, const shared_ptr<const custom_rules>& Custom = nullptr); // Rules and fields of the format, rule sets which are checked, rules of the user if they are in the rules (kept, the rules have its messages)
     void                        Add(uint64_t Index, const vector<uint16_t>& Violations); // Rules (positions in the list of rules) violated by the file at this position in the track, from any thread and in any order
     void                        Finish(); // No more file
 
@@ -102,7 +102,8 @@ public:
     const vector<rule>&         Rules() const { return Rules_Value; } // All rules of the format, sorted by rule set then by field
     rule_sets                   RuleSets() const { return RuleSets_Value; } // Rule sets which were checked, the rules of the other ones have no file
     uint64_t                    FileCount() const { return FileCount_Value; } // Count of files checked
-    uint64_t                    FileCount(rule_set RuleSet) const { return RuleSet < RuleSet_Max ? FileCount_RuleSet[RuleSet] : 0; } // Count of files violating at least a rule of the rule set (the rule sets it activates are not counted)
+    uint64_t                    FileCount(rule_set RuleSet) const { return RuleSet < RuleSet_Count ? FileCount_RuleSet[RuleSet] : 0; } // Count of files violating at least a rule of the rule set (the rule sets it activates are not counted)
+    const char*                 RuleSet_Name(rule_set RuleSet) const { return ::RuleSet_Name(RuleSet, Custom.get()); } // The custom rule set has the name given by the user, if any
     static bool                 Contains(const vector<range>& Files, uint64_t Index); // True if the file at this position in the track is in the ranges
 
 private:
@@ -115,7 +116,8 @@ private:
     ranges                      Checked; // Files checked
     rule_sets                   RuleSets_Value = 0;
     uint64_t                    FileCount_Value = 0;
-    uint64_t                    FileCount_RuleSet[RuleSet_Max] = {};
+    uint64_t                    FileCount_RuleSet[RuleSet_Count] = {};
+    shared_ptr<const custom_rules> Custom;
     mutex                       Mutex;
 };
 

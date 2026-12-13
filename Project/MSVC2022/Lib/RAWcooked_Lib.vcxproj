@@ -27,6 +27,7 @@
     <ClInclude Include="..\..\..\Source\Lib\Compressed\RAWcooked\Track.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Config.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Core.h" />
+    <ClInclude Include="..\..\..\Source\Lib\Core\Embarc.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Global.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Help.h" />
     <ClInclude Include="..\..\..\Source\Lib\Core\Input.h" />
@@ -58,6 +59,7 @@
     <ClInclude Include="..\..\..\Source\Lib\Uncompressed\HashSum\HashSum.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileWriter.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.h" />
+    <ClInclude Include="..\..\..\Source\Lib\Utils\Json\Json.h" />
     <ClInclude Include="..\..\..\Source\Lib\License\License.h" />
     <ClInclude Include="..\..\..\Source\Lib\License\License_Internal.h" />
     <ClInclude Include="..\..\..\Source\Lib\Compressed\Matroska\Matroska.h" />
@@ -110,6 +112,7 @@
     <ClCompile Include="..\..\..\Source\Lib\Compressed\RAWcooked\Reversibility.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Compressed\RAWcooked\Track.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Core.cpp" />
+    <ClCompile Include="..\..\..\Source\Lib\Core\Embarc.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Global.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Help.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Core\Input.cpp" />
@@ -136,6 +139,7 @@
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\HashSum\HashSum.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileWriter.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.cpp" />
+    <ClCompile Include="..\..\..\Source\Lib\Utils\Json\Json.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\License\License.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Compressed\Matroska\Matroska.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Compressed\RAWcooked\IntermediateWrite.cpp" />
