@@ -150,8 +150,10 @@ public:
     void                        ProgressIndicator_Start(size_t Total);
     void                        ProgressIndicator_Increment() { ProgressIndicator_Current++; Progress.Current++; }
     void                        ProgressIndicator_Stop();
+    bool                        ProgressIndicator_Suspend(); // Not shown during a question, the counts are kept; true if it was shown, see ProgressIndicator_Resume()
+    void                        ProgressIndicator_Resume(); // Shown again after ProgressIndicator_Suspend(), if it was not stopped meanwhile and if no other question is being asked
     condition_variable          ProgressIndicator_IsEnd;
-    bool                        ProgressIndicator_IsPaused = false;
+    atomic<bool>                ProgressIndicator_IsPaused{ false }; // Written by the question callback, without ProgressIndicator_Mutex
 
     // Progress and cancellation, for user interfaces
     progress                    Progress; // Analysis of the inputs: files, counted as the progress indicator does (a file is counted by each parser trying it, except the files of a sequence after the first one, so Current may be much more than Total, and both restart if a message was shown before a sequence); parsing of a compressed file: bytes of the file
@@ -211,6 +213,10 @@ private:
     atomic<size_t>              ProgressIndicator_Current{ 0 };
     size_t                      ProgressIndicator_Total = 0;
     mutex                       ProgressIndicator_Mutex; // The end is notified under it, the thread tests the end under it before a wait (else it could start a wait after the notification)
+    bool                        ProgressIndicator_IsStopping = false; // The end of the thread is asked (under ProgressIndicator_Mutex); the counts do not say it, files are counted by other threads meanwhile
+    mutex                       ProgressIndicator_Control_Mutex; // Start and stop of the thread, they may be asked by several threads
+    size_t                      ProgressIndicator_Suspended = 0; // Count of ProgressIndicator_Suspend() without ProgressIndicator_Resume() yet
+    void                        ProgressIndicator_Thread_End();
 
     // FFmpeg binary
     string                      FFmpeg_Version_Value;

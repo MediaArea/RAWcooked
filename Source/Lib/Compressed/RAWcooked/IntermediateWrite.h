@@ -35,7 +35,7 @@ public:
     // Errors
     user_mode*                  Mode = nullptr;
     ask_callback                Ask_Callback = nullptr;
-    bool*                       ProgressIndicator_IsPaused = nullptr;
+    atomic<bool>*               ProgressIndicator_IsPaused = nullptr;
     condition_variable*         ProgressIndicator_IsEnd = nullptr;
     errors*                     Errors = nullptr;
     void                        SetErrorFileBecomingTooBig();

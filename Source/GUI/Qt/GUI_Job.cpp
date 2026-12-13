@@ -1005,7 +1005,7 @@ struct GUI_Job::private_data
     void                        Results_Get(job_results& Results, const std::vector<message>& Recorded);
 
     // Callbacks of the library
-    static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
+    static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, std::atomic<bool>* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
     static bool                 Question_Callback(const std::string& Question);
     static inuse_answer         InUse_Callback(const std::string& FileName, bool* All);
     static int                  Run_Callback(const std::string& Command, std::string* Output);
@@ -1123,7 +1123,7 @@ void GUI_Job::private_data::Question_Abandon()
 }
 
 //---------------------------------------------------------------------------
-user_mode GUI_Job::private_data::Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, bool*, std::condition_variable*)
+user_mode GUI_Job::private_data::Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, std::atomic<bool>*, std::condition_variable*)
 {
     GUI_Job* Job = Job_Running;
     if (!Job)

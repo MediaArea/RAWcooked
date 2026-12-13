@@ -1987,6 +1987,7 @@ int global::SetDefaults()
 //---------------------------------------------------------------------------
 void global::ProgressIndicator_Start(size_t Total)
 {
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
     if (ProgressIndicator_IsStarted)
         return;
     ProgressIndicator_IsStarted = true;
@@ -2056,13 +2057,15 @@ bool global::InUse_Retry(const string& FileName, const function<bool()>& IsFree)
                 return true;
             }
         }
-        ProgressIndicator_Stop();
+        const auto WasShown = ProgressIndicator_Suspend(); // Under the lock: not shown again by the end of the question of another thread
         auto All = InUse_All == 1;
         InUse_Count++;
         Answer = InUse_Callback(FileName, &All);
         InUse_All = !All || Answer == inuse_answer::Abort ? 0 : Answer == inuse_answer::Retry ? 1 : 2;
         if (Cancel)
             return false; // Canceled during the question
+        if (WasShown && Answer != inuse_answer::Abort)
+            ProgressIndicator_Resume(); // The run goes on
     }
     switch (Answer)
     {
@@ -2083,17 +2086,48 @@ bool global::InUse_Retry(const string& FileName, const function<bool()>& IsFree)
 //---------------------------------------------------------------------------
 void global::ProgressIndicator_Stop()
 {
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
     ProgressIndicator_IsStarted = false;
+    ProgressIndicator_Suspended = 0;
+    ProgressIndicator_Thread_End();
+}
+
+//---------------------------------------------------------------------------
+bool global::ProgressIndicator_Suspend()
+{
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
+    if (!ProgressIndicator_IsStarted)
+        return false;
+    ProgressIndicator_Suspended++;
+    ProgressIndicator_Thread_End();
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void global::ProgressIndicator_Resume()
+{
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
+    if (ProgressIndicator_Suspended)
+        ProgressIndicator_Suspended--;
+    if (!ProgressIndicator_Suspended && ProgressIndicator_IsStarted && !ProgressIndicator_Thread && !Quiet)
+        ProgressIndicator_Thread = new thread(global_ProgressIndicator_Show, this);
+}
+
+//---------------------------------------------------------------------------
+// End of the thread, asked with a flag: the counts are not changed, files are still counted by other threads
+void global::ProgressIndicator_Thread_End()
+{
     if (!ProgressIndicator_Thread)
         return;
     {
         lock_guard<mutex> Lock(ProgressIndicator_Mutex); // The thread is waiting or will see the end before a wait
-        ProgressIndicator_Current = ProgressIndicator_Total;
+        ProgressIndicator_IsStopping = true;
     }
     ProgressIndicator_IsEnd.notify_one();
     ProgressIndicator_Thread->join();
     delete ProgressIndicator_Thread;
     ProgressIndicator_Thread = NULL;
+    ProgressIndicator_IsStopping = false;
 }
 
 //---------------------------------------------------------------------------
@@ -2116,12 +2150,23 @@ void global::ProgressIndicator_Show()
     const chrono::seconds Frequency = chrono::seconds(1);
     size_t StallDetection = 0;
     unique_lock<mutex> Lock(ProgressIndicator_Mutex);
-    do
+    for (;;)
     {
-        if (ProgressIndicator_IsPaused)
+        // The end is asked with ProgressIndicator_IsStopping only; nothing is shown during a pause (a question is shown), the progress is shown again after it
+        const bool IsPaused = ProgressIndicator_IsPaused;
+        const auto Wait = [&]() {
+            return ProgressIndicator_IsEnd.wait_for(Lock, Frequency, [&]() { return ProgressIndicator_IsStopping || ProgressIndicator_IsPaused != IsPaused; }) && ProgressIndicator_IsStopping;
+        };
+        if (IsPaused)
+        {
+            ProgressIndicator_Value = (size_t)-1;
+            if (Wait())
+                break;
             continue;
+        }
 
-        size_t ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Current) * ProgressIndicator_Frequency / ProgressIndicator_Total);
+        const auto ProgressIndicator_Count = min((size_t)ProgressIndicator_Current, ProgressIndicator_Total); // A file may be counted several times: never more than the total
+        size_t ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Count) * ProgressIndicator_Frequency / ProgressIndicator_Total);
         if (ProgressIndicator_New == ProgressIndicator_Value)
         {
             StallDetection++;
@@ -2132,7 +2177,7 @@ void global::ProgressIndicator_Show()
                     ProgressIndicator_Frequency *= 10;
                     ProgressIndicator_Value *= 10;
                     Precision++;
-                    ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Current) * ProgressIndicator_Frequency / ProgressIndicator_Total);
+                    ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Count) * ProgressIndicator_Frequency / ProgressIndicator_Total);
                 }
             }
         }
@@ -2161,8 +2206,9 @@ void global::ProgressIndicator_Show()
 
             ProgressIndicator_Value = ProgressIndicator_New;
         }
-    } while (ProgressIndicator_Current != ProgressIndicator_Total // No wait if the progress is already finished, its notification is lost if sent before the wait
-        && ProgressIndicator_IsEnd.wait_for(Lock, Frequency) == cv_status::timeout && ProgressIndicator_Current != ProgressIndicator_Total);
+        if (Wait())
+            break;
+    }
 
     // Show summary
     cerr << '\r';

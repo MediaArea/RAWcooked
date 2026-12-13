@@ -734,10 +734,13 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
             {
             case AlwaysNo: return false;
             case AlwaysYes: return true;
-            default:
-                Global.ProgressIndicator_Stop();
-                return Global.Question_Callback && Global.Question_Callback(Question);
+            default:;
             }
+            const auto WasShown = Global.ProgressIndicator_Suspend();
+            const auto IsAccepted = Global.Question_Callback && Global.Question_Callback(Question);
+            if (WasShown)
+                Global.ProgressIndicator_Resume(); // The run goes on, also for the files which are not written again
+            return IsAccepted;
         };
         SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>& IsFree) { return Global.InUse_Retry(Name, IsFree); };
         SingleFile.Edits_Rewrite->Run = Global.Edits_Run;

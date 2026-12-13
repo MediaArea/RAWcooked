@@ -106,7 +106,7 @@ static mutex Questions_Mutex;
 
 //---------------------------------------------------------------------------
 // Ask user about overwriting files
-user_mode Ask_Callback(user_mode* Mode, const string& FileName, const string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, condition_variable* ProgressIndicator_IsEnd)
+user_mode Ask_Callback(user_mode* Mode, const string& FileName, const string& ExtraText, bool Always, atomic<bool>* ProgressIndicator_IsPaused, condition_variable* ProgressIndicator_IsEnd)
 {
     lock_guard<mutex> Lock(Questions_Mutex);
     if (Mode && *Mode != Ask)
