@@ -1369,6 +1369,15 @@ size_t filemap::Readable_End()
 }
 
 //---------------------------------------------------------------------------
+size_t filemap::Readable_Begin()
+{
+    if (Method == method::header || Method == method::mmap)
+        return 0;
+    auto P = (private_buffered*)Private2;
+    return P->Data_Shift;
+}
+
+//---------------------------------------------------------------------------
 bool filemap::Read(size_t Offset, uint8_t* Buffer, size_t Read_Size)
 {
     if (Method != method::mmap || Private == (decltype(Private))-1 || Offset > Size() || Read_Size > Size() - Offset)

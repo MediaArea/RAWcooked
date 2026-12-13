@@ -75,9 +75,11 @@ public:
     bool                        RulesReport = false; // Rules violated by each file, for the rule sets of RuleSets, all rule sets if none (--rules-report)
     bool                        SequenceReport = false; // Issues in the numbering of the files of each track (--sequence-report)
     bool                        SequenceReport_Full = false; // All issues, else the first one per column and track (--sequence-report-full)
+    bool                        ChecksumReport = false; // CRC-32C of the image data of each file, as embARC (--checksum-report)
     string                      MetadataReport_FileName; // JSON if the name ends with .json, else CSV
     string                      RulesReport_FileName;
     string                      SequenceReport_FileName;
+    string                      ChecksumReport_FileName; // Default name with the local time, as embARC
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
 
     // Options not from the command line
@@ -171,6 +173,8 @@ public:
     int SetRulesReportFileName(const char* FileName);
     int SetSequenceReport(bool Value, bool Full = false);
     int SetSequenceReportFileName(const char* FileName);
+    int SetChecksumReport(bool Value);
+    int SetChecksumReportFileName(const char* FileName);
     int SetEncode(bool Value);
     int SetInfo(bool Value);
     int SetFrameMd5(bool Value);
@@ -208,5 +212,6 @@ private:
 // Edits are in the order of the file, keys and values are the bytes of the file (UTF-8)
 bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error); // False if the file can not be read or if a line is not in the key=value form, Error is then the message and Edits is empty; a JSON file of changes of embARC is also read (see Embarc_Edits_Parse())
 bool Edits_Save(const string& FileName, const vector<pair<string, string>>& Edits, string& Error); // An existing file is replaced; false if the file can not be written or if an edit can not be in such file (line end in it, key empty, with = or beginning with #), Error is then the message
+string ChecksumReport_DefaultName(); // Name of the report of the CRC-32C of the image data with the local time, as embARC: ImageDataChecksumReport_<yyyyMMddHHmm>.csv
 
 #endif

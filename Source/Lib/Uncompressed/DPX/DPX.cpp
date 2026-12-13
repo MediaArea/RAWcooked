@@ -8,6 +8,7 @@
 #include "Lib/Uncompressed/DPX/DPX.h"
 #include "Lib/Compressed/RAWcooked/RAWcooked.h"
 #include "Lib/ThirdParty/endianness.h"
+#include "Lib/Utils/CRC32/CRC32C.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,10 @@ static const char* MessageText[] =
     "value violating a rule for the file (edit)",
     "file not written again for the user defined data, refused (edit)",
     "temporary file (.rawcooked.tmp) can not be created or is already there (edit)",
+    "image data not the same after the rewrite of the file, CRC-32C mismatch, original file kept (edit)",
+    "file not written again, not a regular file or a symbolic link to it (edit)",
+    "symbolic link not resolved (dangling link or loop), file not edited (edit)",
+    "file not restored after a failed rewrite in place, its original content is in the .rawcooked.tmp file next to it or to the target of the link (edit)",
 };
 
 enum code : uint8_t
@@ -53,6 +58,10 @@ enum code : uint8_t
     EditRule,
     EditRewrite,
     EditTemp,
+    EditChecksum,
+    EditLink,
+    EditLinkTarget,
+    EditBackup,
     Max
 };
 
@@ -2168,8 +2177,95 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         Image = Source.Data() + Plan.Offset_Old;
     if (!Image)
         return Fail();
-    const auto Temp = *FilePath + ".rawcooked.tmp";
+    const auto Fail_Code = [&](undecodable::code Code) {
+        Undecodable(Code);
+        if (Errors)
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)Code, FileName);
+    };
+
+    // A symbolic link is resolved: the file it points to is written again, the link is kept
+    string Target;
+    auto IsInPlace = false;
+    switch (File_Replace_Check(*FilePath, &Target)) {
+        case 0:
+            break;
+        case 1:
+            return Fail_Code(undecodable::EditLink);
+        case 2: // A replace would split the file from its other names
+            IsInPlace = true;
+            break;
+        case 4:
+            return Fail_Code(undecodable::EditLinkTarget);
+        default:
+            return Fail();
+    }
+    const auto Temp = Target + ".rawcooked.tmp";
     static const size_t Chunk = 16 * 1024 * 1024;
+
+    if (IsInPlace) {
+        // Several names: the file is copied to a backup file, then written again in place; the backup restores it if something fails, it is kept if even this fails
+        const auto Original = Image - Plan.Offset_Old;
+        const auto Crc_Before = CRC32C(Image, Image_Size);
+        filemap Backup;
+        {
+            file Out;
+            if (Out.Open_WriteMode(string(), Temp, true, false))
+                return Fail_Code(undecodable::EditTemp); // Not from this run, it is kept
+            auto IsBackup = true;
+            for (size_t Pos = 0; IsBackup && Pos < File_Size; Pos += Chunk)
+                IsBackup = !Out.Write(Original + Pos, min(Chunk, File_Size - Pos));
+            if (IsBackup && Out.Flush())
+                IsBackup = false;
+            if (Out.Close())
+                IsBackup = false;
+            if (!IsBackup || Backup.Open_ReadMode(Temp) || Backup.Size() != File_Size || memcmp(Backup.Data(), Original, File_Size)) {
+                Backup.Close();
+                File_Delete(Temp);
+                return Fail();
+            }
+        }
+
+        // From now the original content is read from the backup, the file is not open (a file open with sharing can not be written on Windows)
+        Source.Close();
+        FileMap->Close();
+        Buffer = *FileMap;
+        auto IsWritten = !File_WriteInPlace(Target, Header.data(), Header.size(), Backup.Data() + Plan.Offset_Old, Image_Size);
+        auto IsSameImage = true;
+        if (IsWritten) {
+            filemap Check;
+            IsWritten = !Check.Open_ReadMode(Target) && Check.Size() == Header.size() + Image_Size && !memcmp(Check.Data(), Header.data(), Header.size());
+            if (IsWritten) {
+                Edit_Moved.IsChecked = true;
+                Edit_Moved.Crc_Before = Crc_Before;
+                Edit_Moved.Crc_After = CRC32C(Check.Data() + Header.size(), Image_Size);
+                IsSameImage = Edit_Moved.Crc_Before == Edit_Moved.Crc_After;
+            }
+        }
+        auto IsRestored = true;
+        if (!IsWritten || !IsSameImage) {
+            IsRestored = !File_WriteInPlace(Target, Backup.Data(), File_Size);
+            if (IsRestored) {
+                filemap Check;
+                IsRestored = !Check.Open_ReadMode(Target) && Check.Size() == File_Size && !memcmp(Check.Data(), Backup.Data(), File_Size);
+            }
+        }
+        Backup.Close();
+        if (IsRestored)
+            File_Delete(Temp);
+        Edit_Moved.IsMoved = IsWritten && IsSameImage;
+        if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
+            FileMap->Open_ReadMode(*FilePath);
+        Buffer = *FileMap;
+        FileSize = Buffer.Size();
+        if (!IsRestored)
+            Fail_Code(undecodable::EditBackup);
+        else if (!IsWritten)
+            Fail();
+        else if (!IsSameImage)
+            Fail_Code(undecodable::EditChecksum);
+        return;
+    }
+
     auto IsWritten = false;
     {
         file Out;
@@ -2183,27 +2279,40 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         IsWritten = !Out.Write(Header.data(), Header.size());
         for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
             IsWritten = !Out.Write(Image + Pos, min(Chunk, Image_Size - Pos));
+        if (IsWritten && Out.Flush()) // On the disk before it replaces the file
+            IsWritten = false;
         if (Out.Close())
             IsWritten = false;
     }
 
-    // What is written is read back before it replaces the file: the header as it was built and the same image data
+    // What is written is read back before it replaces the file: the header as it was built and the same image data (CRC-32C before and after)
+    auto IsSameImage = true;
     if (IsWritten) {
         filemap Check;
         IsWritten = !Check.Open_ReadMode(Temp) && Check.Size() == Header.size() + Image_Size && !memcmp(Check.Data(), Header.data(), Header.size());
-        for (size_t Pos = 0; IsWritten && Pos < Image_Size; Pos += Chunk)
-            IsWritten = !memcmp(Check.Data() + Header.size() + Pos, Image + Pos, min(Chunk, Image_Size - Pos));
+        if (IsWritten) {
+            Edit_Moved.IsChecked = true;
+            Edit_Moved.Crc_Before = CRC32C(Image, Image_Size);
+            Edit_Moved.Crc_After = CRC32C(Check.Data() + Header.size(), Image_Size);
+            IsSameImage = Edit_Moved.Crc_Before == Edit_Moved.Crc_After;
+        }
     }
-    if (!IsWritten) {
+    if (!IsWritten || !IsSameImage) {
         File_Delete(Temp);
-        return Fail();
+        if (IsSameImage)
+            return Fail();
+        Undecodable(undecodable::EditChecksum);
+        if (Errors)
+            Errors->Error(ParserCode, error::type::Undecodable, (error::generic::code)undecodable::EditChecksum, FileName);
+        return;
     }
 
     // The file is replaced in one step, after it is closed (a file which is open can not be replaced on Windows); then the new file is the parsed file
     Source.Close();
     FileMap->Close();
     Buffer = *FileMap;
-    const auto IsReplaced = !File_Replace(Temp, *FilePath);
+    const auto IsReplaced = !File_Replace(Temp, Target);
+    Edit_Moved.IsMoved = IsReplaced;
     if (!IsReplaced)
         File_Delete(Temp);
     if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
@@ -2217,6 +2326,7 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
 //---------------------------------------------------------------------------
 void dpx::Edit()
 {
+    Edit_Moved = {};
     if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
     if (FileMap && !FileMap->IsWritable()) { // Opened only for reading, it can not be written

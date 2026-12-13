@@ -1955,6 +1955,12 @@ bool GUI_Job::Edits_Load(const QString& FileName, edits& Edits, QString& Error)
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Job::ChecksumReport_DefaultName()
+{
+    return FromLocal(::ChecksumReport_DefaultName());
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Job::Edits_Save(const QString& FileName, const edits& Edits, QString& Error)
 {
     std::vector<std::pair<std::string, std::string>> List;

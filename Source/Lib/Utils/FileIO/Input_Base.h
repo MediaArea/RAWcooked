@@ -324,6 +324,14 @@ public:
         function<bool(const string&)> Question; // False: the files are not rewritten
     };
     shared_ptr<edits_rewrite>   Edits_Rewrite; // Question asked once, before the first file is rewritten by an edit; rewritten without question if not set; before AddEdits()
+    struct edit_moved // Image data of the last parsed file moved by an edit (the file is written again)
+    {
+        bool                    IsChecked = false; // The CRC-32C values are computed
+        bool                    IsMoved = false; // The file is replaced
+        uint32_t                Crc_Before = 0; // Of the image data
+        uint32_t                Crc_After = 0;
+    };
+    edit_moved                  Edit_Moved;
     static string               Edit_Escape(const string& Value); // Value of an edit with escape sequences (field with metadata_field::Escaped) from a value as it is read
     static bool                 Edit_Unescape(string& Value); // The opposite, with backslash + n (line feed), r (carriage return), t (tab) or backslash; false if a backslash is before another character
     int                         ListEdits();

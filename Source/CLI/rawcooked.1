@@ -331,6 +331,21 @@ Do not store the issues in the numbering of the files (see above).
 .br
 This is default.
 .TP
+.B --checksum-report
+Store the CRC-32C of the image data of each file in a sidecar file (CSV), during the analysis of the files, as embARC: a line per file with RowNum (position of the file), FileName, CRC-32C (bytes from Offset to image data to the end of the file, lower case hexadecimal).
+.TP
+.B --checksum-report-name \fIvalue\fR
+Set the name of the checksum report file to \fIvalue\fR.
+.br
+Imply --checksum-report.
+.br
+Default value is \fIImageDataChecksumReport_<yyyyMMddHHmm>.csv\fR (local time) in the directory of \fI${Input}\fR.
+.TP
+.B --no-checksum-report
+Do not store the CRC-32C of the image data of each file (see above).
+.br
+This is default.
+.TP
 .B --decode
 Decode a compressed stream into audio-visual RAW data.
 .br

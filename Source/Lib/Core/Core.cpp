@@ -327,9 +327,10 @@ struct track_analysis
 
 //---------------------------------------------------------------------------
 // Metadata of the file which was just parsed (its content is still available), for the summary of its track and the check of the rules
-// FileName and FileSize: name and size on disk of the file, for the rules about them
-static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, uint64_t FileSize)
+// FileName and FileSize: name and size on disk of the file, for the rules about them; FileMap: content of the file, for the reports needing it
+static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, filemap& FileMap)
 {
+    const uint64_t FileSize = FileMap.Size();
     if (!Analysis.Metadata && !Analysis.Rules && !Analysis.Reports)
         return; // Not requested
 
@@ -347,7 +348,25 @@ static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed
         Analysis.Rules->Add(Index, Violations);
     }
     if (Analysis.Reports)
-        Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations);
+    {
+        const uint8_t* Data = nullptr;
+        size_t Data_Size = 0;
+        filemap FileMap_Whole;
+        if (Analysis.Reports->NeedsData())
+        {
+            if (FileMap.Data() && !FileMap.Readable_Begin() && FileMap.Readable_End() >= FileMap.Size())
+            {
+                Data = FileMap.Data();
+                Data_Size = FileMap.Size();
+            }
+            else if (!FileMap_Whole.Open_ReadMode(FileName) && FileMap_Whole.Data()) // Only a part of the file was read
+            {
+                Data = FileMap_Whole.Data();
+                Data_Size = FileMap_Whole.Size();
+            }
+        }
+        Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations, Data, Data_Size);
+    }
     if (Analysis.Metadata)
         Analysis.Metadata->Add(Index, std::move(Values), Missing);
 }
@@ -545,11 +564,11 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
             // The file is in the reports, its issue may be there (e.g. truncated file)
             auto Analysis_Reports = Analysis;
             Analysis_Reports.Metadata = nullptr;
-            Analysis_Add(Analysis_Reports, S, i, Name, FileMap.Size());
+            Analysis_Add(Analysis_Reports, S, i, Name, FileMap);
         }
         return true;
     }
-    Analysis_Add(Analysis, S, i, Name, FileMap.Size()); // After the edit of the file, done at the end of its parsing
+    Analysis_Add(Analysis, S, i, Name, FileMap); // After the edit of the file, done at the end of its parsing
     if (First && input::CheckFormat(*First, S, &Global.Errors)) {
         return true;
     }
@@ -757,7 +776,20 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
     // Parse
     if (Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]))
+    {
+        if (Core.Reports && SingleFile.IsDetected() && SingleFile.ParserCode < Uncompressed_Max)
+        {
+            // The file is in the reports, its issue may be there (e.g. truncated file), as for the next files of a sequence
+            vector<metadata_field> Fields;
+            SingleFile.ListMetadata(Fields);
+            Core.Reports->Track_Begin(Fields, nullptr);
+            track_analysis Analysis_Reports;
+            Analysis_Reports.Reports = Core.Reports.get();
+            Analysis_Add(Analysis_Reports, SingleFile, 0, *Name, FileMap);
+            Core.Reports->Track_End(1);
+        }
         return true;
+    }
     if (!SingleFile.IsDetected() || SingleFile.ParserCode >= Uncompressed_Max)
         return false;
 
@@ -918,7 +950,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile, 1)) // Edits may be for one track only, the other tracks are not edited
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
-        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap.Size());
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap);
     }
     else
     {
@@ -970,7 +1002,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
                 return true;
         }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
-        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap.Size()); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
         Global.ProgressIndicator_Start(Input.Files.size() + RemovedFiles.size() - 1);
         SingleFile.InputInfo->FrameCount = RemovedFiles.size();
@@ -1543,7 +1575,7 @@ int core::Run(const char* argv[], int argc)
         sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
 
     // Reports written during the analysis of the files
-    if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport) && !Global.Inputs.empty())
+    if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport || Global.ChecksumReport) && !Global.Inputs.empty())
     {
         // Default names from the first input, as the other outputs
         auto Input_Name = Global.Inputs[0];
@@ -1565,6 +1597,23 @@ int core::Run(const char* argv[], int argc)
         {
             Reports->Sequence_FileName = Global.SequenceReport_FileName.empty() ? Input_Name + ".sequence.csv" : Global.SequenceReport_FileName;
             Reports->Sequence_Full = Global.SequenceReport_Full;
+        }
+        if (Global.ChecksumReport)
+        {
+            if (Global.ChecksumReport_FileName.empty())
+            {
+                // Name of embARC, in the directory of the other reports
+                auto Path_Pos = Input_Name.find_last_of(
+                #if defined(_WIN32) || defined(_WINDOWS)
+                    "/\\"
+                #else // defined(_WIN32) || defined(_WINDOWS)
+                    '/'
+                #endif // defined(_WIN32) || defined(_WINDOWS)
+                    );
+                Reports->Checksum_FileName = (Path_Pos == string::npos ? string() : Input_Name.substr(0, Path_Pos + 1)) + ChecksumReport_DefaultName();
+            }
+            else
+                Reports->Checksum_FileName = Global.ChecksumReport_FileName;
         }
         if (!Reports->Open(Global))
             return 1;

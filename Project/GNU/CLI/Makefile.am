@@ -59,6 +59,7 @@ rawcooked_SOURCES = \
     ../../../Source/Lib/Uncompressed/PSD/PSD.cpp \
     ../../../Source/Lib/Uncompressed/TIFF/TIFF.cpp \
     ../../../Source/Lib/Uncompressed/WAV/WAV.cpp \
+    ../../../Source/Lib/Utils/CRC32/CRC32C.cpp \
     ../../../Source/Lib/Utils/CRC32/ZenCRC32.cpp \
     ../../../Source/Lib/Utils/Errors/Errors.cpp \
     ../../../Source/Lib/Utils/FileIO/FileChecker.cpp \

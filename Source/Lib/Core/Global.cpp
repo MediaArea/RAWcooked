@@ -11,6 +11,7 @@
 #include <cfloat>
 #include <climits>
 #include <cstring>
+#include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -559,6 +560,22 @@ bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, str
 }
 
 //---------------------------------------------------------------------------
+string ChecksumReport_DefaultName()
+{
+    const auto Time = time(nullptr);
+    struct tm Local;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        const auto IsOk = !localtime_s(&Local, &Time);
+    #else
+        const auto IsOk = localtime_r(&Time, &Local) != nullptr;
+    #endif
+    char Text[32];
+    if (!IsOk || !strftime(Text, sizeof(Text), "%Y%m%d%H%M", &Local))
+        Text[0] = '\0';
+    return string("ImageDataChecksumReport_") + Text + ".csv";
+}
+
+//---------------------------------------------------------------------------
 bool Edits_Save(const string& FileName, const vector<pair<string, string>>& Edits, string& Error)
 {
     Error.clear();
@@ -697,6 +714,20 @@ int global::SetSequenceReport(bool Value, bool Full)
 int global::SetSequenceReportFileName(const char* FileName)
 {
     SequenceReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetChecksumReport(bool Value)
+{
+    ChecksumReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetChecksumReportFileName(const char* FileName)
+{
+    ChecksumReport_FileName = FileName;
     return 0;
 }
 
@@ -1162,6 +1193,8 @@ static const char* const Options_NotWithEdit[] =
     "--bin-name", "-b",
     "--check",
     "--check-padding",
+    "--checksum-report",
+    "--checksum-report-name",
     "--compute-output-hash",
     "--decode",
     "--decoder",
@@ -1493,6 +1526,23 @@ int global::ManageCommandLine(const char* argv[], int argc)
                 return Value;
             if (!SequenceReport)
                 Value = SetSequenceReport(true, SequenceReport_FullIsRequested);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--checksum-report") == 0 || strcmp(argv[i], "--no-checksum-report") == 0)
+        {
+            int Value = SetChecksumReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--checksum-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetChecksumReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetChecksumReport(true);
             if (Value)
                 return Value;
         }

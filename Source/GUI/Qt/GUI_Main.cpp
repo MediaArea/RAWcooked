@@ -1347,6 +1347,9 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
                 case operation::Report_Sequence :
                     Arguments << QStringLiteral("--sequence-report-name") << Operation.Output;
                     break;
+                case operation::Report_Checksum :
+                    Arguments << QStringLiteral("--checksum-report-name") << Operation.Output;
+                    break;
                 default :
                     Arguments << QStringLiteral("--metadata-report-name") << Operation.Output;
             }

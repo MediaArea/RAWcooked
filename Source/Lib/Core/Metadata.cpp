@@ -8,6 +8,7 @@
 #include "Lib/Core/Metadata.h"
 #include "Lib/Core/Global.h"
 #include "Lib/Core/Input.h"
+#include "Lib/Utils/CRC32/CRC32C.h"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -313,6 +314,7 @@ static const char* const Reports_Sequence_Columns[] =
     "Frame position in sequence",
 };
 static const char* const Reports_Size_Column = "Total image file size";
+static const char* const Reports_Checksum_Field = "Offset to image data"; // Image data, from this offset to the end of the file
 static const char* const Reports_ImageElement = "Image element"; // Beginning of the name of the groups which are subsections
 static const char* const Reports_ImageElement_Section = "Image information";
 
@@ -485,6 +487,13 @@ bool reports::Open(global& Global)
         Sequence.IsOpen = true;
         Sequence.Write("Filename,Column,Error,Error Description\r\n");
     }
+    if (!Checksum_FileName.empty())
+    {
+        if (!Reports_Open(Checksum.File, Checksum_FileName, Global))
+            return false;
+        Checksum.IsOpen = true;
+        Checksum.Write("RowNum,FileName,CRC-32C\r\n");
+    }
     return true;
 }
 
@@ -497,7 +506,7 @@ bool reports::Close()
     if (Metadata.IsOpen && Metadata_IsJson)
         Metadata.Write(Metadata_HasFile ? "\n]}\n" : "]}\n");
     auto HasError = false;
-    for (const auto Report : { &Metadata, &Rules, &Sequence })
+    for (const auto Report : { &Metadata, &Rules, &Sequence, &Checksum })
     {
         if (!Report->IsOpen)
             continue;
@@ -529,8 +538,11 @@ void reports::Track_Begin(const vector<metadata_field>& Fields_Source, const met
     }
     Sequence_Size_Field = (size_t)-1;
     Sequence_Size_HasIssue = false;
+    Checksum_Offset_Field = (size_t)-1;
     for (size_t i = 0; i < Fields.size(); i++)
     {
+        if (Checksum_Offset_Field == (size_t)-1 && !strcmp(Fields[i].Name, Reports_Checksum_Field))
+            Checksum_Offset_Field = i;
         for (size_t j = Column_FileName + 1; j < Column_Max; j++)
             if (Sequence_Fields[j] == (size_t)-1 && !strcmp(Fields[i].Name, Reports_Sequence_Columns[j]))
                 Sequence_Fields[j] = i;
@@ -601,7 +613,7 @@ void reports::Track_End(uint64_t FileCount)
 }
 
 //---------------------------------------------------------------------------
-void reports::Add(uint64_t Index, const string& FileName, uint64_t FileSize, const vector<string>& Values, const vector<bool>& Missing, const vector<uint16_t>& Violations)
+void reports::Add(uint64_t Index, const string& FileName, uint64_t FileSize, const vector<string>& Values, const vector<bool>& Missing, const vector<uint16_t>& Violations, const uint8_t* Data, size_t Data_Size)
 {
     // Content of the reports for this file, out of the lock
     item Item;
@@ -714,6 +726,27 @@ void reports::Add(uint64_t Index, const string& FileName, uint64_t FileSize, con
             Item.Has |= 1 << Column_Max;
         }
     }
+    if (Checksum.IsOpen && Checksum_Offset_Field < Values.size())
+    {
+        auto& Text = Item.Checksum;
+        Text += to_string(Track_Row + Index + 1);
+        Text += ',';
+        Reports_Csv(Text, Name);
+        Text += ',';
+        uint64_t Offset;
+        if (Data && Reports_Unsigned(Values[Checksum_Offset_Field], Offset) && Offset <= Data_Size) // Nothing if the image data is unknown
+        {
+            // Lower case hexadecimal without leading zeros (at least 2 digits), as embARC
+            const auto Value = CRC32C(Data + Offset, Data_Size - (size_t)Offset);
+            char Hex[9];
+            int Pos = 8;
+            Hex[Pos] = '\0';
+            for (auto Temp = Value; Temp || Pos > 6; Temp >>= 4)
+                Hex[--Pos] = "0123456789abcdef"[Temp & 0xF];
+            Text += Hex + Pos;
+        }
+        Text += "\r\n";
+    }
 
     // In the order of the track; not too many files are kept, the file which is waited for is never blocked
     unique_lock<mutex> Lock(Mutex);
@@ -779,6 +812,8 @@ void reports::Write(const item& Item)
     }
     if (!Item.Rules.empty())
         Rules.Write(Item.Rules);
+    if (!Item.Checksum.empty())
+        Checksum.Write(Item.Checksum);
     if (!Sequence.IsOpen)
         return;
 

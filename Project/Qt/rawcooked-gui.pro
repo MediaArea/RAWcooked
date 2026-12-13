@@ -191,6 +191,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Uncompressed/WAV/WAV.h \
     $$PWD/../../Source/Lib/Utils/BitStream/BitStream.h \
     $$PWD/../../Source/Lib/Utils/Buffer/Buffer.h \
+    $$PWD/../../Source/Lib/Utils/CRC32/CRC32C.h \
     $$PWD/../../Source/Lib/Utils/CRC32/ZenCRC32.h \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.h \
@@ -278,6 +279,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Uncompressed/PSD/PSD.cpp \
     $$PWD/../../Source/Lib/Uncompressed/TIFF/TIFF.cpp \
     $$PWD/../../Source/Lib/Uncompressed/WAV/WAV.cpp \
+    $$PWD/../../Source/Lib/Utils/CRC32/CRC32C.cpp \
     $$PWD/../../Source/Lib/Utils/CRC32/ZenCRC32.cpp \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.cpp \

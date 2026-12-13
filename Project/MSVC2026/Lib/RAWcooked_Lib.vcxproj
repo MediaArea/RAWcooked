@@ -186,6 +186,7 @@
     <ClInclude Include="..\..\..\Source\Lib\Uncompressed\EXR\EXR.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\BitStream\BitStream.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\Buffer\Buffer.h" />
+    <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.h" />
     <ClInclude Include="..\..\..\Source\Lib\Uncompressed\DPX\DPX.h" />
     <ClInclude Include="..\..\..\Source\Lib\Utils\Errors\Errors.h" />
@@ -268,6 +269,7 @@
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\AIFF\AIFF.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\AVI\AVI.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\EXR\EXR.cpp" />
+    <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Uncompressed\DPX\DPX.cpp" />
     <ClCompile Include="..\..\..\Source\Lib\Utils\Errors\Errors.cpp" />

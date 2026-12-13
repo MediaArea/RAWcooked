@@ -130,6 +130,7 @@ public:
     // Variables in the value of an edit, replaced for each file when the edit is done (%FileName%, %FramePosition%, %FrameCount%)
     static bool                 Edit_HasVariable(const QString& Value);
     static QString              Edit_Variables(const QString& Value, const QString& FileName, quint64 FramePosition, quint64 FrameCount); // The value for a file
+    static QString              ChecksumReport_DefaultName(); // Name of the report of the CRC-32C of the image data, as embARC (--checksum-report)
 
 protected:
     void                        run() override;

@@ -132,6 +132,7 @@ public:
     string                      Rules_FileName;     // Rules violated by each file, CSV
     string                      Sequence_FileName;  // Issues in the numbering of the files of each track, CSV
     bool                        Sequence_Full = false; // All issues, else the first one per column and track
+    string                      Checksum_FileName;  // CRC-32C of the image data of each file, CSV as embARC
     rule_sets                   RuleSets = 0;       // Rule sets of the report about rules
 
     // Files
@@ -143,7 +144,8 @@ public:
     void                        Track_End(uint64_t FileCount); // No more file, FileCount is the count of files of the track (with the files not given)
 
     // Per file of the track, from any thread and in any order
-    void                        Add(uint64_t Index, const string& FileName, uint64_t FileSize, const vector<string>& Values, const vector<bool>& Missing, const vector<uint16_t>& Violations); // Index: position in the track; FileName and FileSize: name and size on disk; Values and Missing: as from input_base_uncompressed::GetMetadata(); Violations: as from input_base_uncompressed::CheckRules()
+    void                        Add(uint64_t Index, const string& FileName, uint64_t FileSize, const vector<string>& Values, const vector<bool>& Missing, const vector<uint16_t>& Violations, const uint8_t* Data = nullptr, size_t Data_Size = 0); // Index: position in the track; FileName and FileSize: name and size on disk; Values and Missing: as from input_base_uncompressed::GetMetadata(); Violations: as from input_base_uncompressed::CheckRules(); Data and Data_Size: content of the whole file if NeedsData(), else nullptr
+    bool                        NeedsData() const { return Checksum.IsOpen; } // The content of the whole file is needed by Add()
     void                        Skip(uint64_t Index); // Nothing about this file (e.g. it can not be parsed), the next files do not wait for it
 
 private:
@@ -160,6 +162,7 @@ private:
     report                      Metadata;
     report                      Rules;
     report                      Sequence;
+    report                      Checksum;
     bool                        Metadata_IsJson = false;
     bool                        Metadata_HasFile = false; // A file is already in the report
     bool                        Metadata_HasFields = false; // The format of the current track has fields of its own, else the track is not in the report
@@ -191,12 +194,14 @@ private:
     size_t                      Sequence_Fields[Column_Max] = {}; // Position of the field of each column in the fields of the track, (size_t)-1 if none
     size_t                      Sequence_Size_Field = (size_t)-1; // Position of the field having the size of the file
     bool                        Sequence_Size_HasIssue = false;
+    size_t                      Checksum_Offset_Field = (size_t)-1; // Position of the field having the offset of the image data, no line in the report if none
 
     // What a file gives to the reports
     struct item
     {
         string                  Metadata;   // Text for the report
         string                  Rules;      // Text for the report
+        string                  Checksum;   // Text for the report
         string                  FileName;   // For the report about the sequence
         uint64_t                Numbers[Column_Max];
         uint64_t                Size_Field = 0;

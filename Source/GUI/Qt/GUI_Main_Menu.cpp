@@ -8,6 +8,7 @@
 #include "GUI/Qt/GUI_Main.h"
 #include "GUI/Qt/GUI_About.h"
 #include "GUI/Qt/GUI_Help.h"
+#include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_License.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Preferences.h"
@@ -290,7 +291,8 @@ void GUI_Main::Menu_Create()
     Reports[operation::Report_Max] =
     {
         { QT_TR_NOOP("&Rule violations (CSV)..."), QT_TR_NOOP("Write the rules of the active rule sets violated by each file of the selected package (--rules-report)") },
-        { QT_TR_NOOP("Image data &checksums (framemd5)..."), QT_TR_NOOP("Write the checksum of each frame of the selected package, computed by FFmpeg without encoding (--framemd5 --no-encode)") },
+        { QT_TR_NOOP("Image data &checksums (CRC-32C)..."), QT_TR_NOOP("Write the CRC-32C of the image data of each file of the selected package, as embARC (--checksum-report)") },
+        { QT_TR_NOOP("Fr&ame checksums by FFmpeg (framemd5)..."), QT_TR_NOOP("Write the checksum of each frame of the selected package, computed by FFmpeg without encoding (--framemd5 --no-encode)") },
         { QT_TR_NOOP("&Sequence analysis (simple)..."), QT_TR_NOOP("Write the first issue of each kind in the numbering of the files of each track of the selected package (--sequence-report)") },
         { QT_TR_NOOP("Sequence analysis (&full)..."), QT_TR_NOOP("Write all the issues in the numbering of the files of each track of the selected package (--sequence-report-full)") },
         { QT_TR_NOOP("&Metadata (CSV or JSON)..."), QT_TR_NOOP("Write the metadata of each file of the selected package (--metadata-report)") },
@@ -695,7 +697,8 @@ void GUI_Main::OnMenu_Reports(int Report)
     switch (Report)
     {
         case operation::Report_Rules         : Title = tr("RAWcooked - Rule violations report"); Extension = QStringLiteral(".rules.csv"); break;
-        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Image data checksums"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
+        case operation::Report_Checksum      : Title = tr("RAWcooked - Image data checksums (CRC-32C)"); break;
+        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums by FFmpeg"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
         case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
         case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
         default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
@@ -706,7 +709,11 @@ void GUI_Main::OnMenu_Reports(int Report)
     if (Proposed.isEmpty())
         Proposed = QDir(QDir::homePath()).filePath(QStringLiteral("report.mkv"));
     Proposed.chop(4);
-    QString FileName = QFileDialog::getSaveFileName(this, Title, Proposed + Extension, Filter);
+    if (Report == operation::Report_Checksum)
+        Proposed = QFileInfo(Proposed).dir().filePath(GUI_Job::ChecksumReport_DefaultName()); // Name of embARC, in the same directory
+    else
+        Proposed += Extension;
+    QString FileName = QFileDialog::getSaveFileName(this, Title, Proposed, Filter);
     if (FileName.isEmpty() || IsBusy())
         return;
     FileName = QDir::toNativeSeparators(FileName);

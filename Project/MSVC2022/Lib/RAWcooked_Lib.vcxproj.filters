@@ -183,6 +183,9 @@
     <ClInclude Include="..\..\..\Source\Lib\Utils\BitStream\BitStream.h">
       <Filter>Header Files\Utils\BitStream</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.h">
+      <Filter>Header Files\Utils\CRC32</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.h">
       <Filter>Header Files\Utils\CRC32</Filter>
     </ClInclude>
@@ -437,6 +440,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.cpp">
+      <Filter>Source Files\Utils\CRC32</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.cpp">
       <Filter>Source Files\Utils\CRC32</Filter>
     </ClCompile>
