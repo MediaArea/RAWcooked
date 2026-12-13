@@ -9,6 +9,7 @@
 #include "GUI/Qt/GUI_Main.h"
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Templates.h"
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -120,10 +121,10 @@ static bool Value_IsSame(const gui_field& Field, const QString& Left, const QStr
 }
 
 //---------------------------------------------------------------------------
-// The text of an editor as it will be read back from the files
+// The text of an editor as it will be read back from the files; with a variable, as it is typed (the value is made for each file)
 static QString Value_Written(gui_field::type Type, int Size, const QString& Text)
 {
-    if (Type != gui_field::Type_Unsigned || Text.isEmpty())
+    if (Type != gui_field::Type_Unsigned || Text.isEmpty() || GUI_Job::Edit_HasVariable(Text))
         return Text;
     const quint64 Number = Text.toULongLong();
     return Size > 0 && Number == Unsigned_Max(Size) ? QString() : QString::number(Number); // All bits set is how a field which is not set is written
@@ -138,6 +139,8 @@ static int Field_Violation(const gui_field& Field, const gui_track& Track, int R
         return -1;
     if (Field.IsModified)
     {
+        if (GUI_Job::Edit_HasVariable(Field.NewValue))
+            return -1; // The value of each file is checked when it is written
         int RuleSet = -1;
         const QString Text = GUI_Job::Rules_Check(Track.Flavor, Field.Name, Field.NewValue, RuleSets, &RuleSet);
         if (Message && RuleSet >= 0)
@@ -284,6 +287,8 @@ static QString Field_ToolTip(const gui_field& Field, const gui_track& Track, int
     if (Field.IsModified)
     {
         Lines += GUI_Main_Metadata::tr("New value: %1").arg(ToolTip_Value(Field.NewValue));
+        if (GUI_Job::Edit_HasVariable(Field.NewValue))
+            Lines += GUI_Main_Metadata::tr("The variables are replaced for each file when the metadata is saved; a file whose value is not valid or violates an active rule set is not changed");
         Lines += QLatin1String("<b>") + GUI_Main_Metadata::tr("Modified, not saved") + QLatin1String("</b>");
     }
 
@@ -454,6 +459,14 @@ public:
         return Check_All(Text, Position);
     }
 
+    // Same for a text which is not typed in an editor (e.g. the value of a template), changed to what is meant as the editor does
+    QString Problem_Fix(QString& Text) const
+    {
+        int Position = (int)Text.size();
+        Text = Text_Clean(Text, false);
+        return Check_All(Text, Position);
+    }
+
     // What the active rule sets refuse in a text which is valid for the field, empty if nothing; no function if the field has no rule
     std::function<QString(const QString& Text)> Rules;
 
@@ -465,7 +478,7 @@ private:
     QString Check_All(QString& Input, int& Position) const
     {
         const QString Problem = Check(Input, Position);
-        return Problem.isEmpty() && Rules ? Rules(Input) : Problem;
+        return Problem.isEmpty() && Rules && !GUI_Job::Edit_HasVariable(Input) ? Rules(Input) : Problem; // The value of each file is checked against the rules when a value with a variable is written
     }
 };
 
@@ -479,6 +492,14 @@ public:
 protected:
     QString Check(QString& Input, int&) const override
     {
+        if (GUI_Job::Edit_HasVariable(Input))
+        {
+            // As the library accepts it: digits around the variables, the number of each file is checked when it is written
+            for (const QChar Char : GUI_Job::Edit_Variables(Input, QStringLiteral("1"), 1, 1))
+                if (!IsDigit(Char))
+                    return GUI_Main_Metadata::tr("Only digits around the variables: the value is a number from 0 to %1 for each file").arg(Max);
+            return QString();
+        }
         for (const QChar Char : Input)
             if (!IsDigit(Char))
                 return GUI_Main_Metadata::tr("Only digits: the value is a number from 0 to %1").arg(Max);
@@ -620,7 +641,7 @@ protected:
                 return GUI_Main_Metadata::tr("The character '%1' can not be written: its code (255) is the end of a text in the files").arg(Char);
         }
         const int Bytes_Count = (int)Input.toLocal8Bit().size();
-        if (Size > 0 && Bytes_Count > Size)
+        if (Size > 0 && Bytes_Count > Size && !GUI_Job::Edit_HasVariable(Input)) // With a variable the length depends on the file, it is checked when the value is written
             return GUI_Main_Metadata::tr("Too long: %1 bytes, %2 at most").arg(Bytes_Count).arg(Size);
         return QString();
     }
@@ -628,6 +649,59 @@ protected:
 private:
     int                         Size;
 };
+
+//---------------------------------------------------------------------------
+// Validator of the values of a field, with the rules of the active rule sets about it: a value violating one of them is refused,
+// as an edit of the command line with these rule sets refuses it. Placeholder: what an empty editor of the field says
+static GUI_Main_Metadata_Validator* Validator_Create(const gui_field& Field, const gui_track* Track, int RuleSets, QObject* Parent, QString* Placeholder = nullptr)
+{
+    GUI_Main_Metadata_Validator* Validator;
+    QString Text;
+    switch (Field.Type)
+    {
+        case gui_field::Type_Unsigned:
+            Validator = new GUI_Main_Metadata_Validator_Unsigned(Unsigned_Max(Field.Size), Parent);
+            Text = GUI_Main_Metadata::tr("Not set (number from 0 to %1)").arg(Unsigned_Max(Field.Size));
+            break;
+        case gui_field::Type_Float:
+            Validator = new GUI_Main_Metadata_Validator_Float(Parent);
+            Text = GUI_Main_Metadata::tr("Not set (number)");
+            break;
+        case gui_field::Type_TimeCode:
+            Validator = new GUI_Main_Metadata_Validator_TimeCode(Parent);
+            Text = GUI_Main_Metadata::tr("Not set (HH:MM:SS:FF)");
+            break;
+        default:
+            Validator = new GUI_Main_Metadata_Validator_Text(Field.Size, Parent);
+            Text = Field.Size > 0 ? GUI_Main_Metadata::tr("Not set (text, %1 bytes at most)").arg(Field.Size) : GUI_Main_Metadata::tr("Not set (text)");
+    }
+    if (Placeholder)
+        *Placeholder = Text;
+
+    if (Track && RuleSets && !Field.Rules.empty())
+    {
+        const QString Flavor = Track->Flavor;
+        const QString Name = Field.Name;
+        const gui_field::type Type = Field.Type;
+        const int Size = Field.Size;
+        Validator->Rules = [Flavor, Name, Type, Size, RuleSets](const QString& Value)
+        {
+            int RuleSet = -1;
+            const QString Message = GUI_Job::Rules_Check(Flavor, Name, Value_Written(Type, Size, Value), RuleSets, &RuleSet);
+            return RuleSet < 0 ? QString() : GUI_Main_Metadata::tr("Refused by the %1 rules: %2").arg(GUI_Job::RuleSet_Name(RuleSet), Message);
+        };
+    }
+    return Validator;
+}
+
+//---------------------------------------------------------------------------
+// What is wrong with a value of a field which is not typed in its editor (e.g. the value of a template), empty if the editor would accept it;
+// the value is changed to what is meant, as the editor does
+static QString Value_Problem(const gui_field& Field, const gui_track& Track, int RuleSets, QString& Value)
+{
+    QObject Owner;
+    return Validator_Create(Field, &Track, RuleSets, &Owner)->Problem_Fix(Value);
+}
 
 //***************************************************************************
 // GUI_Main_Metadata_Tree: the tree of the view
@@ -841,43 +915,10 @@ QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleO
     // A text, checked while it is typed. The empty editor says what an empty text means
     QLineEdit* Editor = new QLineEdit(Parent);
     Editor->setFrame(Editor->style()->styleHint(QStyle::SH_ItemView_DrawDelegateFrame, nullptr, Editor));
-    GUI_Main_Metadata_Validator* Validator;
-    switch (Field->Type)
-    {
-        case gui_field::Type_Unsigned:
-            Validator = new GUI_Main_Metadata_Validator_Unsigned(Unsigned_Max(Field->Size), Editor);
-            Editor->setPlaceholderText(GUI_Main_Metadata::tr("Not set (number from 0 to %1)").arg(Unsigned_Max(Field->Size)));
-            break;
-        case gui_field::Type_Float:
-            Validator = new GUI_Main_Metadata_Validator_Float(Editor);
-            Editor->setPlaceholderText(GUI_Main_Metadata::tr("Not set (number)"));
-            break;
-        case gui_field::Type_TimeCode:
-            Validator = new GUI_Main_Metadata_Validator_TimeCode(Editor);
-            Editor->setPlaceholderText(GUI_Main_Metadata::tr("Not set (HH:MM:SS:FF)"));
-            break;
-        default:
-            Validator = new GUI_Main_Metadata_Validator_Text(Field->Size, Editor);
-            Editor->setPlaceholderText(Field->Size > 0 ? GUI_Main_Metadata::tr("Not set (text, %1 bytes at most)").arg(Field->Size) : GUI_Main_Metadata::tr("Not set (text)"));
-    }
+    QString Placeholder;
+    GUI_Main_Metadata_Validator* Validator = Validator_Create(*Field, View->Track_Get(View->Tree->Item(Index)), View->Main->Options.RuleSets(), Editor, &Placeholder);
+    Editor->setPlaceholderText(Placeholder);
     Editor->setValidator(Validator);
-
-    // A value violating a rule of the active rule sets is refused, as an edit of the command line with these rule sets refuses it
-    const gui_track* Track = View->Track_Get(View->Tree->Item(Index));
-    const int RuleSets = View->Main->Options.RuleSets();
-    if (Track && RuleSets && !Field->Rules.empty())
-    {
-        const QString Flavor = Track->Flavor;
-        const QString Name = Field->Name;
-        const gui_field::type Type = Field->Type;
-        const int Size = Field->Size;
-        Validator->Rules = [Flavor, Name, Type, Size, RuleSets](const QString& Text)
-        {
-            int RuleSet = -1;
-            const QString Message = GUI_Job::Rules_Check(Flavor, Name, Value_Written(Type, Size, Text), RuleSets, &RuleSet);
-            return RuleSet < 0 ? QString() : GUI_Main_Metadata::tr("Refused by the %1 rules: %2").arg(GUI_Job::RuleSet_Name(RuleSet), Message);
-        };
-    }
 
     // A text which is not valid is seen at once, what is wrong with it is its tool tip: the Enter key does nothing with it
     const QColor Color_Normal = Editor->palette().color(QPalette::Text);
@@ -1034,6 +1075,11 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     {
         Filter_Apply();
     });
+    Templates = new QPushButton(tr("Templates"), this);
+    Templates->setToolTip(tr("Templates of values: a template sets its values as modified values of the fields of a track, the modified values of a track can be saved as a template"));
+    Templates->setMenu(new QMenu(Templates));
+    Templates->menu()->setToolTipsVisible(true);
+    connect(Templates->menu(), &QMenu::aboutToShow, this, &GUI_Main_Metadata::Templates_Menu);
     QShortcut* Find = new QShortcut(QKeySequence(QKeySequence::Find), this);
     Find->setContext(Qt::WidgetWithChildrenShortcut);
     connect(Find, &QShortcut::activated, this, [this]()
@@ -1095,6 +1141,7 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     Top->setSpacing(12);
     Top->addWidget(Filter, 1);
     Top->addWidget(Violations);
+    Top->addWidget(Templates);
     Top->addWidget(Help, 2);
     QVBoxLayout* Layout = new QVBoxLayout(this);
     Layout->setContentsMargins(0, 0, 0, 0);
@@ -1106,6 +1153,7 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     setFocusProxy(Tree);
     setTabOrder(Tree, Filter);
     setTabOrder(Filter, Violations);
+    setTabOrder(Violations, Templates);
 
     Filter_Apply(); // Text of the empty view
 }
@@ -1429,7 +1477,7 @@ void GUI_Main_Metadata::Item_Track_Update(QTreeWidgetItem* Item)
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text)
+bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text, bool Ask)
 {
     gui_field* Field = Field_Get(Item);
     const gui_track* Track = Track_Get(Item);
@@ -1457,7 +1505,7 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text)
         Question += tr("This field does not have the same value in all files (%1).").arg(Field->Display());
     if (Field->IsStructural)
         Question += tr("This field describes the structure of the files: a wrong value makes them unreadable.");
-    if (!Question.isEmpty())
+    if (Ask && !Question.isEmpty())
     {
         const int Count = (int)qMin<quint64>(Track->FileCount, INT_MAX);
         if (Value.isEmpty())
@@ -1549,10 +1597,17 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     QAction* Edit = nullptr;
     QAction* Revert = nullptr;
     QAction* Copy = nullptr;
+    QAction* FromFileName = nullptr;
     if (Field && Field->IsEditable)
     {
         Edit = Menu.addAction(tr("Edit value"));
         Edit->setEnabled(CanChange);
+    }
+    if (Field && Field->IsEditable && Field->Type == gui_field::Type_Text && Field->Name == QLatin1String("Image filename"))
+    {
+        // The field which has the name of its file: each file gets its own name
+        FromFileName = Menu.addAction(tr("Set from file name"));
+        FromFileName->setEnabled(CanChange);
     }
     if (Field && Field->IsModified)
     {
@@ -1576,12 +1631,221 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
         Tree->setCurrentItem(Item, Column_Value);
         Tree->editItem(Item, Column_Value);
     }
+    else if (Action == FromFileName)
+        Field_Edit(Item, QStringLiteral("%FileName%"), false); // Asked for all the files by its name, and nothing is written before the save
     else if (Action == Revert)
         Field_Revert(Item);
     else if (Action == Revert_All)
         Track_Revert(Item);
     else if (Action == Copy)
         Field_Copy(Item);
+}
+
+//***************************************************************************
+// Templates
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+static void Template_Message(QWidget* Parent, QMessageBox::Icon Icon, const QString& Text, const QString& Informative)
+{
+    QMessageBox Box(Icon, GUI_Main_Metadata::tr("RAWcooked - Templates"), Text, QMessageBox::Ok, Parent);
+    Box.setTextFormat(Qt::PlainText); // Names and values are not rich text
+    Box.setInformativeText(Informative);
+    Box.exec();
+}
+
+//---------------------------------------------------------------------------
+QTreeWidgetItem* GUI_Main_Metadata::Templates_Track() const
+{
+    // The track the user works on, else the first one which is shown
+    QTreeWidgetItem* Item = Item_Track_Get(Tree->currentItem());
+    if (Item && !Item->isHidden() && Track_Get(Item))
+        return Item;
+    for (int i = 0; i < Tree->topLevelItemCount(); i++)
+        if (!Tree->topLevelItem(i)->isHidden() && Track_Get(Tree->topLevelItem(i)))
+            return Tree->topLevelItem(i);
+    return nullptr;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Templates_Menu()
+{
+    // The templates are files: the ones which are there now
+    QMenu* Menu = Templates->menu();
+    Menu->clear();
+    const QTreeWidgetItem* Item = Templates_Track();
+    const gui_track* Track = Track_Get(Item);
+    const bool CanChange = !Main->IsBusy();
+    const QString Title = Item ? Item->data(Column_Field, Role_Title).toString() : QString();
+    const QString NoTrack = tr("No track is shown: open files first");
+    const QStringList Names = GUI_Templates::List();
+    for (const QString& Name : Names)
+    {
+        QAction* Action = Menu->addAction(QString(Name).replace(QLatin1Char('&'), QLatin1String("&&")));
+        Action->setEnabled(CanChange && Track);
+        Action->setToolTip(Track ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : NoTrack);
+        connect(Action, &QAction::triggered, this, [this, Name]() { Template_Apply(Name); });
+    }
+    if (Names.isEmpty())
+        Menu->addAction(tr("No template"))->setEnabled(false);
+    Menu->addSeparator();
+    QAction* Save = Menu->addAction(tr("&Save edits as template..."));
+    Save->setEnabled(CanChange && Track && Track->IsModified());
+    Save->setToolTip(!Track ? NoTrack : (Track->IsModified() ? tr("Save the modified values of %1 as a template").arg(Title) : tr("%1 has no modified value to save as a template").arg(Title)));
+    connect(Save, &QAction::triggered, this, &GUI_Main_Metadata::Template_Save);
+    QAction* Manage = Menu->addAction(tr("&Manage templates..."));
+    Manage->setEnabled(CanChange);
+    Manage->setToolTip(tr("List of the templates: their values, rename, delete"));
+    connect(Manage, &QAction::triggered, this, &GUI_Main_Metadata::Templates_Manage);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Template_Apply(const QString& Name)
+{
+    if (Main->IsBusy() || !Editor_Close())
+        return;
+    QTreeWidgetItem* Item = Templates_Track();
+    const gui_track* Track = Track_Get(Item);
+    if (!Track)
+        return;
+    GUI_Job::edits Edits;
+    QString Error;
+    if (!GUI_Templates::Load(Name, Edits, Error))
+    {
+        Template_Message(this, QMessageBox::Warning, tr("The template %1 can not be read.").arg(Name), Error);
+        return;
+    }
+
+    // Each value is checked as a value typed in the editor of its field; what can not be applied is listed
+    struct value
+    {
+        size_t      Field;
+        QString     Text;
+    };
+    std::vector<value> Values;
+    QStringList Refused;
+    const int RuleSets = Main->Options.RuleSets();
+    for (const std::pair<QString, QString>& Edit : Edits)
+    {
+        size_t Pos = Track->Fields.size();
+        bool IsKnown = false;
+        for (size_t i = 0; i < Track->Fields.size() && Pos == Track->Fields.size(); i++)
+            if (Track->Fields[i].Name.compare(Edit.first, Qt::CaseInsensitive) == 0) // As the keys of an edit of the command line
+            {
+                IsKnown = true;
+                if (Track->Fields[i].IsEditable)
+                    Pos = i;
+            }
+        if (Pos == Track->Fields.size())
+        {
+            Refused += tr("%1: %2").arg(Edit.first, IsKnown ? tr("this field can not be edited") : tr("not a field of this track"));
+            continue;
+        }
+        QString Text = Edit.second;
+        const QString Problem = Value_Problem(Track->Fields[Pos], *Track, RuleSets, Text);
+        if (!Problem.isEmpty())
+        {
+            Refused += tr("%1: %2").arg(Edit.first, tr("value '%1' refused (%2)").arg(Edit.second, Problem));
+            continue;
+        }
+        Values.erase(std::remove_if(Values.begin(), Values.end(), [Pos](const value& Value) { return Value.Field == Pos; }), Values.end()); // The last value of a field wins, as with the command line
+        Values.push_back({ Pos, Text });
+    }
+    const QString Title = Item->data(Column_Field, Role_Title).toString();
+    if (Values.empty())
+    {
+        Template_Message(this, QMessageBox::Warning, tr("No value of the template %1 can be applied to %2.").arg(Name, Title), Refused.join(QLatin1Char('\n')));
+        return;
+    }
+
+    // Nothing is changed without the agreement of the user, who is told what the values alone do not show
+    int Mixed = 0, Structural = 0;
+    for (const value& Value : Values)
+    {
+        const gui_field& Field = Track->Fields[Value.Field];
+        if (!Field.IsModified && Field.Kind != gui_field::Kind_Same)
+            Mixed++;
+        if (Field.IsStructural)
+            Structural++;
+    }
+    const int Count = (int)Values.size();
+    QStringList Informative;
+    Informative += (Count == 1 ? tr("%n value of the template becomes the modified value of its field, as if it was typed.", nullptr, Count)
+                               : tr("%n values of the template become the modified values of their fields, as if they were typed.", nullptr, Count))
+                 + QLatin1Char(' ') + tr("Nothing is written in the files before File > Save modified metadata.");
+    if (Mixed)
+        Informative += Mixed == 1 ? tr("%n of these fields does not have the same value in all files.", nullptr, Mixed) : tr("%n of these fields do not have the same value in all files.", nullptr, Mixed);
+    if (Structural)
+        Informative += Structural == 1 ? tr("%n of these fields describes the structure of the files: a wrong value makes them unreadable.", nullptr, Structural)
+                                       : tr("%n of these fields describe the structure of the files: a wrong value makes them unreadable.", nullptr, Structural);
+    const size_t Generation_Before = Generation;
+    QMessageBox Box(QMessageBox::Question, tr("RAWcooked - Templates"), tr("Apply the template %1 to %2?").arg(Name, Title), QMessageBox::Cancel, this);
+    Box.setTextFormat(Qt::PlainText);
+    Box.setInformativeText(Informative.join(QLatin1String("\n\n")));
+    QAbstractButton* Apply = Box.addButton(tr("&Apply"), QMessageBox::AcceptRole);
+    Box.setDefaultButton(qobject_cast<QPushButton*>(Apply));
+    Box.setEscapeButton(QMessageBox::Cancel);
+    Box.exec();
+    if (Box.clickedButton() != Apply || Generation != Generation_Before || Main->IsBusy() || !Track_Get(Item))
+        return; // The content may have changed while the question was shown
+
+    // As the editor of each field does
+    for (const value& Value : Values)
+        for (int i = 0; i < Item->childCount(); i++)
+            for (int j = 0; j < Item->child(i)->childCount(); j++)
+                if (Item->child(i)->child(j)->type() == Item_Field && (size_t)Item->child(i)->child(j)->data(Column_Field, Role_Field).toULongLong() == Value.Field)
+                    Field_Edit(Item->child(i)->child(j), Value.Text, false);
+
+    if (!Refused.isEmpty())
+        Template_Message(this, QMessageBox::Warning,
+                         Refused.size() == 1 ? tr("%n value of the template %1 is not applied:", nullptr, (int)Refused.size()).arg(Name) : tr("%n values of the template %1 are not applied:", nullptr, (int)Refused.size()).arg(Name),
+                         Refused.join(QLatin1Char('\n')));
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Template_Save()
+{
+    if (Main->IsBusy() || !Editor_Close())
+        return;
+    const gui_track* Track = Track_Get(Templates_Track());
+    if (!Track || !Track->IsModified())
+        return;
+
+    // The values as they would be saved in the files
+    GUI_Job::edits Edits;
+    for (const gui_field& Field : Track->Fields)
+        if (Field.IsModified)
+            Edits.push_back(std::make_pair(Field.Name, Field.NewValue));
+    const QString Name = GUI_Templates::Name_Ask(this, tr("RAWcooked - Save edits as template"), QString(), true);
+    if (Name.isEmpty())
+        return;
+    QString Error;
+    if (!GUI_Templates::Save(Name, Edits, Error))
+        Template_Message(this, QMessageBox::Warning, tr("The template %1 can not be saved.").arg(Name), Error);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Templates_Manage()
+{
+    if (Main->IsBusy() || !Editor_Close())
+        return;
+
+    // The fields a template can have and their values are the ones of the format of the track shown, checked as its editors check them
+    const gui_track* Shown = Track_Get(Templates_Track());
+    const gui_track Track = Shown ? *Shown : gui_track(); // The content of the view may change while the dialog is shown
+    const int RuleSets = Main->Options.RuleSets();
+    QStringList Fields;
+    for (const gui_field& Field : Track.Fields)
+        if (Field.IsEditable)
+            Fields += Field.Name;
+    GUI_Templates Dialog(Fields, [Track, RuleSets](const QString& Name, QString& Value)
+    {
+        for (const gui_field& Field : Track.Fields)
+            if (Field.IsEditable && Field.Name.compare(Name, Qt::CaseInsensitive) == 0)
+                return Value_Problem(Field, Track, RuleSets, Value);
+        return QString(); // Not a field of this track: it may be the one of another format
+    }, this);
+    Dialog.exec();
 }
 
 //***************************************************************************

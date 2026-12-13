@@ -98,6 +98,7 @@ public Q_SLOTS:
     void                        OnMenu_Actions_Check();
     void                        OnMenu_Actions_Analyze();
     void                        OnMenu_Actions_Command();
+    void                        OnMenu_Reports(int Report);
     void                        OnMenu_View_Files();
     void                        OnMenu_View_Metadata();
     void                        OnMenu_View_Log();
@@ -145,6 +146,8 @@ private:
     QAction*                    Menu_Actions_Check_Originals;
     QAction*                    Menu_Actions_Analyze;
     QAction*                    Menu_Actions_Command;
+    QMenu*                      Menu_Reports;
+    std::vector<QAction*>       Menu_Reports_List; // A report each, in the order of operation::report
     QMenu*                      Menu_View;
     QAction*                    Menu_View_Files;
     QAction*                    Menu_View_Metadata;
@@ -204,14 +207,25 @@ private:
             Decode,
             Check,
             Command,            // FFmpeg command shown instead of run
+            Report,             // Analysis of a package which writes a file about its files, the content shown is not changed
+        };
+        enum report
+        {
+            Report_Rules,       // Rules of the active rule sets violated by each file (CSV)
+            Report_FrameMd5,    // Checksums of the frames: FFmpeg computes them during an encoding, it is an operation of kind Encode
+            Report_Sequence,    // Issues in the numbering of the files, the first one per column and track (CSV)
+            Report_Sequence_Full, // Same, all the issues
+            Report_Metadata,    // Metadata of each file (CSV or JSON)
+            Report_Max
         };
         kind                    Kind = Analyze;
+        report                  Which = Report_Rules; // Report: the file which is written (its name is Output)
         size_t                  Package = 0;    // Index in Packages
         size_t                  Track = 0;      // Edit: index of the track in the package
         QStringList             Inputs;         // Decode, Check: files given to the library, empty for the inputs of the package
         size_t                  Part = 0;       // Check of a package file by file: position of this file, and count of files
         size_t                  Parts = 1;
-        QString                 Output;         // Encode, Decode, Command: output file or directory, empty for the default one. Check: directory of the original files, empty if none
+        QString                 Output;         // Encode, Decode, Command: output file or directory, empty for the default one. Check: directory of the original files, empty if none. Report: file of the report
         QStringList             MoreArguments;  // For this operation only (e.g. choice about padding bits)
         bool                    Output_Existed = false; // Encode: a file had the output name before the run, with this size and this time of modification
         qint64                  Output_Size = 0;
@@ -246,6 +260,7 @@ private:
     void                        Encode_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Decode_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Check_Finish(const operation& Operation, gui_package& Package, result Result);
+    void                        Report_Finish(const operation& Operation, gui_package& Package, result Result);
     int                         Output_Remove(const operation& Operation); // Output of an encoding which did not end: 1 if removed, -1 if it can not be removed, 0 if the run did not change it
     static QString              Operation_Failed(operation::kind Kind); // Status of a failure without error message
     QString                     Job_Messages() const; // Messages of the job (errors, warnings, information)

@@ -281,6 +281,30 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addAction(Menu_Actions_Analyze);
     Menu_Actions->addAction(Menu_Actions_Command);
 
+    //Menu Reports, in the order of operation::report
+    static const struct
+    {
+        const char*             Text;
+        const char*             StatusTip;
+    }
+    Reports[operation::Report_Max] =
+    {
+        { QT_TR_NOOP("&Rule violations (CSV)..."), QT_TR_NOOP("Write the rules of the active rule sets violated by each file of the selected package (--rules-report)") },
+        { QT_TR_NOOP("Image data &checksums (framemd5)..."), QT_TR_NOOP("Encode the selected package and write the checksum of each of its frames, computed by FFmpeg during the encoding (--framemd5)") },
+        { QT_TR_NOOP("&Sequence analysis (simple)..."), QT_TR_NOOP("Write the first issue of each kind in the numbering of the files of each track of the selected package (--sequence-report)") },
+        { QT_TR_NOOP("Sequence analysis (&full)..."), QT_TR_NOOP("Write all the issues in the numbering of the files of each track of the selected package (--sequence-report-full)") },
+        { QT_TR_NOOP("&Metadata (CSV or JSON)..."), QT_TR_NOOP("Write the metadata of each file of the selected package (--metadata-report)") },
+    };
+    Menu_Reports = menuBar()->addMenu(tr("&Reports"));
+    for (int i = 0; i < operation::Report_Max; i++)
+    {
+        QAction* Action = new QAction(tr(Reports[i].Text), this);
+        Action->setStatusTip(tr(Reports[i].StatusTip));
+        connect(Action, &QAction::triggered, this, [this, i]() { OnMenu_Reports(i); });
+        Menu_Reports->addAction(Action);
+        Menu_Reports_List.push_back(Action);
+    }
+
     //Menu View
     Menu_View_Files = new QAction(Menu_Icon("View_Files.svg"), tr("&Files"), this);
     Menu_View_Files->setCheckable(true);
@@ -365,7 +389,7 @@ void GUI_Main::Menu_Create()
 
     //Status tips of the disabled items
     QObject* Tips = new menu_tips(this);
-    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
+    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
         Menu->installEventFilter(Tips);
 }
 
@@ -631,6 +655,81 @@ void GUI_Main::OnMenu_Actions_Command()
     Operations_Begin(tr("preparing the FFmpeg command"), QString());
     for (const operation& Operation : List)
         Operations_Add(Operation);
+    Operations_Start();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Reports(int Report)
+{
+    if (!Action_Begin())
+        return;
+    const bool IsEncoding = Report == operation::Report_FrameMd5; // FFmpeg computes these checksums while it encodes
+    const std::vector<size_t> List = IsEncoding ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed);
+    if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
+        return; // A report is about the files of a package
+    const gui_package& Package = Packages[List.front()];
+
+    //User interaction: the modified metadata is not in the files, then the file to write (by default next to the package, with the name the library gives it)
+    if (!IsEncoding && !Modified_Lose(List, tr("The report is about the files as they are on the disk, without these modifications."), tr("&Continue")))
+        return;
+    QString Title, Extension, Filter;
+    switch (Report)
+    {
+        case operation::Report_Rules         : Title = tr("RAWcooked - Rule violations report"); Extension = QStringLiteral(".rules.csv"); break;
+        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Image data checksums"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
+        case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
+        case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
+        default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
+    }
+    if (Filter.isEmpty())
+        Filter = tr("CSV files (*.csv);;All files (*)");
+    QString Proposed = Output_Default(Package); // Name of the Matroska file, empty for the root of a volume
+    if (Proposed.isEmpty())
+        Proposed = QDir(QDir::homePath()).filePath(QStringLiteral("report.mkv"));
+    Proposed.chop(4);
+    QString FileName = QFileDialog::getSaveFileName(this, Title, Proposed + Extension, Filter);
+    if (FileName.isEmpty() || IsBusy())
+        return;
+    FileName = QDir::toNativeSeparators(FileName);
+
+    if (IsEncoding)
+    {
+        // The only way to these checksums: the user is told before the questions of an encoding
+        if (Message_Ask(QMessageBox::Information,
+                        tr("The checksums of the frames are computed by FFmpeg while it encodes: %1 is encoded to a Matroska file.").arg(Package.Name()),
+                        tr("The checksums are written in %1 during the encoding.").arg(FileName),
+                        QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok, { { QMessageBox::Ok, tr("&Continue") } }) != QMessageBox::Ok)
+            return;
+        std::vector<operation> Encodings;
+        if (!Encode_Prepare(operation::Encode, List, Encodings))
+            return;
+
+        //Running
+        Operations_Begin(tr("encoding"), tr("Encoding finished"));
+        for (operation& Operation : Encodings)
+        {
+            Operation.MoreArguments << QStringLiteral("--framemd5-name") << FileName; // After the preferences: this name is the one which is used
+            Operations_Add(Operation);
+        }
+        Operations_Start();
+        return;
+    }
+
+    // The user accepted that a file having this name is replaced: the library does not ask again
+    if (QFileInfo::exists(FileName) && !QFile::remove(FileName))
+    {
+        Message_Ask(QMessageBox::Warning, tr("The file %1 can not be replaced.").arg(FileName), QString(), QMessageBox::Ok, QMessageBox::Ok);
+        return;
+    }
+
+    //Running
+    operation Operation;
+    Operation.Kind = operation::Report;
+    Operation.Which = (operation::report)Report;
+    Operation.Package = List.front();
+    Operation.Output = FileName;
+    Operations_Begin(tr("writing the report"), QString());
+    Operations_Add(Operation);
     Operations_Start();
 }
 

@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Options.h"
 #include <QDir>
+#include <QFileInfo>
 #include <QMetaType>
 #include <QProcess>
 #include <QRegularExpression>
@@ -990,6 +991,12 @@ bool GUI_Options::Save()
 QString GUI_Options::Settings_FileName()
 {
     return QDir::toNativeSeparators(options_settings().fileName());
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Templates_Directory()
+{
+    return QDir::toNativeSeparators(QFileInfo(options_settings().fileName()).absoluteDir().filePath(QStringLiteral("Templates")));
 }
 
 //***************************************************************************

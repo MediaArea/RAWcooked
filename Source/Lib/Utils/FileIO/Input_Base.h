@@ -263,6 +263,7 @@ public:
     int                         AddEdits(const map<string, string>& Edits); // Only if the format can be edited
     int                         AddEdits(const map<string, string>& Edits, rule_sets RuleSets); // Same, and an edit whose value violates a rule of these rule sets is refused; a value with variables is checked for each file, a file is not edited if its value violates a rule
     static bool                 Edit_HasVariable(const string& Value); // True if the value of an edit has a variable, replaced for each file: %FileName% (name of the file without directory), %FramePosition% (position of the file in its track, first is 1), %FrameCount% (count of files of the track)
+    static string               Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount); // Value of an edit with its variables replaced, FileName with or without directory
     uint64_t                    Track_FileCount = 0; // Count of files of the track of the file, for the variables of the edits; before AddEdits()
     int                         ListEdits();
     void                        ListMetadata(vector<metadata_field>& Fields); // Fields of the format, same list for all files
@@ -280,7 +281,6 @@ protected:
     virtual void                AddEditsParser(map<string, string>& /*Edits*/) {} // Removes the edits it will do, the value of the other ones becomes the error message, or empty if the name is unknown
     virtual void                Edit() {};
     string                      Edit_Variables(const string& Value) { return Edit_Variables(Value, FileName, Index + 1, Track_FileCount); } // Value of an edit for the parsed file, its variables are replaced
-    static string               Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount); // Value of an edit with its variables replaced, FileName with or without directory
     rule_sets                   Edits_RuleSets = 0; // Rule sets for the values of the edits having variables
     virtual string              ListEditsParser() { return string(); } // Empty if the format can not be edited
     virtual void                ListMetadataParser(vector<metadata_field>& /*Fields*/) {}

@@ -16,6 +16,7 @@
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <utility>
 #include <vector>
 //---------------------------------------------------------------------------
 
@@ -118,6 +119,15 @@ public:
     // What is expected by the first rule of these rule sets which this value of a field (name as for an edit) violates, empty if none; RuleSet then gets the rule set of this rule
     // Flavor: the one of the track of the field, for its format. Rules about a file (its name, its size) are not checked. May be called while a job is running
     static QString              Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet = nullptr);
+    static QString              RuleSet_Option(int RuleSet); // e.g. --rules-fadgi-sr
+
+    // Files of edits (--edit-file), the templates of the user interface: key and value of each edit, in the order of the file
+    typedef std::vector<std::pair<QString, QString>> edits;
+    static bool                 Edits_Load(const QString& FileName, edits& Edits, QString& Error); // False if the file can not be read as such a file, Error then says why
+    static bool                 Edits_Save(const QString& FileName, const edits& Edits, QString& Error); // An existing file is replaced; false if the file can not be written, Error then says why
+    // Variables in the value of an edit, replaced for each file when the edit is done (%FileName%, %FramePosition%, %FrameCount%)
+    static bool                 Edit_HasVariable(const QString& Value);
+    static QString              Edit_Variables(const QString& Value, const QString& FileName, quint64 FramePosition, quint64 FrameCount); // The value for a file
 
 protected:
     void                        run() override;

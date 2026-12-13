@@ -1928,3 +1928,53 @@ QString GUI_Job::Rules_Check(const QString& Flavor, const QString& Field, const 
     }
     return QString();
 }
+
+//---------------------------------------------------------------------------
+QString GUI_Job::RuleSet_Option(int RuleSet)
+{
+    return RuleSet >= 0 && RuleSet < RuleSet_Max ? FromLocal(::RuleSet_Option((rule_set)RuleSet)) : QString();
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edits_Load(const QString& FileName, edits& Edits, QString& Error)
+{
+    // Keys and values are in the character encoding of the library, as the ones of an edit of the command line
+    Edits.clear();
+    std::vector<std::pair<std::string, std::string>> List;
+    std::string Message;
+    if (!::Edits_Load(ToLocal(FileName), List, Message))
+    {
+        Error = FromLocal(Message);
+        return false;
+    }
+    Edits.reserve(List.size());
+    for (const std::pair<std::string, std::string>& Edit : List)
+        Edits.push_back(std::make_pair(FromLocal(Edit.first), FromLocal(Edit.second)));
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edits_Save(const QString& FileName, const edits& Edits, QString& Error)
+{
+    std::vector<std::pair<std::string, std::string>> List;
+    List.reserve(Edits.size());
+    for (const std::pair<QString, QString>& Edit : Edits)
+        List.push_back(std::make_pair(ToLocal(Edit.first), ToLocal(Edit.second)));
+    std::string Message;
+    if (::Edits_Save(ToLocal(FileName), List, Message))
+        return true;
+    Error = FromLocal(Message);
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edit_HasVariable(const QString& Value)
+{
+    return Value.contains(QLatin1Char('%')) && input_base_uncompressed::Edit_HasVariable(ToLocal(Value));
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Edit_Variables(const QString& Value, const QString& FileName, quint64 FramePosition, quint64 FrameCount)
+{
+    return FromLocal(input_base_uncompressed::Edit_Variables(ToLocal(Value), ToLocal(FileName), FramePosition, FrameCount));
+}

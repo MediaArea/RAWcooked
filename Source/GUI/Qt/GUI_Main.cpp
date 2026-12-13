@@ -878,6 +878,17 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Actions_Analyze, !Busy && !Packages.empty(), Nothing);
     Menu_Enable(Menu_Actions_Command, !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? tr("Select one package: the FFmpeg command is the one of a package") : NoEncode);
 
+    // Reports: a file about the files of a package
+    const std::vector<size_t> Analyzable = Selection(gui_package::Kind_Uncompressed);
+    const QString NoReport = Busy || Packages.empty() ? Nothing : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
+    for (size_t i = 0; i < Menu_Reports_List.size(); i++)
+    {
+        if (i == operation::Report_FrameMd5)
+            Menu_Enable(Menu_Reports_List[i], !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? NoReport : NoEncode); // Written by an encoding
+        else
+            Menu_Enable(Menu_Reports_List[i], !Busy && Analyzable.size() == 1, NoReport);
+    }
+
     // Options, Help
     Menu_Enable(Menu_Options_Preferences, !Busy, Running);
     for (QAction* Action : Menu_Options_Temporary_Rules_List)
@@ -1217,6 +1228,7 @@ QString GUI_Main::Operation_Title(const operation& Operation) const
         case operation::Decode  : return tr("Decoding %1").arg(Name);
         case operation::Check   : return Operation.Output.isEmpty() ? tr("Checking %1").arg(Name) : tr("Checking %1 against the original files").arg(Name);
         case operation::Command : return tr("Preparing the FFmpeg command for %1").arg(Name);
+        case operation::Report  : return tr("Writing the report about %1").arg(Name);
     }
     return Name;
 }
@@ -1299,6 +1311,35 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
             if (!Operation.Output.isEmpty())
                 Arguments << QStringLiteral("-o") << Operation.Output; // The original files, compared with the decoded ones
             break;
+        case operation::Report :
+            // An analysis, as the one which opens the package, with the option of the report
+            Arguments = Options.Arguments(Operation_Analyze);
+            switch (Operation.Which)
+            {
+                case operation::Report_Rules :
+                    // About the rule sets which are shown
+                    for (int RuleSet = 0, RuleSets = Options.RuleSets(); RuleSet < GUI_Job::RuleSets_Count(); RuleSet++)
+                        if (RuleSets & (1 << RuleSet))
+                            Arguments << GUI_Job::RuleSet_Option(RuleSet);
+                    Arguments << QStringLiteral("--rules-report-name") << Operation.Output;
+                    break;
+                case operation::Report_Sequence_Full :
+                    Arguments << QStringLiteral("--sequence-report-full");
+                    Arguments << QStringLiteral("--sequence-report-name") << Operation.Output;
+                    break;
+                case operation::Report_Sequence :
+                    Arguments << QStringLiteral("--sequence-report-name") << Operation.Output;
+                    break;
+                default :
+                    Arguments << QStringLiteral("--metadata-report-name") << Operation.Output;
+            }
+            Arguments << QStringLiteral("--info");
+            if (!Package.IsNotEncodable)
+                Arguments << QStringLiteral("--encode");
+            if (!Package.IsDirectory)
+                Arguments << QStringLiteral("--file");
+            Arguments << Inputs;
+            break;
     }
     return Arguments;
 }
@@ -1350,6 +1391,8 @@ void GUI_Main::Operations_Start()
                 Operation_Current.Output_Time = Info.lastModified();
                 break;
             }
+            case operation::Report  : Job->AnalyzeOnly = true; // Nothing but the report is written
+                                      break;
             default                 : ;
         }
         Job->Ask_Overwrite = [this](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll) { return Job_Ask_Overwrite(FileName, ExtraText, CanApplyToAll, ApplyToAll); };
@@ -1444,6 +1487,14 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
                     Text += tr("%1, %2: %3 => %4").arg(Track.Name, Field.Name, Value(Before), Value(Field)) + QLatin1Char('\n');
                 }
             Text += QStringLiteral("> ") + Log_CommandLine(Operation, Source);
+            break;
+        }
+        case operation::Report :
+        {
+            // Not as a command line, as an analysis: the same command would encode
+            QStringList Arguments = Job->Arguments;
+            Arguments.erase(Arguments.begin() + Arguments.indexOf(QStringLiteral("--info")), Arguments.end());
+            Text += tr("Report about %1, options: %2").arg(Inputs_Text(Package.Inputs), Arguments_Text(Arguments));
             break;
         }
         default :
@@ -1705,6 +1756,7 @@ QString GUI_Main::Operation_Failed(operation::kind Kind)
         case operation::Decode  : return tr("Decoding failed");
         case operation::Check   : return tr("Check failed");
         case operation::Command : return tr("FFmpeg command not available");
+        case operation::Report  : return tr("Report not written");
     }
     return QString();
 }
@@ -1805,13 +1857,13 @@ void GUI_Main::Operation_Finish(const operation& Operation)
     if (Done->ExitCode)
         Result = Done->IsCanceled() || (Done_Refused && Done->Messages_Error.isEmpty()) ? Result_Canceled : Result_Failed;
 
-    // What the job says. The command does not change what the package shows, unless it fails; nor the analysis after a failed edit
+    // What the job says. The command and a report do not change what the package shows, unless they fail; nor the analysis after a failed edit
     if (Result == Result_Failed && !(Operation.Kind == operation::Analyze && Operation.Status_Keep))
     {
         Package.Status = Status_Short(Job_Error(), Package);
         Package.IsError = true;
     }
-    if (Result == Result_Failed || Operation.Kind != operation::Command)
+    if (Result == Result_Failed || (Operation.Kind != operation::Command && Operation.Kind != operation::Report))
     {
         if (Result == Result_Canceled)
             Package.IsError = false;
@@ -1831,6 +1883,7 @@ void GUI_Main::Operation_Finish(const operation& Operation)
         case operation::Command : if (Result == Result_Ok)
                                       Operations_Command = Done->Out.trimmed();
                                   break;
+        case operation::Report  : Report_Finish(Operation, Package, Result); break;
     }
 
     // For the message at the end of the batch, or when the queue of the encodings is empty
@@ -2030,6 +2083,23 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
             Next.FirstLast = false; // All the files: which ones have the new values
             break;
         }
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Report_Finish(const operation& Operation, gui_package&, result Result)
+{
+    if (Result == Result_Ok)
+    {
+        // What the package shows is not changed: the result is the file
+        Operations_Message = tr("Report written: %1").arg(Operation.Output);
+        Log->Add(Operations_Message + QLatin1Char('\n'));
+        return;
+    }
+
+    // A report which is not complete would be read as the one of all the files (a file which had this name was removed before the run)
+    const bool IsRemoved = !QFileInfo::exists(Operation.Output) || QFile::remove(Operation.Output);
+    Operations_Message = Result == Result_Canceled ? tr("Report canceled") : tr("Report not written");
+    Log->Add((IsRemoved ? tr("Report not written: %1") : tr("Report not complete, and it can not be removed: %1")).arg(Operation.Output) + QLatin1Char('\n'));
 }
 
 //---------------------------------------------------------------------------
@@ -2263,9 +2333,9 @@ void GUI_Main::Operations_End()
     const std::vector<size_t> Saved = Close_Saved;
     const bool Saved_Window = Close_Saved_Window;
     QString Message = Operations_Message;
-    if (Operations_Count == 1 && Operation_Current.Kind != operation::Command && Operation_Current.Package < Packages.size())
+    if (Operations_Count == 1 && Operation_Current.Kind != operation::Command && (Operation_Current.Kind != operation::Report || Errors) && Operation_Current.Package < Packages.size())
     {
-        // The command does not change the status
+        // The command and a report do not change the status, unless they fail
         const gui_package& Package = Packages[Operation_Current.Package];
         Message = tr("%1: %2").arg(Package.Name(), Package.Status);
     }

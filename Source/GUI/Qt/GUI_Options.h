@@ -94,6 +94,7 @@ public:
     void                        Value_Temporary_Set(const QString& Name, const QString& Value); // Value for this instance of the program only, never saved
     bool                        Save(); // False if the settings can not be written
     static QString              Settings_FileName();
+    static QString              Templates_Directory(); // Directory of the templates of edits, next to the settings file; it exists once a template is saved
 
     // Arguments for the library, for an operation (options only; actions and inputs are added by the caller)
     QStringList                 Arguments(gui_operation Operation) const;

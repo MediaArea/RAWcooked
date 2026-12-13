@@ -20,6 +20,7 @@ class GUI_Main_Metadata_Tree;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QTreeWidgetItem;
 struct gui_field;
 struct gui_track;
@@ -56,6 +57,7 @@ private:
     // Widgets
     QLineEdit*                  Filter = nullptr;
     QCheckBox*                  Violations = nullptr;   // Only the fields violating the active rule sets are shown
+    QPushButton*                Templates = nullptr;    // Menu of the templates of edits
     QLabel*                     Help = nullptr;
     GUI_Main_Metadata_Tree*     Tree = nullptr;
     friend class GUI_Main_Metadata_Delegate;
@@ -84,11 +86,18 @@ private:
     void                        Item_Track_Update(QTreeWidgetItem* Item); // Texts and marks of a track and of its groups (items of fields are not changed)
 
     // Edition
-    bool                        Field_Edit(QTreeWidgetItem* Item, const QString& Text); // Text typed by the user in the editor
+    bool                        Field_Edit(QTreeWidgetItem* Item, const QString& Text, bool Ask = true); // Text typed by the user in the editor; Ask: what the value alone does not show is confirmed by the user
     void                        Field_Revert(QTreeWidgetItem* Item);
     void                        Track_Revert(QTreeWidgetItem* Item);
     bool                        Field_Copy(QTreeWidgetItem* Item);
     void                        Menu_Show(QTreeWidgetItem* Item, const QPoint& Position);
+
+    // Templates of edits (files of GUI_Templates), for the track of the current item, else for the first track shown
+    QTreeWidgetItem*            Templates_Track() const; // Item of this track, nullptr if no track is shown
+    void                        Templates_Menu(); // Content of the menu of the templates, when it is shown
+    void                        Template_Apply(const QString& Name); // The values of the template become modified values of the fields of the track, after a confirmation
+    void                        Template_Save(); // The modified values of the track are saved as a template, its name is asked
+    void                        Templates_Manage(); // Dialog of the templates
 
     // View
     void                        Filter_Apply();
