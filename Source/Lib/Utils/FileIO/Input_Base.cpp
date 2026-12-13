@@ -302,6 +302,7 @@ void input_base_uncompressed::ParseBuffer_Init()
     FrameHeight = 0;
     FrameOrientation = 0;
     FrameBitDepth = 0;
+    Edit_IsPossible = false;
 }
 
 //---------------------------------------------------------------------------
@@ -310,6 +311,7 @@ void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
     RAWcooked = Parser.RAWcooked;
     Track_FileCount = Parser.Track_FileCount;
     Edits_RuleSets = Parser.Edits_RuleSets;
+    Edits_Only = Parser.Edits_Only;
     RuleExceptions = Parser.RuleExceptions;
     Edits_Rewrite = Parser.Edits_Rewrite;
     CustomRules = Parser.CustomRules;

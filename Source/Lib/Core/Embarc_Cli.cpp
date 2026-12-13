@@ -1445,6 +1445,7 @@ void ApplyChanges(const string& Input, const map<string, file>& Files)
     {
         // The parser needs a file (endianness of the numbers), opened for reading only: nothing is written
         First.reset(new dpx(&First_Errors));
+        First->Edits_Only = true;
         const auto& File = Files.begin()->second;
         if (!input::OpenInput(First_FileMap, File.Path, File.FileSize, nullptr))
             First->Parse(First_FileMap);

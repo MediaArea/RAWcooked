@@ -333,6 +333,8 @@ public:
     };
     edit_moved                  Edit_Moved;
     bool                        Edit_IsDone = false; // The edits were applied to the last parsed file (or it already had the values), whatever the parsing says about its content
+    bool                        Edit_IsPossible = false; // The header of the last parsed file can be edited (the edit may still be refused, e.g. a field after the header), whatever the parsing says about its content
+    bool                        Edits_Only = false; // The files are only edited (no other action needs their content): an issue about the content which does not prevent an edit is not reported; before the parsing of the first file
     static string               Edit_Escape(const string& Value); // Value of an edit with escape sequences (field with metadata_field::Escaped) from a value as it is read
     static bool                 Edit_Unescape(string& Value); // The opposite, with backslash + n (line feed), r (carriage return), t (tab) or backslash; false if a backslash is before another character
     int                         ListEdits();

@@ -803,6 +803,25 @@ static uint64_t Metadata_Unsigned(const uint8_t* Data, unsigned Size, bool IsBig
 }
 
 //---------------------------------------------------------------------------
+// Start of the image data: the lowest plausible value among the offset to image data of the file and the offsets to data of the image elements which are used
+// A value is plausible from the end of the generic header to the end of the file; 0 if no value is plausible (the bytes after the generic header may be image data)
+// Data has at least the generic header
+static uint32_t Data_Start(const uint8_t* Data, uint64_t FileSize, bool IsBigEndian)
+{
+    uint32_t Start = 0;
+    const auto Add = [&](unsigned Offset) {
+        const auto Value = (uint32_t)Metadata_Unsigned(Data + Offset, 4, IsBigEndian);
+        if (Value >= Generic_Size && Value != (uint32_t)-1 && Value <= FileSize && (!Start || Value < Start))
+            Start = Value;
+    };
+    Add(4);
+    const auto ElementCount = ImageElement_Count(Metadata_Unsigned(Data + 770, 2, IsBigEndian));
+    for (unsigned i = 0; i < ElementCount; i++)
+        Add(ImageElement_Offset + ImageElement_Size * i + 28);
+    return Start;
+}
+
+//---------------------------------------------------------------------------
 // Decimal text giving back the same value, with 6 significant digits and more only if needed (the shortest one for usual values)
 // The decimal separator is the one of the numeric locale of the C library, as when the value of an edit is read: user interfaces must keep the "C" numeric locale
 static string Metadata_Float(float Value)
@@ -851,8 +870,8 @@ static string Metadata_UserDefinedData(const uint8_t* Data, size_t Size)
 //---------------------------------------------------------------------------
 void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
 {
-    // Header in the buffer: not after the end of the file or of what is read from it, nor in the image data
-    // Endianness and offset to the image data are read from the buffer, not from what the parsing kept (the file may be rejected, or edited after its parsing)
+    // Header in the buffer: not after the end of the file or of what is read from it, nor in the image data (as for an edit, see Data_Start())
+    // Endianness and offsets to the image data are read from the buffer, not from what the parsing kept (the file may be rejected, or edited after its parsing)
     auto Data = Buffer.Data();
     size_t End = Buffer.Size();
     if (End && FileMap)
@@ -866,9 +885,9 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
     auto UserDefined_IsTooBig = false; // Only its size is given
     if (End)
     {
-        auto OffsetToData = End >= 812 ? (uint32_t)Metadata_Unsigned(Data + 808, 4, File_IsBigEndian) : 0; // The one of the image element else the one of the file, as when parsing
-        if (!OffsetToData || OffsetToData == (uint32_t)-1) // Not set
-            OffsetToData = (uint32_t)Metadata_Unsigned(Data + 4, 4, File_IsBigEndian);
+        auto OffsetToData = End >= Generic_Size ? Data_Start(Data, Buffer.Size(), File_IsBigEndian) : 0;
+        if (!OffsetToData) // Not known, only the generic header is surely header
+            OffsetToData = Generic_Size;
 
         // User defined data: its length is set, with at least the user identification, and it is before the image data and the end of the file
         // Only the generic and industry specific headers may be in the buffer, the user defined data is then read from the file
@@ -1537,18 +1556,26 @@ void dpx::ParseBuffer()
     uint16_t Encoding = Get_X2();
     if (Encoding)
         Unsupported(unsupported::Encoding);
+    // Image data which can not be decoded: an edit depends on the header only, so it is not an error if the files are only edited
+    auto IsUndecodable = false;
+    const auto Undecodable_Image = [&](undecodable::code Code) {
+        if (Edits_Only)
+            IsUndecodable = true;
+        else
+            Undecodable(Code);
+    };
     uint32_t OffsetToData = Get_X4();
     if (!OffsetToData || OffsetToData == (uint32_t)-1)
     {
         // Not set: with only 1 image element its data is at the offset to image data of the file (non-conforming, see ConformanceCheck), if this one is in the file after the generic header
         OffsetToData = OffsetToImageData;
         if (NumberOfElements != 1 || OffsetToData < 1664 || OffsetToData > Buffer.Size())
-            Undecodable(undecodable::OffsetToData);
+            Undecodable_Image(undecodable::OffsetToData);
     }
     else
     {
         if (OffsetToData < 1664 || OffsetToData > Buffer.Size())
-            Undecodable(undecodable::OffsetToData);
+            Undecodable_Image(undecodable::OffsetToData);
         if (OffsetToImageData != OffsetToData)
             Unsupported(unsupported::OffsetToImageData); // FFmpeg specific, it prioritizes OffsetToImageData over OffsetToData. TODO: remove this limitation when future internal encoder is used
     }
@@ -1562,7 +1589,7 @@ void dpx::ParseBuffer()
             || !memcmp(Buffer.Data() + 160, "DIAMANT-Film", 12) // Creator
             || !memcmp(Buffer.Data() + 1556, "Scanity", 7)); // Input device name
 
-    if (IndustryHeaderSize && InputInfo)
+    if (IndustryHeaderSize && InputInfo && (!Edits_Only || Buffer.Size() >= 1944)) // A file ending before is not an error if the files are only edited
     {
         Buffer_Offset = 1724;
         double FrameRate_Film = Get_XF4(); // Frame rate of original (frames/s) 
@@ -1610,8 +1637,12 @@ void dpx::ParseBuffer()
         if (IsAltern && !(DPX_Tested[Flavor].Info.Flags & Altern))
             Unsupported(unsupported::Altern);
     }
-    if (HasErrors())
+    if (HasErrors() || IsUndecodable)
+    {
+        if (!HasBufferOverflow())
+            Edit(); // The header is known
         return;
+    }
     if (Flavor == (decltype(Flavor))-1)
     {
         // Not reported as unsupported if not encoding (e.g. --info), the size of the image data is not known
@@ -1653,11 +1684,11 @@ void dpx::ParseBuffer()
     if (OffsetAfterData > Buffer.Size())
     {
         if (!Actions[Action_AcceptTruncated])
-            Undecodable(undecodable::DataSize);
+            Undecodable_Image(undecodable::DataSize);
     }
 
     // Can we compress?
-    if (!HasErrors())
+    if (!HasErrors() && !IsUndecodable)
         SetSupported();
 
     // Addition settings
@@ -1923,7 +1954,8 @@ void dpx::ConformanceCheck()
 
 //---------------------------------------------------------------------------
 // End of the header in the buffer: not after the end of the file or of what is read from it, nor in the image data, 0 if it is not a DPX file
-// Endianness and offset to the image data are read from the buffer, not from what the parsing kept (the file may be rejected)
+// Start of the image data not known (see Data_Start()): only the generic header is surely header
+// Endianness and offsets to the image data are read from the buffer, not from what the parsing kept (the file may be rejected)
 static size_t Header_End(const buffer_view& Buffer, filemap* FileMap)
 {
     const auto Data = Buffer.Data();
@@ -1937,15 +1969,10 @@ static size_t Header_End(const buffer_view& Buffer, filemap* FileMap)
         File_IsBigEndian = false;
     else
         return 0;
-    const auto Get4 = [&](size_t Offset) {
-        uint32_t Value;
-        memcpy(&Value, Data + Offset, 4);
-        return File_IsBigEndian ? btoh32(Value) : ltoh32(Value);
-    };
-    auto OffsetToData = End >= 812 ? Get4(808) : 0; // The one of the image element else the one of the file, as when parsing
-    if (!OffsetToData || OffsetToData == (uint32_t)-1) // Not set
-        OffsetToData = Get4(4);
-    return min(End, (size_t)OffsetToData);
+    if (End < Generic_Size)
+        return End;
+    const auto Start = Data_Start(Data, Buffer.Size(), File_IsBigEndian);
+    return min(End, (size_t)(Start ? Start : Generic_Size));
 }
 
 //---------------------------------------------------------------------------
@@ -2024,26 +2051,28 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
     };
     const uint64_t File_Size = FileMap->Size();
     Plan.Offset_Old = Get4(4);
-    if (Plan.Offset_Old < Generic_Size || Plan.Offset_Old > File_Size)
-        return Fail(undecodable::EditNotInHeader);
+    const auto Start = Data_Start(Data, File_Size, Plan.IsBigEndian);
+    if (!Start || Start != Plan.Offset_Old)
+        return Fail(undecodable::EditNotInHeader); // The offset to image data of the file is not plausible, or an image element has a plausible offset before it: the end of the header is not sure
+    const auto IsNotBefore = [&](size_t Offset, unsigned Begin) {
+        // Part of the header whose length is in the file, if it is set: it must end before the image data
+        const auto Size = Get4(Offset);
+        return Size && Size != (uint32_t)-1 && (uint64_t)Begin + Size > Plan.Offset_Old;
+    };
+    if (IsNotBefore(28, Generic_Size) || IsNotBefore(32, UserDefined_Offset))
+        return Fail(undecodable::EditNotInHeader); // A part of the header would be handled as image data
     if (Plan.Offset_Old < UserDefined_Offset) {
         if (Plan.Offset_Old > End)
             return Fail(undecodable::EditNotInHeader);
         Plan.Extend = true; // No industry specific header or a part of it only, no user defined header
     }
     else
-        Plan.Extend = false; // Room for the fields, the header is only too short for them in another field (e.g. offset of the image element)
-    const auto ElementCount = ImageElement_Count(Metadata_Unsigned(Data + 770, 2, Plan.IsBigEndian));
-    for (unsigned i = 0; i < ElementCount; i++) {
-        const auto Element_Offset = Get4(ImageElement_Offset + ImageElement_Size * i + 28);
-        if (Element_Offset && Element_Offset != (uint32_t)-1 && Element_Offset < Plan.Offset_Old)
-            return Fail(undecodable::EditNotInHeader); // Image data before the end of the header
-    }
+        Plan.Extend = false; // Room for the fields
     const auto Room = Plan.Extend ? 0 : Plan.Offset_Old - UserDefined_Offset;
     const auto Size_Field = Get4(32);
-    const auto Size_Old = Size_Field != (uint32_t)-1 && Size_Field >= UserDefined_Id_Size && Size_Field <= Room ? Size_Field : 0; // 0 if there is none
-    if ((size_t)UserDefined_Offset + Size_Old > End) {
-        // Only the generic and industry specific headers may be in the buffer
+    const auto Size_Old = Size_Field != (uint32_t)-1 && Size_Field <= Room ? Size_Field : 0; // 0 if there is none
+    if (!Plan.Extend && (size_t)UserDefined_Offset + Size_Old > End) {
+        // Only the generic and industry specific headers may be in the buffer (nothing to read if the file has no user defined header, it may be smaller)
         FileMap->Header_Extend((size_t)UserDefined_Offset + Size_Old);
         Buffer = *FileMap; // The content may be in another buffer, the previous one is no more used whatever the result
         Data = Buffer.Data();
@@ -2053,16 +2082,19 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
     }
 
     // New content, a field which is not edited is kept
+    // User defined header smaller than the user identification: its bytes are the beginning of the user identification, and it keeps its length if nothing is added
     auto& Content = Plan.Content;
     Content.assign(UserDefined_Id_Size, '\0');
     if (HasValue[0])
         memcpy(&Content[0], Values[0].data(), Values[0].size());
     else if (Size_Old)
-        memcpy(&Content[0], Data + UserDefined_Offset, UserDefined_Id_Size);
+        memcpy(&Content[0], Data + UserDefined_Offset, min(Size_Old, UserDefined_Id_Size));
     if (HasValue[1])
         Content += Values[1];
-    else if (Size_Old)
+    else if (Size_Old > UserDefined_Id_Size)
         Content.append((const char*)Data + UserDefined_Offset + UserDefined_Id_Size, Size_Old - UserDefined_Id_Size);
+    if (!HasValue[0] && Size_Old < UserDefined_Id_Size && Content.size() == UserDefined_Id_Size)
+        Content.resize(Size_Old);
     if (Content.find_first_not_of(string("\0\xFF", 2)) == string::npos)
         Content.clear(); // No identification and no data: no user defined header
 
@@ -2082,8 +2114,11 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
         uint32_t Alignment = Plan.Offset_Old & (~Plan.Offset_Old + 1);
         if (Alignment > 4096)
             Alignment = 4096;
+        const auto Offset_New = ((uint64_t)UserDefined_Offset + Content.size() + Alignment - 1) / Alignment * Alignment;
+        if (Offset_New >= (uint32_t)-1)
+            return Fail(undecodable::EditValue); // Not a value of the offset to image data
         Plan.Rewrite = true;
-        Plan.Offset_New = (uint32_t)((UserDefined_Offset + Content.size() + Alignment - 1) / Alignment * Alignment);
+        Plan.Offset_New = (uint32_t)Offset_New;
         Plan.Size_New = Content.empty() ? (Size_Field == (uint32_t)-1 ? Size_Field : 0) : (uint32_t)Content.size();
         Content.resize(Plan.Offset_New - UserDefined_Offset); // Padding, not in the size of the user defined header
     }
@@ -2159,37 +2194,45 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     const auto Image_Size = File_Size - Plan.Offset_Old;
     const auto Delta = (int64_t)Plan.Offset_New - (int64_t)Plan.Offset_Old;
     vector<uint8_t> Header(Plan.Offset_New);
+    const auto Length = [&](size_t Offset, size_t Size_Min, uint32_t Value) {
+        const auto Old = (uint32_t)Metadata_Unsigned(Header.data() + Offset, 4, Plan.IsBigEndian);
+        if (Old == (uint32_t)-1 || Old < Size_Min)
+            Put4(Header.data() + Offset, Value);
+    };
     if (Plan.Extend) {
         // Standard header: the missing part has the values "not set" of the standard
         memcpy(Header.data(), Buffer.Data(), Plan.Offset_Old);
         memset(Header.data() + Plan.Offset_Old, 0xFF, UserDefined_Offset - Plan.Offset_Old);
-        const auto Length = [&](size_t Offset, uint32_t Value) {
-            const auto Old = (uint32_t)Metadata_Unsigned(Header.data() + Offset, 4, Plan.IsBigEndian);
-            if (Old == (uint32_t)-1 || Old < Value)
-                Put4(Header.data() + Offset, Value);
-        };
-        Length(24, Generic_Size);
-        Length(28, UserDefined_Offset - Generic_Size);
+        Length(24, Generic_Size, Generic_Size);
+        Length(28, UserDefined_Offset - Generic_Size, UserDefined_Offset - Generic_Size);
     }
     else
         memcpy(Header.data(), Buffer.Data(), UserDefined_Offset);
-    for (const auto& Field : Plan.Fields)
+    size_t Industry_End = 0; // End of the edited fields of the industry specific header, its length covers them as when the fields are written in the file
+    for (const auto& Field : Plan.Fields) {
         memcpy(Header.data() + Field.first, Field.second->Data(), Field.second->Size());
+        if (Field.first >= Generic_Size)
+            Industry_End = max(Industry_End, Field.first + Field.second->Size());
+    }
+    if (Industry_End)
+        Length(28, Industry_End - Generic_Size, UserDefined_Offset - Generic_Size);
     if (!Plan.Content.empty())
         memcpy(Header.data() + UserDefined_Offset, Plan.Content.data(), Plan.Content.size());
-    const auto Shift4 = [&](size_t Offset, bool IsOffset) {
-        // Offsets to the image data and size of the file, if they are set
+    const auto Shift4 = [&](size_t Offset) {
+        // Size of the file and offsets to data of the image elements: moved as the image data, 0 if the new value does not fit in the field (all bits set may be read as a value)
+        // Kept if not set or before the image data (not a place in the image data, the value is wrong)
         const auto Value = (uint32_t)Metadata_Unsigned(Header.data() + Offset, 4, Plan.IsBigEndian);
+        if (Value == (uint32_t)-1 || Value < Plan.Offset_Old)
+            return;
         const auto Value_New = (int64_t)Value + Delta;
-        if (Value != (uint32_t)-1 && (!IsOffset || Value >= Plan.Offset_Old) && Value_New >= 0 && Value_New < (int64_t)(uint32_t)-1)
-            Put4(Header.data() + Offset, (uint32_t)Value_New);
+        Put4(Header.data() + Offset, Value_New < (int64_t)(uint32_t)-1 ? (uint32_t)Value_New : 0);
     };
-    Shift4(4, true);
-    Shift4(16, false);
+    Put4(Header.data() + 4, Plan.Offset_New);
+    Shift4(16);
     Put4(Header.data() + 32, Plan.Size_New);
     const auto ElementCount = ImageElement_Count(Metadata_Unsigned(Header.data() + 770, 2, Plan.IsBigEndian));
     for (unsigned i = 0; i < ElementCount; i++)
-        Shift4(ImageElement_Offset + ImageElement_Size * i + 28, true);
+        Shift4(ImageElement_Offset + ImageElement_Size * i + 28);
 
     // Image data from the memory map of the file if there is one, else from another one
     filemap Source;
@@ -2351,6 +2394,7 @@ void dpx::Edit()
 {
     Edit_Moved = {};
     Edit_IsDone = false;
+    Edit_IsPossible = true;
     if (Edits.empty() && Edits_Variable.empty() && Edits_UserDefined.empty())
         return;
 

@@ -773,9 +773,12 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     FormatPath(SingleFile.FileName);
     SingleFile.FilePath = Name;
     SingleFile.FileMetadata = FileMetadata;
+    SingleFile.Edits_Only = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !Global.Actions[Action_Info]; // Whether the content can be decoded does not matter
 
     // Parse
-    if (Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]))
+    const auto IsNotParsed = Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]);
+    const auto FirstFile_HasIssue = IsNotParsed && Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && SingleFile.HasErrors() && SingleFile.Edit_IsPossible; // Issue about the content of the first file only: the files are edited, the run still fails
+    if (IsNotParsed && !FirstFile_HasIssue)
     {
         if (Core.Reports && SingleFile.IsDetected() && SingleFile.ParserCode < Uncompressed_Max)
         {
@@ -948,6 +951,8 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     if (RemovedFiles.empty())
     {
         if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile, 1)) // Edits may be for one track only, the other tracks are not edited
+            return true;
+        if (FirstFile_HasIssue)
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
         Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap);
