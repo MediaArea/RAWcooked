@@ -496,11 +496,23 @@ void matroska::ParseBuffer()
             Size = 0;
             BiggerSize();
         }
+        Element_IsTruncated = false;
         if (Size <= Levels[Level - 1].Offset_End - Buffer_Offset)
             Levels[Level].Offset_End = Buffer_Offset + Size;
         else if (UnknownSize(Name, Size))
             break; // Problem, we stop
+        else
+            Element_IsTruncated = true;
         call Call = (this->*Levels[Level - 1].SubElements)(Name);
+        if (Element_IsTruncated && Levels[Level].SubElements == &matroska::SubElements_Void && Call != &matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_InData)
+        {
+            // Value or data not complete (e.g. the first bytes of a name, of a time or of a frame): not used, a partial value would be used as a
+            // valid one (e.g. a directory created with a part of its name or with wrong permissions); the content of an attachment is an exception,
+            // its available part is written
+            if (Size == (uint64_t)-1)
+                BiggerSize(); // Unknown size, not valid for an element without sub-elements
+            Call = &matroska::Void;
+        }
         if (Call != &matroska::Segment_Cluster && Call != &matroska::Segment_Cluster_Timestamp && Call != &matroska::Segment_Cluster_SimpleBlock && Call != &matroska::Segment_Cluster_BlockGroup && Call != &matroska::Segment_Cluster_BlockGroup_Block && Call != &matroska::Void)
             Output_Wait(); // Only blocks are parsed during the output of a frame in another thread
         IsList = false;
@@ -792,7 +804,9 @@ void matroska::Segment_Attachments_AttachedFile_FileData()
         return;
     }
 
-    // Test if it is hash file
+    // Test if it is hash file, not if its content is not complete (the error is reported, the available part is written), the hashes of a part
+    // of a hash file would be used as valid ones
+    if (!Element_IsTruncated)
     //if (!Hashes) // If hashes are provided from elsewhere, they were already tests, not doing the test twice. TODO: test is removed because we need to know if hte file is an hash for older versions, in the future it should be set back for performance
     {
         hashsum HashSum;
@@ -933,9 +947,13 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Fil
 void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_InData()
 {
     buffer Output;
-    Uncompress(Output); // TODO: avoid new/delete
+    auto IsNotReadable = Uncompress(Output); // TODO: avoid new/delete
+    if (Element_IsTruncated && IsNotReadable)
+        return; // Compressed content not complete (the error is reported), nothing readable
 
-    // Test if it is hash file
+    // Test if it is hash file, not if its content is not complete (the error is reported, the available part is written), the hashes of a part
+    // of a hash file would be used as valid ones
+    if (!Element_IsTruncated)
     //if (!Hashes) // If hashes are provided from elsewhere, they were already tests, not doing the test twice. TODO: test is removed because we need to know if hte file is an hash for older versions, in the future it should be set back for performance
     {
         hashsum HashSum;
@@ -1733,15 +1751,15 @@ bool track_info::ParseDecodedFrame(const buffer& BeforeData, const buffer& After
 }
 
 //---------------------------------------------------------------------------
-void matroska::Uncompress(buffer& Output)
+bool matroska::Uncompress(buffer& Output)
 {
     // Same bounded reader as the reversibility data (no allocation above the maximal deflate ratio, no exception), empty if not readable
     if (Buffer_Offset > Levels[Level].Offset_End || Levels[Level].Offset_End > Buffer.Size())
     {
         Output.Clear();
-        return;
+        return true;
     }
-    UncompressBounded(Buffer.Data() + Buffer_Offset, (size_t)(Levels[Level].Offset_End - Buffer_Offset), Output);
+    return UncompressBounded(Buffer.Data() + Buffer_Offset, (size_t)(Levels[Level].Offset_End - Buffer_Offset), Output);
 }
 
 //---------------------------------------------------------------------------
