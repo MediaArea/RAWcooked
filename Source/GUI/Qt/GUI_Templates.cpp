@@ -11,6 +11,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -159,6 +160,9 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     Names->setObjectName(QStringLiteral("Names"));
     New = new QPushButton(tr("&New..."), this);
     Delete = new QPushButton(tr("&Delete"), this);
+    Import = new QPushButton(tr("&Import..."), this);
+    Import->setToolTip(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file"));
+    connect(Import, &QPushButton::clicked, this, &GUI_Templates::OnImport);
     connect(Names, &QListWidget::currentRowChanged, this, [this]()
     {
         if (!Updating)
@@ -206,13 +210,14 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     QPushButton* Close = Buttons->addButton(tr("&Close"), QDialogButtonBox::RejectRole);
     Close->setAutoDefault(false); // The Enter key is for the name and the values
     connect(Buttons, &QDialogButtonBox::rejected, this, &GUI_Templates::reject);
-    for (QPushButton* Button : { New, Delete, Rename, Add, Remove })
+    for (QPushButton* Button : { New, Delete, Import, Rename, Add, Remove })
         Button->setAutoDefault(false);
 
     // Layout
     QHBoxLayout* Names_Buttons = new QHBoxLayout();
     Names_Buttons->addWidget(New);
     Names_Buttons->addWidget(Delete);
+    Names_Buttons->addWidget(Import);
     Names_Buttons->addStretch();
     QVBoxLayout* Left = new QVBoxLayout();
     Left->addWidget(new QLabel(tr("Templates:"), this));
@@ -327,6 +332,30 @@ void GUI_Templates::OnNew()
         return;
     QString Error;
     if (!Save(Name_New, GUI_Job::edits(), Error))
+        Message_Show(this, tr("The template %1 can not be saved.").arg(Name_New), Error);
+    Names_Fill(Name_New);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Templates::OnImport()
+{
+    const QString Source = QFileDialog::getOpenFileName(this, tr("RAWcooked - Import a template"), QString(), tr("Files of edits (*.json *.txt);;All files (*)"));
+    if (Source.isEmpty())
+        return;
+
+    // As the command line reads it (--edit-file): the names of columns of embARC are replaced by the names of the fields
+    GUI_Job::edits Edits_New;
+    QString Error;
+    if (!GUI_Job::Edits_Load(Source, Edits_New, Error))
+    {
+        Message_Show(this, tr("The file %1 can not be imported.").arg(QDir::toNativeSeparators(Source)), Error);
+        return;
+    }
+
+    const QString Name_New = Name_Ask(this, tr("RAWcooked - Import a template"), QFileInfo(Source).completeBaseName().left(Name_Size_Max), true);
+    if (Name_New.isEmpty())
+        return;
+    if (!Save(Name_New, Edits_New, Error))
         Message_Show(this, tr("The template %1 can not be saved.").arg(Name_New), Error);
     Names_Fill(Name_New);
 }

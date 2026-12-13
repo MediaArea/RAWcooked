@@ -365,6 +365,8 @@ With the --rules-... options, a value violating a rule of these rule sets is ref
 .B --edit-file \fIvalue\fR
 Same with the edits of the text file \fIvalue\fR: a key=value line per edit, lines beginning with # and empty lines are ignored (UTF-8).
 .br
+A JSON file of changes of embARC is also accepted, e.g. {"CREATOR": "US, Library", "PROJECT_NAME": ""} each name is the name of a column of embARC or a key.
+.br
 Can be used several times, an edit of a later file or of --edit replaces the one of a file having the same key.
 .TP
 .B --hash

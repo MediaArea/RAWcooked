@@ -10,8 +10,11 @@
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -27,5 +30,12 @@ enum class embarc_column : uint8_t
     Field,
 };
 embarc_column Embarc_Column(const string& Column, string& FieldName, bool* IsEditable = nullptr); // IsEditable (if not null): if embARC edits the column
+
+//---------------------------------------------------------------------------
+// Edits of a file of changes of embARC (-applyChangesFromJSON): a JSON object with a text per column, e.g. {"CREATOR": "US, Library", "PROJECT_NAME": ""}
+// The edits are the ones of an --edit option each (name of field, value); a name which is not a column of embARC is kept, as a name of field
+bool Embarc_Edits_IsJson(const char* Data, size_t Size); // The content begins as a JSON object (after a BOM and spaces)
+bool Embarc_Edits_Parse(const char* Data, size_t Size, vector<pair<string, string>>& Edits, string& Error); // False if the content is not such JSON object, Error is then the message (with the place of a syntax error) and Edits is empty
+bool Embarc_Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error); // Same with the content of a file
 
 #endif

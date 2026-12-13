@@ -35,6 +35,7 @@
 #endif
 #include "Lib/Core/Global.h"
 #include "Lib/Core/Core.h"
+#include "Lib/Core/Embarc.h"
 #include "Lib/Core/Help.h"
 #include "Lib/CoDec/FFmpeg_Library.h"
 //---------------------------------------------------------------------------
@@ -512,6 +513,16 @@ bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, str
     }
     const auto Data = (const char*)FileMap.Data();
     const auto Size = FileMap.Size();
+    if (Embarc_Edits_IsJson(Data, Size))
+    {
+        // File of changes of embARC
+        if (!Embarc_Edits_Parse(Data, Size, Edits, Error))
+        {
+            Error = "file '" + FileName + "', " + Error;
+            return false;
+        }
+        return true;
+    }
     size_t Pos = Size >= 3 && !memcmp(Data, "\xEF\xBB\xBF", 3) ? 3 : 0; // BOM
     for (size_t Line = 1; Pos < Size; Line++)
     {

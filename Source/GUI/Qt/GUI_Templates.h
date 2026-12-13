@@ -58,6 +58,7 @@ private:
     QListWidget*                Names;          // The templates
     QPushButton*                New;
     QPushButton*                Delete;
+    QPushButton*                Import;
     QLineEdit*                  Name;           // Name of the selected template
     QPushButton*                Rename;
     QTableWidget*               Rows;           // Its edits: field, value
@@ -76,6 +77,7 @@ private:
     void                        Buttons_Update();
     void                        OnNew();
     void                        OnDelete();
+    void                        OnImport(); // New template from a file of edits, also the JSON files of changes of embARC
     void                        OnRename();
     void                        OnAdd();
     void                        OnRemove();

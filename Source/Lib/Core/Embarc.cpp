@@ -6,6 +6,8 @@
 
 //---------------------------------------------------------------------------
 #include "Lib/Core/Embarc.h"
+#include "Lib/Utils/FileIO/FileIO.h"
+#include "Lib/Utils/Json/Json.h"
 #include <cstring>
 //---------------------------------------------------------------------------
 
@@ -151,4 +153,71 @@ embarc_column Embarc_Column(const string& Column, string& FieldName, bool* IsEdi
             return embarc_column::Field;
         }
     return embarc_column::Unknown;
+}
+
+//---------------------------------------------------------------------------
+bool Embarc_Edits_IsJson(const char* Data, size_t Size)
+{
+    size_t Pos = Size >= 3 && !memcmp(Data, "\xEF\xBB\xBF", 3) ? 3 : 0; // BOM
+    while (Pos < Size && (Data[Pos] == ' ' || Data[Pos] == '\t' || Data[Pos] == '\r' || Data[Pos] == '\n'))
+        Pos++;
+    return Pos < Size && Data[Pos] == '{';
+}
+
+//---------------------------------------------------------------------------
+bool Embarc_Edits_Parse(const char* Data, size_t Size, vector<pair<string, string>>& Edits, string& Error)
+{
+    Edits.clear();
+    Error.clear();
+    json_value Root;
+    if (!Json_Parse(Data, Size, Root, Error))
+        return false;
+    if (Root.Type != json_value::Object)
+    {
+        Error = "JSON object expected";
+        return false;
+    }
+    for (const auto& Member : Root.Members)
+    {
+        // embARC accepts texts only, also for the numbers
+        if (Member.second.Type != json_value::String)
+        {
+            Edits.clear();
+            Error = "value of \"" + Member.first + "\" is not a text";
+            return false;
+        }
+        string FieldName;
+        switch (Embarc_Column(Member.first, FieldName))
+        {
+            case embarc_column::Field:
+                break;
+            case embarc_column::NotSupported:
+                Edits.clear();
+                Error = "column \"" + Member.first + "\" is not supported";
+                return false;
+            default:
+                FieldName = Member.first; // Checked as the key of any edit
+        }
+        Edits.emplace_back(FieldName, Member.second.Text);
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool Embarc_Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error)
+{
+    Edits.clear();
+    Error.clear();
+    filemap FileMap;
+    if (FileMap.Open_ReadMode(FileName))
+    {
+        Error = "file '" + FileName + "' can not be read";
+        return false;
+    }
+    if (!Embarc_Edits_Parse((const char*)FileMap.Data(), FileMap.Size(), Edits, Error))
+    {
+        Error = "file '" + FileName + "', " + Error;
+        return false;
+    }
+    return true;
 }

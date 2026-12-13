@@ -206,7 +206,7 @@ private:
 // File of edits (--edit-file, template of values): a "key=value" line per edit (key as for --edit, spaces around the key are ignored, the value is the rest of the line),
 // lines beginning with # and empty lines are ignored, UTF-8 with or without BOM, LF or CRLF line ends
 // Edits are in the order of the file, keys and values are the bytes of the file (UTF-8)
-bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error); // False if the file can not be read or if a line is not in the key=value form, Error is then the message and Edits is empty
+bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error); // False if the file can not be read or if a line is not in the key=value form, Error is then the message and Edits is empty; a JSON file of changes of embARC is also read (see Embarc_Edits_Parse())
 bool Edits_Save(const string& FileName, const vector<pair<string, string>>& Edits, string& Error); // An existing file is replaced; false if the file can not be written or if an edit can not be in such file (line end in it, key empty, with = or beginning with #), Error is then the message
 
 #endif
