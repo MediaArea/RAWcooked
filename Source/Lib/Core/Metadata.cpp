@@ -168,6 +168,119 @@ void metadata::Finish()
 }
 
 //---------------------------------------------------------------------------
+void metadata_rules::Init(vector<metadata_rule>&& Rules, const vector<metadata_field>& Fields, rule_sets RuleSets)
+{
+    Rules_Value.clear();
+    Rules_Value.resize(Rules.size());
+    for (size_t i = 0; i < Rules.size(); i++)
+    {
+        Rules_Value[i].Info = Rules[i];
+        Rules_Value[i].Field = Rules[i].Field < Fields.size() ? Fields[Rules[i].Field] : metadata_field();
+    }
+    Ranges.clear();
+    Ranges.resize(Rules.size());
+    Checked.clear();
+    RuleSets_Value = RuleSets;
+    FileCount_Value = 0;
+    for (auto& Count : FileCount_RuleSet)
+        Count = 0;
+}
+
+//---------------------------------------------------------------------------
+bool metadata_rules::Ranges_Add(ranges& List, uint64_t Index)
+{
+    // Ranges before and after the file
+    auto Next = List.upper_bound(Index);
+    if (Next != List.begin())
+    {
+        auto Previous = Next;
+        --Previous;
+        if (Previous->second > Index)
+            return false; // Already there
+        if (Previous->second == Index)
+        {
+            // The file extends the range it follows, no more file missing before the next range
+            Previous->second++;
+            if (Next != List.end() && Next->first == Previous->second)
+            {
+                Previous->second = Next->second;
+                List.erase(Next);
+            }
+            return true;
+        }
+    }
+
+    // The file is before the next range, else it is a new range
+    auto End = Index + 1;
+    if (Next != List.end() && Next->first == End)
+    {
+        End = Next->second;
+        Next = List.erase(Next);
+    }
+    List.emplace_hint(Next, Index, End);
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void metadata_rules::Add(uint64_t Index, const vector<uint16_t>& Violations)
+{
+    lock_guard<mutex> Lock(Mutex);
+
+    if (!Ranges_Add(Checked, Index))
+        return; // The file at this position is already there
+    FileCount_Value++;
+
+    rule_sets RuleSets = 0;
+    for (const auto Violation : Violations)
+    {
+        if (Violation >= Rules_Value.size())
+            continue;
+        auto& Rule = Rules_Value[Violation];
+        Ranges_Add(Ranges[Violation], Index);
+        Rule.FileCount++;
+        if (Rule.Info.RuleSet < RuleSet_Max && !(RuleSets & (1 << Rule.Info.RuleSet)))
+        {
+            RuleSets |= (rule_sets)(1 << Rule.Info.RuleSet);
+            FileCount_RuleSet[Rule.Info.RuleSet]++; // A file is counted once per rule set
+        }
+    }
+}
+
+//---------------------------------------------------------------------------
+void metadata_rules::Finish()
+{
+    lock_guard<mutex> Lock(Mutex);
+
+    for (size_t i = 0; i < Rules_Value.size(); i++)
+    {
+        auto& Files = Rules_Value[i].Files;
+        Files.clear();
+        Files.reserve(Ranges[i].size());
+        for (const auto& Range : Ranges[i])
+            Files.push_back({ Range.first, Range.second });
+        Ranges[i].clear();
+    }
+    Checked.clear();
+}
+
+//---------------------------------------------------------------------------
+bool metadata_rules::Contains(const vector<range>& Files, uint64_t Index)
+{
+    // First range ending after the file
+    size_t Begin = 0;
+    auto End = Files.size();
+    while (Begin < End)
+    {
+        const auto Middle = Begin + (End - Begin) / 2;
+        if (Files[Middle].End <= Index)
+            Begin = Middle + 1;
+        else
+            End = Middle;
+    }
+    return Begin < Files.size() && Files[Begin].Begin <= Index;
+}
+
+//---------------------------------------------------------------------------
 void metadata::Merge(range& Range, range& Next)
 {
     for (size_t i = 0; i < Fields_Value.size(); i++)

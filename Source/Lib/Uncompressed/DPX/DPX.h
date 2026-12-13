@@ -98,6 +98,12 @@ private:
     void                        ListMetadataParser(vector<metadata_field>& Fields);
     void                        GetMetadataParser(vector<string>& Values, vector<bool>* Missing);
 
+    // Rules
+    void                        ListRulesParser(vector<metadata_rule>& Rules, size_t Fields_Offset);
+    void                        CheckRulesParser(const vector<string>& Values, size_t Fields_Offset, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations);
+    bool                        CheckRuleParser(const string& Name, const string& Value, rule_sets RuleSets, size_t Fields_Offset, metadata_rule& Rule, const rule_file* File);
+    string                      ListRulesParser_Help();
+
     // Comparison
     uint8_t*                    HeaderCopy = NULL;
     uint64_t                    HeaderCopy_Info; // 0-11: buffer size - 1, 12: ignore offsets to data image 

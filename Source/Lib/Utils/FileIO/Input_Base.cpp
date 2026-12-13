@@ -406,6 +406,9 @@ int input_base_uncompressed::ListEdits()
 }
 
 //---------------------------------------------------------------------------
+static const size_t Metadata_Common_Count = 4; // Fields common to all formats, before the ones of the parser
+
+//---------------------------------------------------------------------------
 void input_base_uncompressed::ListMetadata(vector<metadata_field>& Fields)
 {
     // Common to all formats
@@ -416,6 +419,72 @@ void input_base_uncompressed::ListMetadata(vector<metadata_field>& Fields)
     Fields.push_back({ "Format", "Bit depth", nullptr, metadata_field::Unsigned, 0, 0 });
 
     ListMetadataParser(Fields);
+}
+
+//---------------------------------------------------------------------------
+static const char* const RuleSet_Names[] =
+{
+    "SMPTE-C",
+    "FADGI-SR",
+    "FADGI-R",
+    "FADGI-O",
+};
+static_assert(RuleSet_Max == sizeof(RuleSet_Names) / sizeof(const char*), IncoherencyMessage);
+static const char* const RuleSet_Options[] =
+{
+    "--rules-smpte-c",
+    "--rules-fadgi-sr",
+    "--rules-fadgi-r",
+    "--rules-fadgi-o",
+};
+static_assert(RuleSet_Max == sizeof(RuleSet_Options) / sizeof(const char*), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+const char* RuleSet_Name(rule_set RuleSet)
+{
+    return RuleSet < RuleSet_Max ? RuleSet_Names[RuleSet] : "";
+}
+
+//---------------------------------------------------------------------------
+const char* RuleSet_Option(rule_set RuleSet)
+{
+    return RuleSet < RuleSet_Max ? RuleSet_Options[RuleSet] : "";
+}
+
+//---------------------------------------------------------------------------
+rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value)
+{
+    // Each rule set activates the previous one
+    if (Value)
+        return (rule_sets)(RuleSets | (((rule_sets)1 << (RuleSet + 1)) - 1));
+    return (rule_sets)(RuleSets & (((rule_sets)1 << RuleSet) - 1));
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::ListRules(vector<metadata_rule>& Rules)
+{
+    Rules.clear();
+    ListRulesParser(Rules, Metadata_Common_Count);
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations)
+{
+    Violations.clear();
+    CheckRulesParser(Values, Metadata_Common_Count, File, RuleSets, Violations);
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
+{
+    return CheckRuleParser(Name, Value, RuleSets, Metadata_Common_Count, Rule, File);
+}
+
+//---------------------------------------------------------------------------
+int input_base_uncompressed::ListRules_Help()
+{
+    cout << ListRulesParser_Help();
+    return 0;
 }
 
 //---------------------------------------------------------------------------

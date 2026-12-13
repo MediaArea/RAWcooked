@@ -22,6 +22,7 @@ using namespace std;
 
 //---------------------------------------------------------------------------
 struct parse_info;
+struct track_analysis;
 
 //---------------------------------------------------------------------------
 class core
@@ -46,8 +47,8 @@ private:
 
     // Parsing of the inputs
     bool                        ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding = false);
-    bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, metadata* Metadata);
-    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, metadata* Metadata);
+    bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis);
+    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis);
     int                         ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos);
     int                         ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName);
     int                         ParseFile(size_t Files_Pos);
@@ -56,5 +57,11 @@ private:
 
 //---------------------------------------------------------------------------
 int Help_Edit(); // List of the edit keys of all formats (used by the command line management)
+int Help_Rules(); // List of the rules about the metadata of all formats, per rule set (used by the command line management)
+
+//---------------------------------------------------------------------------
+// True if this value of a field (name as for an edit) of a format violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set)
+// No file is needed (e.g. value of an edit, of a template, or typed in a user interface); rules about the file (its name, its size) are checked only with what is known in File
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr);
 
 #endif

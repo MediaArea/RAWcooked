@@ -887,6 +887,413 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
 }
 
 //---------------------------------------------------------------------------
+// Checks common to the conformance check and to the rules
+static bool NumberOfElements_IsValid(uint64_t Value)
+{
+    return Value && Value <= ImageElement_Max;
+}
+static bool Packing_IsValid(uint64_t Value)
+{
+    return Value <= (uint64_t)packing::FilledB;
+}
+static bool TotalImageFileSize_IsValid(uint64_t Value, uint64_t FileSize)
+{
+    return Value == FileSize;
+}
+
+//---------------------------------------------------------------------------
+// Rules
+enum rule_kind : uint8_t
+{
+    Rule_Magic,             // SDPX or XPDS
+    Rule_Set,               // Number which is set
+    Rule_Range,             // Number from Min to Max
+    Rule_NumberOfElements,
+    Rule_BitDepth,
+    Rule_Packing,
+    Rule_Version,           // V or v, a digit from 1 to 9, a dot, a digit
+    Rule_FileSize,          // Size of the file, if the size is known and the field is set
+    Rule_FileName,          // Name of the file, if the name is known
+    Rule_Ascii,             // No byte after 127
+    Rule_Required,          // Not empty without its spaces
+    Rule_DateTime,          // ISO 8601
+    Rule_Creator,           // Letters, a comma, a space, then anything
+    Rule_ProjectName,       // An identifier, or items "identifier, type, comment" separated by "; ", if not empty
+    Rule_UserId,            // With "FADGI process history", whatever the case
+    Rule_UserData,          // Not empty, each line which is not empty starts with "O="
+};
+
+struct rule_list {
+    unsigned    Offset;     // Of the field in EditList, a rule about a field of the first image element is for each image element of the file
+    rule_set    RuleSet;
+    rule_kind   Kind;
+    unsigned    Min;
+    unsigned    Max;
+    const char* Message;    // What is expected
+};
+static const char* const Rule_Message_Value = "value expected";
+static const char* const Rule_Message_Ascii = "ASCII characters expected";
+static const char* const Rule_Message_DateTime = "ISO 8601 date and time expected (e.g. 2001-12-31T23:59:59Z)";
+static const rule_list RuleList[] = {
+    // SMPTE-C
+    {    0, RuleSet_SMPTE_C,  Rule_Magic,            0,   0, "SDPX or XPDS expected" },
+    {    4, RuleSet_SMPTE_C,  Rule_Set,              0,   0, Rule_Message_Value },
+    {    8, RuleSet_SMPTE_C,  Rule_Version,          0,   0, "V1.0 or V2.0 expected" },
+    {   16, RuleSet_SMPTE_C,  Rule_Set,              0,   0, Rule_Message_Value },
+    {   16, RuleSet_SMPTE_C,  Rule_FileSize,         0,   0, "size of the file expected" },
+    {  768, RuleSet_SMPTE_C,  Rule_Range,            0,   7, "0 to 7 expected" },
+    {  770, RuleSet_SMPTE_C,  Rule_NumberOfElements, 0,   0, "1 to 8 expected" },
+    {  772, RuleSet_SMPTE_C,  Rule_Set,              0,   0, Rule_Message_Value },
+    {  776, RuleSet_SMPTE_C,  Rule_Set,              0,   0, Rule_Message_Value },
+    {  780, RuleSet_SMPTE_C,  Rule_Range,            0,   1, "0 or 1 expected" },
+    {  800, RuleSet_SMPTE_C,  Rule_Range,            0, 156, "0 to 156 expected" },
+    {  801, RuleSet_SMPTE_C,  Rule_Range,            0,  13, "0 to 13 expected" },
+    {  802, RuleSet_SMPTE_C,  Rule_Range,            0,  13, "0 to 13 expected" },
+    {  803, RuleSet_SMPTE_C,  Rule_BitDepth,         0,   0, "1, 8, 10, 12, 16, 32 or 64 expected" },
+    {  804, RuleSet_SMPTE_C,  Rule_Packing,          0,   0, "0, 1 or 2 expected" },
+    {  806, RuleSet_SMPTE_C,  Rule_Range,            0,   1, "0 or 1 expected" },
+    {  808, RuleSet_SMPTE_C,  Rule_Set,              0,   0, Rule_Message_Value },
+
+    // FADGI-SR
+    {   36, RuleSet_FADGI_SR, Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    {   36, RuleSet_FADGI_SR, Rule_FileName,         0,   0, "name of the file expected" },
+    {  136, RuleSet_FADGI_SR, Rule_DateTime,         0,   0, Rule_Message_DateTime },
+    {  160, RuleSet_FADGI_SR, Rule_Creator,          0,   0, "country code, comma, space and name of the entity expected (e.g. US, Library of Congress)" },
+    {  260, RuleSet_FADGI_SR, Rule_Required,         0,   0, Rule_Message_Value },
+    {  260, RuleSet_FADGI_SR, Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    {  260, RuleSet_FADGI_SR, Rule_ProjectName,      0,   0, "an identifier, or \"identifier, type, comment\" items separated by \"; \", expected" },
+
+    // FADGI-R
+    {  460, RuleSet_FADGI_R,  Rule_Required,         0,   0, Rule_Message_Value },
+    {  460, RuleSet_FADGI_R,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 1532, RuleSet_FADGI_R,  Rule_DateTime,         0,   0, Rule_Message_DateTime },
+    { 1556, RuleSet_FADGI_R,  Rule_Required,         0,   0, Rule_Message_Value },
+    { 1556, RuleSet_FADGI_R,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 1588, RuleSet_FADGI_R,  Rule_Required,         0,   0, Rule_Message_Value },
+    { 1588, RuleSet_FADGI_R,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 1712, RuleSet_FADGI_R,  Rule_Set,              0,   0, Rule_Message_Value },
+    { 1716, RuleSet_FADGI_R,  Rule_Set,              0,   0, Rule_Message_Value },
+
+    // FADGI-O
+    {   32, RuleSet_FADGI_O,  Rule_Set,              0,   0, Rule_Message_Value },
+    { 1664, RuleSet_FADGI_O,  Rule_Required,         0,   0, Rule_Message_Value },
+    { 1664, RuleSet_FADGI_O,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 1666, RuleSet_FADGI_O,  Rule_Required,         0,   0, Rule_Message_Value },
+    { 1666, RuleSet_FADGI_O,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 2048, RuleSet_FADGI_O,  Rule_Ascii,            0,   0, Rule_Message_Ascii },
+    { 2048, RuleSet_FADGI_O,  Rule_UserId,           0,   0, "\"FADGI process history\" expected" },
+    { 2080, RuleSet_FADGI_O,  Rule_UserData,         0,   0, "lines starting with \"O=\" expected" },
+};
+
+//---------------------------------------------------------------------------
+// Rules per field of EditList, sorted by rule set then by field (a rule about a field of the first image element is there for each image element)
+struct rule_item
+{
+    uint16_t            Field;      // Position in EditList
+    uint8_t             Element;    // Image element having the field, 0 if none
+    const rule_list*    Info;
+};
+struct rule_items
+{
+    vector<rule_item>   Items;
+    size_t              NumberOfElements_Field = 0; // Position in EditList
+
+    rule_items()
+    {
+        for (uint8_t RuleSet = 0; RuleSet < RuleSet_Max; RuleSet++)
+            for (size_t Field = 0; Field < sizeof(EditList) / sizeof(EditList[0]); Field++)
+            {
+                auto Offset = EditList[Field].Offset;
+                const auto Element = EditList_ImageElement(Offset);
+                if (Element)
+                    Offset = ImageElement_Offset + (Offset - ImageElement_Offset) % ImageElement_Size; // As the field of the first image element
+                for (const auto& Rule : RuleList)
+                    if (Rule.RuleSet == RuleSet && Rule.Offset == Offset)
+                        Items.push_back({ (uint16_t)Field, (uint8_t)Element, &Rule });
+            }
+        for (size_t Field = 0; Field < sizeof(EditList) / sizeof(EditList[0]); Field++)
+            if (EditList[Field].Offset == 770)
+                NumberOfElements_Field = Field;
+    }
+};
+static const rule_items& Rules()
+{
+    static const rule_items Items;
+    return Items;
+}
+
+//---------------------------------------------------------------------------
+// Number of Count digits at Pos of the text, from Min to Max; Pos is then after the number
+static bool Rule_Number(const string& Text, size_t& Pos, size_t Count, unsigned Min, unsigned Max)
+{
+    if (Pos > Text.size() || Count > Text.size() - Pos)
+        return false;
+    unsigned Value = 0;
+    for (size_t i = 0; i < Count; i++)
+    {
+        const auto Char = Text[Pos + i];
+        if (Char < '0' || Char > '9')
+            return false;
+        Value = Value * 10 + (unsigned)(Char - '0');
+    }
+    Pos += Count;
+    return Value >= Min && Value <= Max;
+}
+
+//---------------------------------------------------------------------------
+// ISO 8601 date and time: YYYY, YYYY-MM, YYYY-MM-DD, YYYY-MM-DDThh:mm, YYYY-MM-DDThh:mm:ss (and a fraction), the time may be followed by Z or by a time zone (+hh:mm, +hhmm, +hh, or with -)
+static bool Rule_IsDateTime(const string& Text)
+{
+    size_t Pos = 0;
+    if (!Rule_Number(Text, Pos, 4, 0, 9999))
+        return false;
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos++] != '-' || !Rule_Number(Text, Pos, 2, 1, 12))
+        return false;
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos++] != '-' || !Rule_Number(Text, Pos, 2, 1, 31))
+        return false;
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos++] != 'T' || !Rule_Number(Text, Pos, 2, 0, 23) || Pos == Text.size() || Text[Pos++] != ':' || !Rule_Number(Text, Pos, 2, 0, 59))
+        return false;
+    if (Pos < Text.size() && Text[Pos] == ':')
+    {
+        Pos++;
+        if (!Rule_Number(Text, Pos, 2, 0, 60))
+            return false;
+        if (Pos < Text.size() && (Text[Pos] == '.' || Text[Pos] == ','))
+        {
+            Pos++;
+            if (!Rule_Number(Text, Pos, 1, 0, 9))
+                return false;
+            while (Pos < Text.size() && Text[Pos] >= '0' && Text[Pos] <= '9')
+                Pos++;
+        }
+    }
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos] == 'Z')
+        return Pos + 1 == Text.size();
+    if (Text[Pos] != '+' && Text[Pos] != '-')
+        return false;
+    Pos++;
+    if (!Rule_Number(Text, Pos, 2, 0, 23))
+        return false;
+    if (Pos == Text.size())
+        return true;
+    if (Text[Pos] == ':')
+        Pos++;
+    return Rule_Number(Text, Pos, 2, 0, 59) && Pos == Text.size();
+}
+
+//---------------------------------------------------------------------------
+// An identifier, or items "identifier, type, comment" (the comment may have other commas or be empty) separated by "; "
+static bool Rule_IsProjectName(const string& Text)
+{
+    if (Text.find("; ") == string::npos && Text.find(", ") == string::npos)
+        return true; // An identifier
+    size_t Begin = 0;
+    for (;;)
+    {
+        auto End = Text.find("; ", Begin);
+        if (End == string::npos)
+            End = Text.size();
+        const auto Type = Text.find(", ", Begin);
+        if (Type == string::npos || Type >= End || Type == Begin)
+            return false; // No identifier or no type
+        const auto Comment = Text.find(", ", Type + 2);
+        if (Comment == string::npos || Comment >= End || Comment == Type + 2)
+            return false; // No type or no comment
+        if (End == Text.size())
+            return true;
+        Begin = End + 2;
+    }
+}
+
+//---------------------------------------------------------------------------
+static bool Rule_IsSpace(char Char)
+{
+    return Char == ' ' || Char == '\t' || Char == '\r' || Char == '\n';
+}
+
+//---------------------------------------------------------------------------
+// True if the value of a field (as in the metadata, empty if the field is not set) violates the rule
+// Rules about the file are not violated if what they need about the file is not known
+static bool Rule_IsViolated(const rule_list& Rule, const string& Value, const rule_file* File)
+{
+    switch (Rule.Kind)
+    {
+    case Rule_Magic:
+        return Value != "SDPX" && Value != "XPDS";
+    case Rule_Set:
+    case Rule_Range:
+    case Rule_NumberOfElements:
+    case Rule_BitDepth:
+    case Rule_Packing:
+    case Rule_FileSize:
+    {
+        if (Rule.Kind == Rule_FileSize && (!File || File->Size == (uint64_t)-1 || Value.empty()))
+            return false; // The rule about the field being set reports the field which is not set
+        uint64_t Number;
+        if (!Edit_Unsigned(Value, 8, Number))
+            return true;
+        switch (Rule.Kind)
+        {
+        case Rule_Range: return Number < Rule.Min || Number > Rule.Max;
+        case Rule_NumberOfElements: return !NumberOfElements_IsValid(Number);
+        case Rule_BitDepth: return Number != 1 && Number != 8 && Number != 10 && Number != 12 && Number != 16 && Number != 32 && Number != 64;
+        case Rule_Packing: return !Packing_IsValid(Number);
+        case Rule_FileSize: return !TotalImageFileSize_IsValid(Number, File->Size);
+        default: return false;
+        }
+    }
+    case Rule_Version:
+        return Value.size() != 4 || (Value[0] != 'V' && Value[0] != 'v') || Value[1] < '1' || Value[1] > '9' || Value[2] != '.' || Value[3] < '0' || Value[3] > '9';
+    case Rule_FileName:
+        return File && File->Name && Value != File->Name;
+    case Rule_Ascii:
+        for (const auto Char : Value)
+            if ((unsigned char)Char > 127)
+                return true;
+        return false;
+    case Rule_Required:
+        for (const auto Char : Value)
+            if (!Rule_IsSpace(Char))
+                return false;
+        return true;
+    case Rule_DateTime:
+        return !Rule_IsDateTime(Value);
+    case Rule_Creator:
+    {
+        size_t Pos = 0;
+        while (Pos < Value.size() && ((Value[Pos] >= 'A' && Value[Pos] <= 'Z') || (Value[Pos] >= 'a' && Value[Pos] <= 'z')))
+            Pos++;
+        return Value.compare(Pos, 2, ", ") != 0;
+    }
+    case Rule_ProjectName:
+        for (const auto Char : Value)
+            if (!Rule_IsSpace(Char))
+                return !Rule_IsProjectName(Value);
+        return false; // The rule about the required value reports the empty value
+    case Rule_UserId:
+    {
+        auto Lower = Value;
+        transform(Lower.begin(), Lower.end(), Lower.begin(), ::tolower);
+        return Lower.find("fadgi process history") == string::npos;
+    }
+    case Rule_UserData:
+    {
+        auto HasLine = false;
+        for (size_t Pos = 0; Pos < Value.size();)
+        {
+            auto End = Value.find_first_of("\r\n", Pos);
+            if (End == string::npos)
+                End = Value.size();
+            if (End > Pos)
+            {
+                if (Value.compare(Pos, 2, "O="))
+                    return true;
+                HasLine = true;
+            }
+            Pos = End + 1;
+        }
+        return !HasLine;
+    }
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+static uint8_t Rule_Flags(const rule_list& Rule)
+{
+    switch (Rule.Kind)
+    {
+    case Rule_FileName: return metadata_rule::NeedsFileName;
+    case Rule_FileSize: return metadata_rule::NeedsFileSize;
+    default: return 0;
+    }
+}
+
+//---------------------------------------------------------------------------
+void dpx::ListRulesParser(vector<metadata_rule>& List, size_t Fields_Offset)
+{
+    const auto& Items = Rules().Items;
+    List.reserve(List.size() + Items.size());
+    for (const auto& Item : Items)
+        List.push_back({ Fields_Offset + Item.Field, Item.Info->RuleSet, Rule_Flags(*Item.Info), Item.Info->Message });
+}
+
+//---------------------------------------------------------------------------
+void dpx::CheckRulesParser(const vector<string>& Values, size_t Fields_Offset, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations)
+{
+    const auto& Items = Rules();
+
+    // Rules about image elements are for the image elements of the file
+    unsigned ElementCount = 1;
+    uint64_t NumberOfElements;
+    if (Fields_Offset + Items.NumberOfElements_Field < Values.size() && Edit_Unsigned(Values[Fields_Offset + Items.NumberOfElements_Field], 8, NumberOfElements))
+        ElementCount = ImageElement_Count(NumberOfElements);
+
+    for (size_t i = 0; i < Items.Items.size(); i++)
+    {
+        const auto& Item = Items.Items[i];
+        if (!(RuleSets & (1 << Item.Info->RuleSet)) || Item.Element > ElementCount || Fields_Offset + Item.Field >= Values.size())
+            continue;
+        if (Rule_IsViolated(*Item.Info, Values[Fields_Offset + Item.Field], &File))
+            Violations.push_back((uint16_t)i);
+    }
+}
+
+//---------------------------------------------------------------------------
+bool dpx::CheckRuleParser(const string& Name, const string& Value, rule_sets RuleSets, size_t Fields_Offset, metadata_rule& Rule, const rule_file* File)
+{
+    // Field, as for an edit
+    string key_lower = Name;
+    transform(key_lower.begin(), key_lower.end(), key_lower.begin(), ::tolower);
+    size_t Field = 0;
+    for (; Field < sizeof(EditList) / sizeof(EditList[0]); Field++)
+    {
+        string name_lower = EditList[Field].Name;
+        transform(name_lower.begin(), name_lower.end(), name_lower.begin(), ::tolower);
+        if (key_lower == name_lower)
+            break;
+    }
+
+    for (const auto& Item : Rules().Items)
+        if (Item.Field == Field && (RuleSets & (1 << Item.Info->RuleSet)) && Rule_IsViolated(*Item.Info, Value, File))
+        {
+            Rule = { Fields_Offset + Item.Field, Item.Info->RuleSet, Rule_Flags(*Item.Info), Item.Info->Message };
+            return true;
+        }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+string dpx::ListRulesParser_Help()
+{
+    string Result = "DPX:\n";
+    auto RuleSet = RuleSet_Max;
+    for (const auto& Item : Rules().Items)
+    {
+        if (Item.Element > 1)
+            continue; // As the first image element
+        if (Item.Info->RuleSet != RuleSet)
+        {
+            RuleSet = Item.Info->RuleSet;
+            Result += "  " + string(RuleSet_Name(RuleSet)) + " (" + RuleSet_Option(RuleSet) + "):\n";
+        }
+        Result += "    " + string(EditList[Item.Field].Name);
+        if (Item.Element)
+            Result += " (each image element)";
+        Result += ": " + string(Item.Info->Message) + "\n";
+    }
+    return Result;
+}
+
+//---------------------------------------------------------------------------
 // Padding bits at the same position (Pos) in each group of Step bytes (Step dividing 8), tested and copied 8 bytes at a time
 // Offsets are relative to the start of the data (a group boundary), Begin is a multiple of Step
 // Pattern: mask of the padding bits of 8 bytes starting at a group boundary
@@ -1317,14 +1724,14 @@ void dpx::ConformanceCheck()
     }
     Buffer_Offset = 16;
     uint32_t TotalImageFileSize = Get_X4();
-    if (TotalImageFileSize != FileSize)
+    if (!TotalImageFileSize_IsValid(TotalImageFileSize, FileSize))
         Invalid(invalid::TotalImageFileSize);
     uint32_t DittoKey = Get_X4();
     if (DittoKey > 1 && DittoKey != (uint32_t)-1)
         Invalid(invalid::DittoKey);
     Buffer_Offset = 770;
     uint16_t NumberOfElements = Get_X2();
-    if (NumberOfElements == 0 || NumberOfElements > 8)
+    if (!NumberOfElements_IsValid(NumberOfElements))
     {
         Invalid(invalid::NumberOfElements);
         if (NumberOfElements)
@@ -1337,7 +1744,7 @@ void dpx::ConformanceCheck()
     for (uint16_t i = 0; i < NumberOfElements; i++)
     {
         uint16_t Packing = Get_X2();
-        if (Packing > (uint16_t)packing::FilledB)
+        if (!Packing_IsValid(Packing))
             Invalid(invalid::Packing);
         uint16_t Encoding = Get_X2();
         if (!HasEncoding && Encoding)

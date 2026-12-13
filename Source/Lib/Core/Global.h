@@ -65,12 +65,14 @@ public:
     bool                        RestoreOwner = false; // Decoding: user and group of the files restored (POSIX), as "unzip -X"
     bool                        ShowStats = false;
     bitset<Action_Max>          Actions;
+    rule_sets                   RuleSets = 0; // Rule sets about the metadata checked during the analysis of the files (--rules-...), with the rule sets they activate; their violations are shown after the analysis
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
 
     // Options not from the command line
     bool                        AnalyzeOnly = false; // Inputs are analyzed as for an encoding but nothing of the encoding is written or run (no reversibility data, no encoder, no check), and the choices needed for a real encoding are not requested. Other actions of the command line (decoding of a compressed input, edits, log file) are not changed: an analysis is requested with --info --encode
     bool                        AnalyzeOnly_FirstLast = false; // With AnalyzeOnly: only the first and the last files of a sequence are read, the other ones are only listed (quick on network storage)
     bool                        Metadata_Enabled = false; // The summary of the metadata of each track is computed (Output.Streams[].Metadata)
+    bool                        RuleSets_CollectAll = false; // The violations of all rule sets are computed (Output.Streams[].Rules), not only the ones of RuleSets (only these ones are shown after the analysis): a user interface can show the violations of other rule sets without another analysis
     string                      Edits_FileName; // If not empty, edits are only for the track whose first file has this name (as in Output.Streams[].FileName), the run fails if no track takes them
     size_t                      Edits_FileCount = 0; // If not 0 and with Edits_FileName, count of files of the track taking the edits as the caller knows it, the run fails before anything is written if the track has another count
 
@@ -145,6 +147,7 @@ public:
     int SetDecode(bool Value);
     int SetDecoder(const char* Value);
     int SetEdit(const char* Value);
+    int SetRuleSet(rule_set RuleSet, bool Value);
     int SetEncode(bool Value);
     int SetInfo(bool Value);
     int SetFrameMd5(bool Value);

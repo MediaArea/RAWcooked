@@ -482,6 +482,26 @@ int global::SetEdit(const char* Value)
 }
 
 //---------------------------------------------------------------------------
+int global::SetRuleSet(rule_set RuleSet, bool Value)
+{
+    RuleSets = RuleSets_Set(RuleSets, RuleSet, Value);
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+// Rule set of a --rules-... option (Value is true) or of a --no-rules-... option (Value is false), RuleSet_Max if it is not such an option
+static rule_set RuleSet_FromOption(const char* Option, bool& Value)
+{
+    if (strncmp(Option, "--", 2))
+        return RuleSet_Max;
+    Value = strncmp(Option, "--no-", 5) != 0;
+    for (uint8_t i = 0; i < RuleSet_Max; i++)
+        if (!strcmp(Option + (Value ? 2 : 5), RuleSet_Option((rule_set)i) + 2))
+            return (rule_set)i;
+    return RuleSet_Max;
+}
+
+//---------------------------------------------------------------------------
 int global::SetEncode(bool Value)
 {
     Actions.set(Action_Encode, Value);
@@ -958,6 +978,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     AttachmentMaxSize = (size_t)-1;
     Edits_Enabled = false;
     Edits_Help = false;
+    RuleSets = 0;
     IoThreads = 0;
     IgnoreLicenseKey = !License.IsSupported_License();
     SubLicenseId = 0;
@@ -979,6 +1000,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     ProgressIndicator_Thread = NULL;
 
     const char* Edit_Refused = nullptr; // First option of the command line which can not be used with --edit, wherever --edit is
+    bool RuleSet_Value = false;
     for (int i = 1; i < argc; i++)
     {
         if (!Edit_Refused)
@@ -1161,6 +1183,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (Value)
                 return Value;
         }
+        else if (strcmp(argv[i], "--help-rules") == 0)
+        {
+            int Value = Help_Rules();
+            if (Value)
+                return Value;
+        }
         else if (strcmp(argv[i], "--info") == 0)
         {
             int Value = SetInfo(true);
@@ -1287,6 +1315,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (i + 1 == argc)
                 return Error_Missing(argv[i]);
             if (int Value = SetVersion(argv[++i]))
+                return Value;
+        }
+        else if (RuleSet_FromOption(argv[i], RuleSet_Value) != RuleSet_Max)
+        {
+            int Value = SetRuleSet(RuleSet_FromOption(argv[i], RuleSet_Value), RuleSet_Value);
+            if (Value)
                 return Value;
         }
         else if (strcmp(argv[i], "--quiet") == 0)

@@ -157,17 +157,103 @@ int Help_Edit() {
     return ReturnValue_OK;
 }
 
+int Help_Rules() {
+    cout << "Rules about the metadata of the files, per format, rule set (with the option\n"
+            "activating it) and field. A rule set also activates the rule sets before it.\n"
+            "The files violating the rules are counted after the analysis of the files.\n\n";
+    for (int i = 0; i < Uncompressed_Max; i++) {
+        auto Parser = CreateParser(i, nullptr);
+        if (!Parser)
+            continue;
+        Parser->ListRules_Help();
+        delete Parser;
+    }
+
+    return ReturnValue_OK;
+}
+
 //---------------------------------------------------------------------------
-// Metadata of the file which was just parsed (its content is still available), for the summary of its track
-static void Metadata_Add(metadata* Metadata, input_base_uncompressed& Parser, uint64_t Index)
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
 {
-    if (!Metadata)
+    if (ParserCode >= Uncompressed_Max)
+        return false;
+    auto Parser = CreateParser(ParserCode, nullptr);
+    if (!Parser)
+        return false;
+    auto IsViolated = Parser->CheckRule(Name, Value, RuleSets, Rule, File);
+    delete Parser;
+    return IsViolated;
+}
+
+//---------------------------------------------------------------------------
+// What is collected from each file of a track during its analysis, nothing if not requested
+struct track_analysis
+{
+    metadata*                   Metadata = nullptr; // Summary of the metadata of the files
+    metadata_rules*             Rules = nullptr; // Violations of the rules about the metadata
+};
+
+//---------------------------------------------------------------------------
+// Metadata of the file which was just parsed (its content is still available), for the summary of its track and the check of the rules
+// FileName and FileSize: name and size on disk of the file, for the rules about them
+static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, uint64_t FileSize)
+{
+    if (!Analysis.Metadata && !Analysis.Rules)
         return; // Not requested
 
     vector<string> Values;
     vector<bool> Missing;
     Parser.GetMetadata(Values, &Missing);
-    Metadata->Add(Index, move(Values), Missing);
+    if (Analysis.Rules)
+    {
+        const auto Name_Pos = FileName.find_last_of("/\\");
+        rule_file File;
+        File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
+        File.Size = FileSize;
+        vector<uint16_t> Violations;
+        Parser.CheckRules(Values, File, Analysis.Rules->RuleSets(), Violations);
+        Analysis.Rules->Add(Index, Violations);
+    }
+    if (Analysis.Metadata)
+        Analysis.Metadata->Add(Index, std::move(Values), Missing);
+}
+
+//---------------------------------------------------------------------------
+// Violations of the rule sets by the files of the tracks: a line per rule set having violations, with the count of files and the fields
+static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets)
+{
+    string Message;
+    for (uint8_t i = 0; i < RuleSet_Max; i++)
+    {
+        if (!(RuleSets & (1 << i)))
+            continue;
+        uint64_t FileCount = 0;
+        vector<string> Names;
+        for (const auto& Stream : Streams)
+        {
+            if (!Stream.Rules)
+                continue;
+            FileCount += Stream.Rules->FileCount((rule_set)i);
+            for (const auto& Rule : Stream.Rules->Rules())
+                if (Rule.Info.RuleSet == i && Rule.FileCount && Rule.Field.Name && find(Names.begin(), Names.end(), Rule.Field.Name) == Names.end())
+                    Names.push_back(Rule.Field.Name);
+        }
+        if (!FileCount)
+            continue;
+        Message += "Warning: ";
+        Message += RuleSet_Name((rule_set)i);
+        Message += " rules: ";
+        Message += to_string(FileCount);
+        Message += FileCount > 1 ? " files in violation (" : " file in violation (";
+        for (size_t j = 0; j < Names.size(); j++)
+        {
+            if (j)
+                Message += ", ";
+            Message += Names[j];
+        }
+        Message += ").\n";
+    }
+    return Message;
 }
 
 //---------------------------------------------------------------------------
@@ -195,6 +281,8 @@ struct parse_info
     bool   MayHavePaddingBits = false; // DPX flavor with padding bits
     bool   NeedsCheck = false; // Content refused by an encoding without the check of reversibility
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
+    shared_ptr<metadata_rules> Rules; // Violations of the rules about the metadata by the files of the track, if requested and if the format has rules
+    track_analysis Analysis() const { track_analysis Value; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); return Value; }
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
     core& Core;
@@ -254,7 +342,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 }
 
 //---------------------------------------------------------------------------
-bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, metadata* Metadata)
+bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis)
 {
     const auto& Name = RemovedFiles[i].FileName;
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
@@ -278,7 +366,7 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     if (ParseFile_Input(S, FileMap, nullptr, OverrideCheckPadding)) {
         return true;
     }
-    Metadata_Add(Metadata, S, i); // After the edit of the file, done at the end of its parsing
+    Analysis_Add(Analysis, S, i, Name, FileMap.Size()); // After the edit of the file, done at the end of its parsing
     if (First && input::CheckFormat(*First, S, &Global.Errors)) {
         return true;
     }
@@ -292,7 +380,7 @@ struct worker_data {
     filemap FileMap;
     input_base_uncompressed* Parser;
 };
-bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, metadata* Metadata)
+bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis)
 {
     // Edit only: only the beginning of the files is needed (hash and padding bits check read the whole files sequentially)
     auto EditOnly = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !OverrideCheckPadding;
@@ -332,7 +420,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     if (Global.AnalyzeOnly && Global.AnalyzeOnly_FirstLast) {
         if (RemovedFiles.size() < 2)
             return false;
-        return ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, RemovedFiles.size() - 1, First, Metadata);
+        return ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, RemovedFiles.size() - 1, First, Analysis);
     }
 
     if (Global.IoThreads > 1) {
@@ -340,7 +428,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         atomic<size_t> nextIndex{ 1 };
         atomic<bool> AnyError{ false };
         atomic<bool> HashFlush{ false };
-        auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, Metadata, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
+        auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, &Analysis, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
             for (;;) {
                 // Cancellation: an error, handled as if there is no more file, and tested before a file is taken (a taken file must be parsed, the reversibility data of the next files waits for it)
                 bool IsCancelled = Global.Cancel;
@@ -355,7 +443,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
                         input_base::Hash_Batch_Flush(true);
                     break;
                 }
-                if (ParseFile_AdditionalInput(Parser, Worker_FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
+                if (ParseFile_AdditionalInput(Parser, Worker_FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Analysis)) {
                     AnyError = true;
                     if (Parser.RAWcooked)
                         Parser.RAWcooked->Abort(); // The reversibility data of this file may never be written (e.g. file which can not be opened, header not supported), the next files must not wait for it
@@ -402,7 +490,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     for (size_t i = 1; i < RemovedFiles.size(); i++) {
         if (Global.Cancel || Global.Stop_Requested)
             return true;
-        if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
+        if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Analysis)) {
             if (!Global.Edits_Enabled)
                 return true;
             AnyError = true; // Edit: the next files are also edited, as with several threads
@@ -595,12 +683,27 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         Metadata->Init(move(Fields));
     }
 
+    // Check of the rules about the metadata of the files of the track, if the format has rules
+    const auto RuleSets = Global.RuleSets_CollectAll ? RuleSets_All : Global.RuleSets;
+    if (RuleSets)
+    {
+        vector<metadata_rule> List;
+        SingleFile.ListRules(List);
+        if (!List.empty())
+        {
+            vector<metadata_field> Fields;
+            SingleFile.ListMetadata(Fields);
+            Rules = make_shared<metadata_rules>();
+            Rules->Init(std::move(List), Fields, RuleSets);
+        }
+    }
+
     if (RemovedFiles.empty())
     {
         if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile)) // Edits may be for one track only, the other tracks are not edited
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
-        Metadata_Add(Metadata.get(), SingleFile, 0);
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap.Size());
     }
     else
     {
@@ -652,16 +755,18 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
                 return true;
         }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
-        Metadata_Add(Metadata.get(), SingleFile, 0); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap.Size()); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
         Global.ProgressIndicator_Start(Input.Files.size() + RemovedFiles.size() - 1);
         SingleFile.InputInfo->FrameCount = RemovedFiles.size();
-        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Metadata.get()) || FirstFile_NotEdited) {
+        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Analysis()) || FirstFile_NotEdited) {
             return true;
         }
     }
     if (Metadata)
         Metadata->Finish();
+    if (Rules)
+        Rules->Finish();
 
     // License
     if (!Problem && Global.Actions[Action_Encode])
@@ -793,6 +898,7 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
         Stream.NeedsCheck = ParseInfo.NeedsCheck;
         Stream.Metadata = ParseInfo.Metadata;
+        Stream.Rules = ParseInfo.Rules;
 
         Stream.StreamCountMinus1 = ParseInfo.StreamCountMinus1;
         Stream.IsContainer = ParseInfo.IsContainer;
@@ -1430,6 +1536,14 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += Message;
             *Global.Log += '\n';
         }
+    }
+
+    // Violations of the rule sets: only shown, nothing is refused
+    if (!Value && Global.RuleSets)
+    {
+        const auto Warnings = Rules_Warnings(Output.Streams, Global.RuleSets);
+        if (!Warnings.empty())
+            cerr << '\n' << Warnings << flush;
     }
 
     if (!Value && Global.Errors.HasWarnings())

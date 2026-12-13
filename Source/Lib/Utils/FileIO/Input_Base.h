@@ -97,6 +97,45 @@ struct metadata_field
 };
 
 //---------------------------------------------------------------------------
+// Rule sets about the metadata fields of a format
+enum rule_set : uint8_t
+{
+    RuleSet_SMPTE_C,    // Requirements of the format (DPX: SMPTE ST 268)
+    RuleSet_FADGI_SR,   // FADGI, strongly recommended
+    RuleSet_FADGI_R,    // FADGI, recommended
+    RuleSet_FADGI_O,    // FADGI, optional
+    RuleSet_Max
+};
+typedef uint8_t rule_sets; // A bit per rule set (1 << rule_set)
+static const rule_sets RuleSets_All = (1 << RuleSet_Max) - 1;
+const char* RuleSet_Name(rule_set RuleSet); // e.g. FADGI-SR
+const char* RuleSet_Option(rule_set RuleSet); // Option of the command line activating the rule set, e.g. --rules-fadgi-sr
+rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value); // RuleSets with a rule set activated, and the rule sets it activates (FADGI-O activates FADGI-R, which activates FADGI-SR, which activates SMPTE-C), or with a rule set deactivated, and the rule sets activating it
+
+//---------------------------------------------------------------------------
+// Rule of a rule set about a metadata field of a format
+struct metadata_rule
+{
+    enum flag : uint8_t
+    {
+        NeedsFileName   = 1 << 0, // Checked only if the name of the file is known
+        NeedsFileSize   = 1 << 1, // Checked only if the size of the file is known
+    };
+    size_t                      Field;          // Position of the field in the list of input_base_uncompressed::ListMetadata()
+    rule_set                    RuleSet;
+    uint8_t                     Flags;
+    const char*                 Message;        // What is expected, shown when the rule is violated
+};
+
+//---------------------------------------------------------------------------
+// What some rules need about the file having the values
+struct rule_file
+{
+    const char*                 Name = nullptr;             // Name of the file without directory, nullptr if unknown
+    uint64_t                    Size = (uint64_t)-1;        // Size of the file on disk, (uint64_t)-1 if unknown
+};
+
+//---------------------------------------------------------------------------
 class input_base
 {
 public:
@@ -224,6 +263,10 @@ public:
     int                         AddEdits(const map<string, string>& Edits); // Only if the format can be edited
     int                         ListEdits();
     void                        ListMetadata(vector<metadata_field>& Fields); // Fields of the format, same list for all files
+    void                        ListRules(vector<metadata_rule>& Rules); // Rules of the format about the fields of ListMetadata(), same list for all files, sorted by rule set then by field; empty if the format has no rule
+    void                        CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations); // Rules of these rule sets violated by a file having these values (from GetMetadata()): their positions in the list of ListRules(), sorted; only the values and File are used, so it is usable from any thread for any file of the format
+    bool                        CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr); // True if this value of the field having this name (as for an edit) violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set); rules about the file are checked only with what is known in File; a rule about a field of an image element is checked whatever the count of image elements; no file is needed
+    int                         ListRules_Help(); // Text about the rules of the format on the standard output, nothing if the format has no rule
     void                        GetMetadata(vector<string>& Values, vector<bool>* Missing = nullptr); // Value of each field for the parsed file, in the order of ListMetadata(), empty if not set or not available; Missing (if not null): for each field, if the file has no place for it (e.g. a header ending before the field), such a field must not be edited; to be called while the content of the file is still available
     void                        ParseRAWcooked(parse_params& Params);
 
@@ -235,6 +278,10 @@ protected:
     virtual string              ListEditsParser() { return string(); } // Empty if the format can not be edited
     virtual void                ListMetadataParser(vector<metadata_field>& /*Fields*/) {}
     virtual void                GetMetadataParser(vector<string>& /*Values*/, vector<bool>* /*Missing*/) {}
+    virtual void                ListRulesParser(vector<metadata_rule>& /*Rules*/, size_t /*Fields_Offset*/) {} // Fields_Offset: position of the first field of the parser in the list of ListMetadata()
+    virtual void                CheckRulesParser(const vector<string>& /*Values*/, size_t /*Fields_Offset*/, const rule_file& /*File*/, rule_sets /*RuleSets*/, vector<uint16_t>& /*Violations*/) {}
+    virtual bool                CheckRuleParser(const string& /*Name*/, const string& /*Value*/, rule_sets /*RuleSets*/, size_t /*Fields_Offset*/, metadata_rule& /*Rule*/, const rule_file* /*File*/) { return false; }
+    virtual string              ListRulesParser_Help() { return string(); } // Empty if the format has no rule
     void                        RegisterAsAttachment();
 };
 

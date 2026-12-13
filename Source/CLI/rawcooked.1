@@ -38,6 +38,9 @@ Displays the help guide.
 .B --help-edit
 Displays the help guide for edit options.
 .TP
+.B --help-rules
+Displays the rules of the rule sets about the metadata of the files (see --rules-smpte-c).
+.TP
 .B --version
 Tells you which installed version you are using.
 .TP
@@ -216,6 +219,36 @@ Disable encoding and decoding.
 Do not carry out conformance check (see above).
 .br
 This is default, but may change in the future.
+.TP
+.B --rules-smpte-c
+Checks the metadata of the files against the requirements of their format (DPX: SMPTE ST 268), during the analysis of the files. The count of files violating the rules and the fields concerned are shown as a warning, nothing else is changed.
+.br
+The rules are listed by using --help-rules option.
+.br
+This is currently implemented for DPX.
+.TP
+.B --rules-fadgi-sr
+Same with the rules strongly recommended by the FADGI guidelines for embedded metadata, and --rules-smpte-c.
+.TP
+.B --rules-fadgi-r
+Same with the rules recommended by the FADGI guidelines for embedded metadata, and --rules-fadgi-sr.
+.TP
+.B --rules-fadgi-o
+Same with the optional rules of the FADGI guidelines for embedded metadata, and --rules-fadgi-r.
+.TP
+.B --no-rules-smpte-c
+Do not check the rules of --rules-smpte-c, nor the ones of the rule sets which include them (see above).
+.br
+This is default.
+.TP
+.B --no-rules-fadgi-sr
+Same for the rules of --rules-fadgi-sr.
+.TP
+.B --no-rules-fadgi-r
+Same for the rules of --rules-fadgi-r.
+.TP
+.B --no-rules-fadgi-o
+Same for the rules of --rules-fadgi-o.
 .TP
 .B --decode
 Decode a compressed stream into audio-visual RAW data.
