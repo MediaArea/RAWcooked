@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include <iostream>
+#include <mutex>
 #include <string>
 #include "Lib/Core/Core.h"
 #include "Lib/Core/Embarc_Cli.h"
@@ -45,13 +46,11 @@ static BOOL WINAPI Stop_Handler(DWORD Type)
     }
 
     // Termination
-    static atomic<bool> IsWaiting{ false };
-    if (IsWaiting.exchange(true))
-        return FALSE;
     if (IsCtrl)
     {
-        // By Stop_Terminate() at the end of the write if one is in progress; no wait here, the next Ctrl+C would not be seen (the handlers are called one at a time)
-        if (!File_Critical_Stop())
+        // By Stop_Terminate() at the end of the write if one is in progress, now if Ctrl+C is pressed once more; no wait here, the next Ctrl+C would not be seen (the handlers are called one at a time)
+        static atomic<bool> IsWaiting{ false };
+        if (IsWaiting.exchange(true) || !File_Critical_Stop())
             return FALSE;
         WriteFile(GetStdHandle(STD_ERROR_HANDLE), Stop_Wait_Message, sizeof(Stop_Wait_Message) - 1, &Written, nullptr);
         return TRUE;
@@ -102,11 +101,16 @@ static void Stop_Terminate()
 #endif
 
 //---------------------------------------------------------------------------
+// The questions are asked from several threads, all of them read the standard input: one question at a time, with its answers
+static mutex Questions_Mutex;
+
+//---------------------------------------------------------------------------
 // Ask user about overwriting files
 user_mode Ask_Callback(user_mode* Mode, const string& FileName, const string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, condition_variable* ProgressIndicator_IsEnd)
 {
+    lock_guard<mutex> Lock(Questions_Mutex);
     if (Mode && *Mode != Ask)
-        return *Mode;
+        return *Mode; // Answered meanwhile for all the files
 
     string Result;
     if (ProgressIndicator_IsPaused)
@@ -139,6 +143,7 @@ user_mode Ask_Callback(user_mode* Mode, const string& FileName, const string& Ex
 // Ask user a question with a yes or no answer
 bool Question_Callback(const string& Question)
 {
+    lock_guard<mutex> Lock(Questions_Mutex);
     cerr << Question << " [y/N] ";
     string Result;
     getline(cin, Result);
@@ -147,13 +152,31 @@ bool Question_Callback(const string& Question)
 
 //---------------------------------------------------------------------------
 // Ask user what to do with a file to edit which is used by another program
-// No answer (also the end of the input) or another text: abort, as no for the other questions
+// No answer or another text: asked again, the 16th one in a row aborts (the input may be endless, e.g. the answers to other questions); end of the input: abort
 inuse_answer InUse_Callback(const string& FileName, bool* All)
 {
-    cerr << "File '" << FileName << "' is used by another program. Retry, ignore or abort? [r/i/A] ";
+    lock_guard<mutex> Lock(Questions_Mutex);
+    static const auto Unknown_Max = 16;
+    auto Answer = inuse_answer::Abort;
     string Result;
-    getline(cin, Result);
-    const auto Answer = Result.empty() ? inuse_answer::Abort : (Result[0] == 'R' || Result[0] == 'r') ? inuse_answer::Retry : (Result[0] == 'I' || Result[0] == 'i') ? inuse_answer::Ignore : inuse_answer::Abort;
+    for (auto Unknown = 0;;)
+    {
+        cerr << "File '" << FileName << "' is used by another program. Retry, ignore or abort? [r/i/a] ";
+        if (!getline(cin, Result))
+            break;
+        const auto First = Result.empty() ? '\0' : Result[0];
+        if (First == 'R' || First == 'r')
+            Answer = inuse_answer::Retry;
+        else if (First == 'I' || First == 'i')
+            Answer = inuse_answer::Ignore;
+        else if (First != 'A' && First != 'a')
+        {
+            if (++Unknown < Unknown_Max)
+                continue;
+            cerr << "No answer among r, i and a after " << Unknown_Max << " questions, aborting.\n";
+        }
+        break;
+    }
     if (All)
     {
         *All = false;

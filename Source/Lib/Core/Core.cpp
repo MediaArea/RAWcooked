@@ -739,7 +739,7 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
                 return Global.Question_Callback && Global.Question_Callback(Question);
             }
         };
-        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>&) { return Global.InUse_Retry(Name); };
+        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>& IsFree) { return Global.InUse_Retry(Name, IsFree); };
         SingleFile.Edits_Rewrite->Run = Global.Edits_Run;
         SingleFile.Edits_Rewrite->BackupLeft = [&Global](const string& Name) { Global.Edits_BackupLeft(Name); };
         if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
@@ -1505,9 +1505,25 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
 
 //---------------------------------------------------------------------------
 // File whose format is not known yet: true if it is in a format which can be edited (DPX)
-static bool Edits_MayBeEditable(filemap& FileMap)
+// If it can not be read because it is used by another program: true if its name has the extension of such a format
+// Never a file left by an edit (temporary or backup file), it is not edited
+static bool Edits_MayBeEditable(const string& Name)
 {
-    return FileMap.Size() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
+    if (File_IsLeftover(Name))
+        return false;
+    filemap FileMap; // Closed at the end, the file is not held
+    if (FileMap.Open_HeaderMode(Name, 4))
+    {
+        static const char Extension[] = ".dpx";
+        const auto Size = sizeof(Extension) - 1;
+        if (!FileMap.IsInUse() || Name.size() <= Size)
+            return false;
+        for (size_t i = 0; i < Size; i++)
+            if (tolower((unsigned char)Name[Name.size() - Size + i]) != Extension[i])
+                return false;
+        return true;
+    }
+    return FileMap.Readable_End() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
 }
 
 //---------------------------------------------------------------------------
@@ -1523,9 +1539,9 @@ int core::ParseFile(size_t Files_Pos)
 
     // Open file
     // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
-    const auto InUse = [&](const string& Name, const function<bool()>&)
+    const auto InUse = [&](const string& Name, const function<bool()>& IsFree)
     {
-        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(ParseInfo.FileMap) && Global.InUse_Retry(Name);
+        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(Name) && Global.InUse_Retry(Name, IsFree);
     };
     if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
         return 1;

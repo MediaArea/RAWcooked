@@ -15,6 +15,7 @@
 #include "Lib/Uncompressed/HashSum/HashSum.h"
 #include "Lib/License/License.h"
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -119,11 +120,13 @@ public:
     // File to edit used by another program, from any thread: true if the file must be tried again
     // The user is asked (InUse_Callback), one question at a time; without question the file is not edited (-y, no callback) or the run stops (-n)
     // An answer for all the other files is for this run; "retry" is then without question for a while for each file, then asked again
-    bool                        InUse_Retry(const string& FileName);
+    // IsFree, if set: the opening tried again, called before the question (e.g. after the question of another thread): true if the file is open now, nothing is asked
+    bool                        InUse_Retry(const string& FileName, const function<bool()>& IsFree = {});
     vector<string>              InUse_Ignored; // Files which are not edited for this reason
     string                      InUse_Aborted; // File for which the run is stopped (Stop_Requested)
     mutex                       InUse_Mutex;
     uint8_t                     InUse_All = 0; // Answer for all the other files: 0 none, 1 retry, 2 ignore
+    size_t                      InUse_Count = 0; // Count of questions
 
     // Conformance check intermediary info
     vector<double>              Durations;

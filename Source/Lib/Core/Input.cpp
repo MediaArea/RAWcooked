@@ -718,7 +718,13 @@ bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, 
                 IsInUse = false;
                 if (!Open(AlsoWrite))
                     return true;
-                IsInUse = AlsoWrite && FileMap.IsInUse();
+                if (AlsoWrite && FileMap.IsInUse() && InUse)
+                {
+                    // The user is asked below, not tried again here
+                    FileMap.Close();
+                    IsInUse = true;
+                    return true;
+                }
                 return AlsoWrite && !Open(false); // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
             }, Cancel))
         {
@@ -728,8 +734,28 @@ bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, 
             }
             return true;
         }
-        if (!IsInUse || !InUse || !InUse(Name, {})) // The user is asked only once the file is open for reading, the opening for writing is tried again only if asked
+        if (!IsInUse)
             return false;
+
+        // Asked while the file is not open here (it is not held, e.g. for its other names), also if the other program does not let it be read
+        auto IsOpen = false;
+        if (InUse(Name, [&]() { IsOpen = !Open(true); return IsOpen; }))
+        {
+            if (IsOpen)
+                return false;
+            continue;
+        }
+
+        // Not edited: opened for reading only, not tried again (the file is used by another program and the user was asked, or it is not edited: a second wait would only delay the answer)
+        SystemError_Clear();
+        if (!Open(false))
+            return false;
+        Code = SystemError();
+        if (Errors)
+        {
+            Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+        }
+        return true;
     }
 }
 

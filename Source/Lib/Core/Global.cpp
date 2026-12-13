@@ -2006,7 +2006,7 @@ void global::Edits_BackupLeft(const string& FileName)
 }
 
 //---------------------------------------------------------------------------
-bool global::InUse_Retry(const string& FileName)
+bool global::InUse_Retry(const string& FileName, const function<bool()>& IsFree)
 {
     // "Retry" for all the other files: a file is tried again without question during this time, then the user is asked again
     static const auto Retry_Duration = chrono::seconds(5);
@@ -2015,8 +2015,22 @@ bool global::InUse_Retry(const string& FileName)
     thread_local chrono::steady_clock::time_point Retry_End;
 
     unique_lock<mutex> Lock(InUse_Mutex); // One question at a time
-    if (Cancel || Stop_Requested)
-        return false; // Also after the answer "abort" to the question of another thread
+    for (;;)
+    {
+        if (Cancel || Stop_Requested)
+            return false; // Also after the answer "abort" to the question of another thread
+        if (!IsFree)
+            break;
+
+        // The file may be free now, e.g. after the wait for the question of another thread; tried without the lock (the opening may wait for a thread which waits for its question)
+        const auto Count = InUse_Count;
+        Lock.unlock();
+        if (IsFree())
+            return true;
+        Lock.lock();
+        if (Count == InUse_Count)
+            break; // Else there was another question meanwhile, the file is tried again
+    }
     auto Answer = inuse_answer::Ignore;
     switch (Mode)
     {
@@ -2044,6 +2058,7 @@ bool global::InUse_Retry(const string& FileName)
         }
         ProgressIndicator_Stop();
         auto All = InUse_All == 1;
+        InUse_Count++;
         Answer = InUse_Callback(FileName, &All);
         InUse_All = !All || Answer == inuse_answer::Abort ? 0 : Answer == inuse_answer::Retry ? 1 : 2;
         if (Cancel)
