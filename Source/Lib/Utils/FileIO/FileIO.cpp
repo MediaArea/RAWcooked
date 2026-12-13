@@ -41,11 +41,11 @@
     #include <unistd.h>
     #include <sys/stat.h>
     #include <sys/mman.h>
+    #include <sys/time.h>
     #if defined(__APPLE__)
         #include <mach/mach.h> // Available memory
         #include <copyfile.h> // Metadata of a replaced file
         #include <sys/attr.h> // Creation date of a replaced file
-        #include <sys/time.h>
     #endif
     #if defined(__linux__)
         #include <sys/xattr.h> // Extended attributes and ACLs of a replaced file
@@ -1470,7 +1470,12 @@ int filemap::Write(size_t Begin, size_t End)
 {
     // Memory map, data is already in the file
     if (Method != method::header)
-        return AlsoWrite && Method == method::mmap ? 0 : 1;
+    {
+        if (!AlsoWrite || Method != method::mmap)
+            return 1;
+        IsWritten = true;
+        return 0;
+    }
 
     if (!AlsoWrite || Begin > End || End > Header_Size)
         return 1;
@@ -1494,6 +1499,7 @@ int filemap::Write(size_t Begin, size_t End)
     if (pwrite(Private, Data() + Begin, Size, Begin) != (ssize_t)Size)
         return 1;
 #endif
+    IsWritten = true;
     return 0;
 }
 
@@ -1895,6 +1901,14 @@ void filemap::Header_Buffer_Free()
 //---------------------------------------------------------------------------
 int filemap::Close()
 {
+    // Written through a memory map: the system may leave the modification time of the file as it is, it is the time of the edit
+    #if defined(_WIN32) || defined(_WINDOWS)
+    const auto SetTime = IsWritten;
+    #else
+    const auto SetTime = IsWritten && Method == method::mmap; // Not after pwrite()
+    #endif
+    IsWritten = false;
+
     // Close header copy, buffer kept for the next file
     if (Method == method::header)
     {
@@ -1983,12 +1997,20 @@ int filemap::Close()
     if (Private != (decltype(Private))-1)
     {
 #if defined(_WIN32) || defined(_WINDOWS)
+            if (SetTime)
+            {
+                FILETIME Now;
+                GetSystemTimeAsFileTime(&Now);
+                SetFileTime(Private, nullptr, nullptr, &Now);
+            }
             if (CloseHandle(Private) == NULL)
             {
                 Private = (decltype(Private))-1;
                 return 1;
             }
 #else
+            if (SetTime)
+                futimes(Private, nullptr);
             if (close(Private))
             {
                 Private = (decltype(Private))-1;

@@ -296,6 +296,7 @@ private:
     method                      Method = {};
     bool                        AlsoWrite = false;
     bool                        InUse = false;
+    bool                        IsWritten = false; // Something was written with Write(), see Close()
     file_state                  State_;
     void*                       Map = nullptr; // Memory map, with the count of its users
     string                      FileName; // Name of the file of the memory map, for its read errors
