@@ -97,6 +97,28 @@ bool Question_Callback(const string& Question)
 }
 
 //---------------------------------------------------------------------------
+// Ask user what to do with a file to edit which is used by another program
+// No answer (also the end of the input) or another text: abort, as no for the other questions
+inuse_answer InUse_Callback(const string& FileName, bool* All)
+{
+    cerr << "File '" << FileName << "' is used by another program. Retry, ignore or abort? [r/i/A] ";
+    string Result;
+    getline(cin, Result);
+    const auto Answer = Result.empty() ? inuse_answer::Abort : (Result[0] == 'R' || Result[0] == 'r') ? inuse_answer::Retry : (Result[0] == 'I' || Result[0] == 'i') ? inuse_answer::Ignore : inuse_answer::Abort;
+    if (All)
+    {
+        *All = false;
+        if (Answer != inuse_answer::Abort)
+        {
+            cerr << "Use this choice for all other files? [y/N] ";
+            getline(cin, Result);
+            *All = !Result.empty() && (Result[0] == 'Y' || Result[0] == 'y');
+        }
+    }
+    return Answer;
+}
+
+//---------------------------------------------------------------------------
 int main(int argc, const char* argv[])
 {
     #ifdef EMBARC
@@ -106,6 +128,7 @@ int main(int argc, const char* argv[])
 
     Core.Global.Ask_Callback = Ask_Callback;
     Core.Global.Question_Callback = Question_Callback;
+    Core.Global.InUse_Callback = InUse_Callback;
     #if defined(_WIN32) || defined(_WINDOWS)
         SetConsoleCtrlHandler(Stop_Handler, TRUE);
     #else

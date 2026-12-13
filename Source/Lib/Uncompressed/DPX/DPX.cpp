@@ -2257,6 +2257,7 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
             return Fail();
     }
     const auto Temp = Target + ".rawcooked.tmp";
+    const auto InUse = Edits_Rewrite ? Edits_Rewrite->InUse : function<bool(const string&)>(); // File used by another program: it may be tried again
     const auto Reopen = [&]() {
         // The new file is the parsed file
         if (FileMap->Open_ReadMode(*FilePath, 0, {}, {}, {}, true))
@@ -2272,7 +2273,7 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
         FileMap->Close();
         Buffer = *FileMap;
         rewrite_info Info;
-        const auto Result = File_Rewrite(Target, Temp, Header.data(), Header.size(), Plan.Offset_Old, File_Size, Rewrites, Info);
+        const auto Result = File_Rewrite(Target, Temp, Header.data(), Header.size(), Plan.Offset_Old, File_Size, Rewrites, Info, InUse);
         Edit_Moved.IsChecked = Info.IsChecked;
         Edit_Moved.Crc_Before = Info.Crc_Before;
         Edit_Moved.Crc_After = Info.Crc_After;
@@ -2340,7 +2341,7 @@ void dpx::Edit_UserDefined_Apply(const dpx_userdefined& Plan)
     Source.Close();
     FileMap->Close();
     Buffer = *FileMap;
-    const auto Replace_Result = File_Replace(Temp, Target);
+    const auto Replace_Result = File_Replace(Temp, Target, InUse);
     Edit_Moved.IsMoved = !Replace_Result;
     if (Replace_Result)
         File_Delete(Temp);

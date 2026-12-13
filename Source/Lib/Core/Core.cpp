@@ -547,7 +547,7 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     }
     else
         S.FileMetadata.Clear();
-    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel)) {
+    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : function<bool(const string&)>())) { // The files of an edited track may be freed by the user
         return true;
     }
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
@@ -739,6 +739,7 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
                 return Global.Question_Callback && Global.Question_Callback(Question);
             }
         };
+        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name) { return Global.InUse_Retry(Name); };
         if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
@@ -1497,6 +1498,13 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
 }
 
 //---------------------------------------------------------------------------
+// File whose format is not known yet: true if it is in a format which can be edited (DPX)
+static bool Edits_MayBeEditable(filemap& FileMap)
+{
+    return FileMap.Size() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
+}
+
+//---------------------------------------------------------------------------
 int core::ParseFile(size_t Files_Pos)
 {
     // Init
@@ -1508,7 +1516,12 @@ int core::ParseFile(size_t Files_Pos)
         return 1; // It would be silently missing
 
     // Open file
-    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel))
+    // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
+    const auto InUse = [&](const string& Name)
+    {
+        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(ParseInfo.FileMap) && Global.InUse_Retry(Name);
+    };
+    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
         return 1;
 
     // Compressed content
@@ -1982,7 +1995,10 @@ int core::Run(const char* argv[], int argc)
     if (Global.Stop_Requested)
     {
         Global.ProgressIndicator_Stop();
-        cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
+        if (!Global.InUse_Aborted.empty())
+            cerr << "\nStopped" << (Global.Mode == AlwaysNo ? "" : " by the user") << ", file '" << Global.InUse_Aborted << "' is used by another program; the files which are not yet edited are left as they are." << endl;
+        else
+            cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
         if (Stop_DuringEncoding)
             cerr << "Warning: " << (FrameMd5Only ? Global.FrameMd5FileName : Global.OutputFileName) << " is incomplete, it must not be used." << endl;
     }
@@ -2037,6 +2053,19 @@ int core::Run(const char* argv[], int argc)
         cerr << Global.Errors.ErrorMessage() << endl;
         if (!Value)
             Value = 1;
+    }
+
+    // Edit, files which were left because they are used by another program (they are also in the errors, as files which can not be written)
+    if (!Global.InUse_Ignored.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: file used by another program, not edited";
+        if (Global.InUse_Ignored.size() > 1)
+            cerr << " (x" << Global.InUse_Ignored.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.InUse_Ignored)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
     }
 
     // Log

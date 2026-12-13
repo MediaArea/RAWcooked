@@ -967,6 +967,7 @@ struct job_question
     bool                        IsDone = false;         // Answered, or nobody waits for the answer anymore
     bool                        Yes = false;
     bool                        ApplyToAll = false;
+    GUI_Job::in_use             InUse = GUI_Job::InUse_Abort; // Answer about a file used by another program
 };
 
 //---------------------------------------------------------------------------
@@ -1006,6 +1007,7 @@ struct GUI_Job::private_data
     // Callbacks of the library
     static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
     static bool                 Question_Callback(const std::string& Question);
+    static inuse_answer         InUse_Callback(const std::string& FileName, bool* All);
     static int                  Run_Callback(const std::string& Command, std::string* Output);
     int                         Run(const std::string& Command, std::string* Output);
 };
@@ -1183,6 +1185,77 @@ bool GUI_Job::private_data::Question_Callback(const std::string& Question)
         const auto Function = Job_->Ask_Question; // A copy, the job may be destroyed during the call
         return Function && Function(Question_);
     });
+}
+
+//---------------------------------------------------------------------------
+inuse_answer GUI_Job::private_data::InUse_Callback(const std::string& FileName, bool* All)
+{
+    const bool All_Before = All && *All;
+    if (All)
+        *All = false;
+    GUI_Job* Job = Job_Running;
+    if (!Job || !Job->Ask_InUse || QThread::currentThread() == Job->thread()) // Not from the thread of the creator (the job was not started as a thread): it would wait for itself
+        return inuse_answer::Ignore;
+    private_data* Data = Job->Data;
+
+    std::lock_guard<std::mutex> Asking_Lock(Data->Asking_Mutex);
+    const std::shared_ptr<job_question> State = std::make_shared<job_question>();
+    {
+        // As in Question_Ask()
+        std::lock_guard<std::mutex> Lock(Data->Question_Mutex);
+        if (Data->IsCanceled)
+            return inuse_answer::Abort;
+        Data->Question = State;
+    }
+
+    // The creator of the job does not wait in the call: it answers later, the job may be canceled or destroyed meanwhile (only the state of the question is used by the answer)
+    const QString FileName_ = FromLocal(FileName);
+    const in_use_answer Answer = [State](in_use Value, bool ApplyToAll)
+    {
+        std::lock_guard<std::mutex> Lock(State->Mutex);
+        if (!State->IsDone)
+        {
+            State->InUse = Value;
+            State->ApplyToAll = ApplyToAll;
+            State->IsDone = true;
+        }
+        State->Changed.notify_all();
+    };
+    const bool IsAsked = QMetaObject::invokeMethod(Job, [Job, FileName_, All_Before, Answer]()
+    {
+        const auto Function = Job->Ask_InUse; // A copy, the job may be destroyed during the call
+        if (Job->Data->IsCanceled || !Function)
+            Answer(InUse_Abort, false);
+        else
+            Function(FileName_, All_Before, Answer);
+    }, Qt::QueuedConnection);
+
+    in_use Value = InUse_Abort;
+    if (IsAsked)
+    {
+        std::unique_lock<std::mutex> Lock(State->Mutex);
+        State->Changed.wait(Lock, [&State] { return State->IsDone; });
+        Value = State->InUse;
+        if (All && Value != InUse_Abort)
+            *All = State->ApplyToAll;
+    }
+    {
+        std::lock_guard<std::mutex> Lock(Data->Question_Mutex);
+        Data->Question.reset();
+    }
+    if (Data->IsCanceled)
+    {
+        // Canceled while the question was asked: whatever was answered, nothing more is done
+        if (All)
+            *All = false;
+        return inuse_answer::Abort;
+    }
+    switch (Value)
+    {
+        case InUse_Retry    : return inuse_answer::Retry;
+        case InUse_Ignore   : return inuse_answer::Ignore;
+        default             : return inuse_answer::Abort;
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -1529,6 +1602,8 @@ void GUI_Job::run()
         std::unique_ptr<core> Core(new core);
         Core->Global.Ask_Callback = private_data::Ask_Callback;
         Core->Global.Question_Callback = private_data::Question_Callback;
+        if (Ask_InUse)
+            Core->Global.InUse_Callback = private_data::InUse_Callback;
         Core->Global.Run_Callback = private_data::Run_Callback;
         Core->Global.AnalyzeOnly = AnalyzeOnly;
         Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;

@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cfloat>
 #include <climits>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <iomanip>
@@ -1995,6 +1996,66 @@ void global::ProgressIndicator_Start(size_t Total)
     Progress.Total = Total;
     if (!Quiet) // Nothing shown, the progress is still provided
         ProgressIndicator_Thread = new thread(global_ProgressIndicator_Show, this);
+}
+
+//---------------------------------------------------------------------------
+bool global::InUse_Retry(const string& FileName)
+{
+    // "Retry" for all the other files: a file is tried again without question during this time, then the user is asked again
+    static const auto Retry_Duration = chrono::seconds(5);
+    static const auto Retry_Pause = chrono::milliseconds(250);
+    thread_local string Retry_FileName;
+    thread_local chrono::steady_clock::time_point Retry_End;
+
+    unique_lock<mutex> Lock(InUse_Mutex); // One question at a time
+    if (Cancel || Stop_Requested)
+        return false; // Also after the answer "abort" to the question of another thread
+    auto Answer = inuse_answer::Ignore;
+    switch (Mode)
+    {
+    case AlwaysYes:
+        break;
+    case AlwaysNo:
+        Answer = inuse_answer::Abort;
+        break;
+    default:
+        if (InUse_All == 2 || !InUse_Callback)
+            break;
+        if (InUse_All == 1)
+        {
+            if (Retry_FileName != FileName)
+            {
+                Retry_FileName = FileName;
+                Retry_End = chrono::steady_clock::now() + Retry_Duration;
+            }
+            if (chrono::steady_clock::now() < Retry_End)
+            {
+                Lock.unlock();
+                this_thread::sleep_for(Retry_Pause);
+                return true;
+            }
+        }
+        ProgressIndicator_Stop();
+        auto All = InUse_All == 1;
+        Answer = InUse_Callback(FileName, &All);
+        InUse_All = !All || Answer == inuse_answer::Abort ? 0 : Answer == inuse_answer::Retry ? 1 : 2;
+        if (Cancel)
+            return false; // Canceled during the question
+    }
+    switch (Answer)
+    {
+    case inuse_answer::Retry:
+        Retry_FileName = FileName;
+        Retry_End = chrono::steady_clock::now() + Retry_Duration;
+        return true;
+    case inuse_answer::Abort:
+        InUse_Aborted = FileName;
+        Stop_Requested = true;
+        return false;
+    default:
+        InUse_Ignored.push_back(FileName);
+        return false;
+    }
 }
 
 //---------------------------------------------------------------------------

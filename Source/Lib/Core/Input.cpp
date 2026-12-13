@@ -705,19 +705,32 @@ bool input::ReadErrors(filemap* FileMap, errors* Errors)
 }
 
 //---------------------------------------------------------------------------
-bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel)
+bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel, const function<bool(const string&)>& InUse)
 {
     FileMap.ReadErrors_SetOwner(Errors);
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
-    int Code;
-    if (!Tries(Code, [&]() { return !Open(AlsoWrite) || (AlsoWrite && !Open(false)); }, Cancel)) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
-        return false;
-
-    if (Errors)
+    for (;;)
     {
-        Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+        auto IsInUse = false;
+        int Code;
+        if (Tries(Code, [&]()
+            {
+                IsInUse = false;
+                if (!Open(AlsoWrite))
+                    return true;
+                IsInUse = AlsoWrite && FileMap.IsInUse();
+                return AlsoWrite && !Open(false); // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
+            }, Cancel))
+        {
+            if (Errors)
+            {
+                Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+            }
+            return true;
+        }
+        if (!IsInUse || !InUse || !InUse(Name)) // The user is asked only once the file is open for reading, the opening for writing is tried again only if asked
+            return false;
     }
-    return true;
 }
 
 //---------------------------------------------------------------------------

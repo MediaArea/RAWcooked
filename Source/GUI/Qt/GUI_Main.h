@@ -10,6 +10,7 @@
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+#include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_Package.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QMainWindow>
@@ -301,6 +302,7 @@ private:
     QString                     Progress_Title; // Current operation, as shown with the progress
     QPointer<QMessageBox>       Question;       // Question of the current job, while it is shown
     QPointer<QMessageBox>       Cancel_Question; // Question about the cancellation of the current operation, while it is shown
+    QPointer<QMessageBox>       InUse_Question; // Question of the current job about a file used by another program, while it is shown (not modal)
     bool                        Close_Requested = false; // The window is closed when the current job has finished
     QPointer<QMessageBox>       Close_Question; // Question about closing while an operation runs, while it is shown
     std::vector<size_t>         Close_Saved;    // Packages to close when the current batch, their save, ends without issue
@@ -323,6 +325,7 @@ private:
     void                        Log_Move(); // Text written by the job, to the log
     bool                        Job_Ask_Overwrite(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll);
     bool                        Job_Ask_Question(const QString& Text);
+    void                        Job_Ask_InUse(const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer); // Returns at once, the question is not modal: the answer is given later
     typedef std::vector<std::pair<QMessageBox::StandardButton, QString>> button_texts; // Texts of buttons which say what they do
     QMessageBox::StandardButton Job_Ask(const QString& Text, const QString& Informative, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts = button_texts()); // While the job waits for the answer, No if the job is canceled
     bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other closes the dialog (true)

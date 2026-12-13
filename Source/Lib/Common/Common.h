@@ -39,6 +39,16 @@ enum user_mode
 // Called from the thread of core::Run() or from another thread of the library (e.g. the ones writing the decoded files), one call at a time
 typedef user_mode(*ask_callback)(user_mode* Mode, const string& FileName, const string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, condition_variable* ProgressIndicator_IsEnd);
 typedef bool(*question_callback)(const string& Question); // Question to the user with a yes or no answer, true if yes
+// Question to the user: the file FileName, to edit, is used by another program
+// All: on input, true if "for all the other files" is proposed as it was answered to the previous question; on output, true if the answer is for all the other files of the run in the same case (not with Abort)
+// Called from any thread of the library, one call at a time
+enum class inuse_answer
+{
+    Retry,                      // The file is tried again
+    Ignore,                     // This file is not edited
+    Abort,                      // The run stops, the files which are not yet edited are left as they are
+};
+typedef inuse_answer(*inuse_callback)(const string& FileName, bool* All);
 typedef int(*run_callback)(const string& Command, string* Output); // Run of an external program by the user interface instead of the system functions; Output: receives the standard output of the program if not null (else its output is for the user). Returns the exit status of the program (not 0 if it can not be run)
 
 

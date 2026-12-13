@@ -322,6 +322,7 @@ public:
         mutex                   Mutex;
         uint8_t                 Answer = 0; // 0 not asked, 1 accepted, 2 refused
         function<bool(const string&)> Question; // False: the files are not rewritten
+        function<bool(const string&)> InUse; // A file can not be written because it is used by another program (its name is given): true if it must be tried again; not tried again if not set
     };
     shared_ptr<edits_rewrite>   Edits_Rewrite; // Question asked once, before the first file is rewritten by an edit; rewritten without question if not set; before AddEdits()
     struct edit_moved // Image data of the last parsed file moved by an edit (the file is written again)

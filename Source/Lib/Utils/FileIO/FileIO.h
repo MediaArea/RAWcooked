@@ -12,6 +12,7 @@
 //---------------------------------------------------------------------------
 #include "Lib/Utils/Errors/Errors.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
+#include <functional>
 #include <mutex>
 #include <set>
 using namespace std;
@@ -44,7 +45,8 @@ string TempFileName(const string& Prefix, const string& Suffix);
 // File To replaced by the file From (same directory), in one step: To is the previous file or the new one, whatever happens; not 0 if not done (From is kept)
 // Attributes, permissions, owner (if possible), extended attributes and ACLs (Linux, macOS) and creation time (Windows, macOS) of To are kept; refused if File_Replace_Check() refuses To
 // 2 if the backup file of the replace (To + ".rawcooked.bak", Windows only) is already there and not empty (not from this run, it is kept) or still open by another program
-int File_Replace(const string& From, const string& To);
+// InUse: called with To if it can not be replaced because it is used by another program, true if it must be tried again (not done if To changed meanwhile)
+int File_Replace(const string& From, const string& To, const function<bool(const string&)>& InUse = {});
 // 0 if the file can be replaced, 1 if it is a symbolic link or a reparse point, 2 if it has several hard links (the other names would not be replaced), 3 if not found
 // With Target: a symbolic link is resolved, Target is the path of the file it points to (else To) and the result is about this file; 4 if the link can not be resolved (dangling link, loop)
 int File_Replace_Check(const string& To, string* Target = nullptr);
@@ -53,6 +55,7 @@ int File_Replace_Check(const string& To, string* Target = nullptr);
 // are closed before the call), and no file map of it is opened meanwhile (the opening waits)
 // Rewrites: filemap::Rewrites() of the file map from which Head was computed; a file written again since then through another name is not written again (what was read from it is outdated)
 // The file is first copied to Backup (never a file already there), which restores it if something fails; Backup is deleted, except if the file could not be restored
+// InUse: called with FileName if the file can not be opened because it is used by another program (nothing is created yet), true if it must be tried again (not done if the file changed meanwhile)
 enum class rewrite
 {
     Done,                       // Written again, with the same bytes from Tail_Offset (CRC-32C before and after)
@@ -68,7 +71,7 @@ struct rewrite_info
     uint32_t                    Crc_Before = 0;         // Of the bytes from Tail_Offset
     uint32_t                    Crc_After = 0;
 };
-rewrite File_Rewrite(const string& FileName, const string& Backup, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info);
+rewrite File_Rewrite(const string& FileName, const string& Backup, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info, const function<bool(const string&)>& InUse = {});
 int File_Delete(const string& FileName); // Not 0 if not done
 
 // Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()
@@ -143,6 +146,7 @@ public:
     int                         Write(size_t Begin, size_t End);
     bool                        IsOpen() { return Private == (decltype(Private))-1 ? false : true; }
     bool                        IsWritable() { return AlsoWrite; } // Opened also for writing
+    bool                        IsInUse() { return InUse; } // The last opening, for writing, failed because the file is used by another program
     uint64_t                    Rewrites() { return Links_Rewrites; } // Count of rewrites (File_Rewrite()) of the file when it was opened, whatever the name used, for File_Rewrite(); before Close()
     int                         Remap(size_t Begin = 0, size_t End = 0);
     int                         Close();
@@ -180,6 +184,7 @@ private:
     void*                       Private2 = (void*)-1;
     method                      Method = {};
     bool                        AlsoWrite = false;
+    bool                        InUse = false;
     void*                       Map = nullptr; // Memory map, with the count of its users
     string                      FileName; // Name of the file of the memory map, for its read errors
     const void*                 ReadErrors_Owner = nullptr;

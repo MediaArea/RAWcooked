@@ -16,6 +16,7 @@
 #include "Lib/License/License.h"
 #include <atomic>
 #include <map>
+#include <mutex>
 #include <set>
 #include <vector>
 #include <string>
@@ -102,12 +103,22 @@ public:
     bitset<Parser_Max>          Edits_NotEditable; // Formats of the tracks which are not images and can not be edited, such tracks are left as they are
     ask_callback                Ask_Callback = nullptr;
     question_callback           Question_Callback = nullptr;
+    inuse_callback              InUse_Callback = nullptr;
     run_callback                Run_Callback = nullptr;
     string*                     Log = nullptr;
 
     // Stop requested by the user (e.g. Ctrl+C), from any thread: the processing stops at the next file and the intermediate files are deleted
     atomic<bool>                Stop_Requested{ false };
     atomic<bool>                Stop_IsHandled{ false }; // A stop request is handled now (intermediate files may exist), else the caller may terminate the process
+
+    // File to edit used by another program, from any thread: true if the file must be tried again
+    // The user is asked (InUse_Callback), one question at a time; without question the file is not edited (-y, no callback) or the run stops (-n)
+    // An answer for all the other files is for this run; "retry" is then without question for a while for each file, then asked again
+    bool                        InUse_Retry(const string& FileName);
+    vector<string>              InUse_Ignored; // Files which are not edited for this reason
+    string                      InUse_Aborted; // File for which the run is stopped (Stop_Requested)
+    mutex                       InUse_Mutex;
+    uint8_t                     InUse_All = 0; // Answer for all the other files: 0 none, 1 retry, 2 ignore
 
     // Conformance check intermediary info
     vector<double>              Durations;

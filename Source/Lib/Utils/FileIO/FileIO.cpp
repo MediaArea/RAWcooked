@@ -713,6 +713,7 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
     Close();
 
     AlsoWrite = AlsoWrite_;
+    InUse = false;
 
     if (NewStyle != method::mmap)
     {
@@ -894,8 +895,10 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
         if (NewFile == INVALID_HANDLE_VALUE)
         {
             // A file being rewritten through another of its names is opened without sharing, it is opened after the rewrite
-            if (GetLastError() == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
+            const auto Error = GetLastError();
+            if (Error == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
                 continue;
+            InUse = AlsoWrite && (Error == ERROR_SHARING_VIOLATION || Error == ERROR_LOCK_VIOLATION);
             return 1;
         }
         links_id Id;
@@ -940,7 +943,10 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
         if (fd == -1)
             fd = open(FileName, oflag[AlsoWrite], 0);
         if (fd == -1)
+        {
+            InUse = AlsoWrite && (errno == ETXTBSY || errno == EBUSY);
             return 1;
+        }
 
         // A file being rewritten through another of its names is opened after the rewrite
         HasStat = !fstat(fd, &Fstat);
@@ -1043,6 +1049,7 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
     Close();
 
     AlsoWrite = AlsoWrite_;
+    InUse = false;
     Method = method::header;
     auto IsWholeFile = HeaderSize == WholeFile;
 
@@ -1064,9 +1071,11 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
         if (NewFile == INVALID_HANDLE_VALUE)
         {
             // As in Open_ReadMode()
-            if (GetLastError() == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
+            const auto Error = GetLastError();
+            if (Error == ERROR_SHARING_VIOLATION && Links_Wait(Rewrites_Ended))
                 continue;
             Close();
+            InUse = AlsoWrite && (Error == ERROR_SHARING_VIOLATION || Error == ERROR_LOCK_VIOLATION);
             return 1;
         }
         links_id Id;
@@ -1105,7 +1114,9 @@ int filemap::Open_HeaderMode(const string& FileName, size_t HeaderSize, bool Als
             fd = open(FileName.c_str(), oflag[AlsoWrite], 0);
         if (fd == -1)
         {
+            const auto Error = errno;
             Close();
+            InUse = AlsoWrite && (Error == ETXTBSY || Error == EBUSY);
             return 1;
         }
 
@@ -2305,6 +2316,7 @@ public:
     bool                        Flush(); // Written to the disk
     void                        Close();
     bool                        Delete(); // Closed, and no more in its directory
+    bool                        IsInUse = false; // Not opened for writing because the file is used by another program
 
 private:
     #if defined(_WIN32) || defined(_WINDOWS)
@@ -2320,6 +2332,7 @@ private:
 bool file_rw::Open(const string& Name_, mode Mode)
 {
     Close();
+    IsInUse = false;
 #if defined(_WIN32) || defined(_WINDOWS)
     Name = WideFileName(Name_);
     static const DWORD Access[] = { GENERIC_READ, GENERIC_READ | GENERIC_WRITE, GENERIC_READ | GENERIC_WRITE | DELETE };
@@ -2332,14 +2345,19 @@ bool file_rw::Open(const string& Name_, mode Mode)
 
         // The file may be briefly open by another program (e.g. an antivirus)
         const auto Error = GetLastError();
-        if (Mode != Mode_ReadWrite || i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_LOCK_VIOLATION))
+        const auto IsUsed = Error == ERROR_SHARING_VIOLATION || Error == ERROR_LOCK_VIOLATION;
+        if (Mode != Mode_ReadWrite || i >= 40 || !IsUsed)
+        {
+            IsInUse = Mode == Mode_ReadWrite && IsUsed;
             return false;
+        }
         Sleep(25);
     }
 #else
     Name = Name_;
     static const int Flags[] = { O_RDONLY, O_RDWR, O_RDWR | O_CREAT | O_EXCL };
     Handle = open(Name.c_str(), Flags[Mode], S_IRUSR | S_IWUSR);
+    IsInUse = Handle == -1 && Mode == Mode_ReadWrite && (errno == ETXTBSY || errno == EBUSY);
     return Handle != -1;
 #endif
 }
@@ -2549,6 +2567,42 @@ private:
 };
 
 //---------------------------------------------------------------------------
+// A file to write is used by another program: true if it must be tried again (InUse, e.g. the user is asked to free the file)
+// Not if the file changed meanwhile (size, modification time): what was read from it is outdated
+static bool File_InUse_Retry(const string& FileName, const function<bool(const string&)>& InUse)
+{
+    if (!InUse)
+        return false;
+    const auto State = [&](uint64_t& Size, uint64_t& Time, uint64_t& Time_Low)
+    {
+        #if defined(_WIN32) || defined(_WINDOWS)
+            WIN32_FILE_ATTRIBUTE_DATA Data;
+            if (!GetFileAttributesExW(WideFileName(FileName).c_str(), GetFileExInfoStandard, &Data))
+                return false;
+            Size = ((uint64_t)Data.nFileSizeHigh << 32) | Data.nFileSizeLow;
+            Time = Data.ftLastWriteTime.dwHighDateTime;
+            Time_Low = Data.ftLastWriteTime.dwLowDateTime;
+        #else
+            struct stat Info;
+            if (stat(FileName.c_str(), &Info))
+                return false;
+            Size = (uint64_t)Info.st_size;
+            #if defined(__APPLE__)
+                Time = (uint64_t)Info.st_mtimespec.tv_sec;
+                Time_Low = (uint64_t)Info.st_mtimespec.tv_nsec;
+            #else
+                Time = (uint64_t)Info.st_mtim.tv_sec;
+                Time_Low = (uint64_t)Info.st_mtim.tv_nsec;
+            #endif
+        #endif
+        return true;
+    };
+    uint64_t Size_Before, Time_Before, Time_Low_Before, Size_After, Time_After, Time_Low_After;
+    return State(Size_Before, Time_Before, Time_Low_Before) && InUse(FileName) && State(Size_After, Time_After, Time_Low_After)
+        && Size_Before == Size_After && Time_Before == Time_After && Time_Low_Before == Time_Low_After;
+}
+
+//---------------------------------------------------------------------------
 // The first Size bytes of the files are the same, false also if they can not be read; Buffer: 2 * Buffer_Size bytes
 static bool Rewrite_IsSame(file_rw& A, file_rw& B, uint64_t Size, uint8_t* Buffer, size_t Buffer_Size)
 {
@@ -2582,7 +2636,7 @@ static bool Rewrite_Copy(file_rw& From, uint64_t From_Offset, file_rw& To, uint6
 }
 
 //---------------------------------------------------------------------------
-rewrite File_Rewrite(const string& FileName, const string& Backup_Name, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info)
+rewrite File_Rewrite(const string& FileName, const string& Backup_Name, const uint8_t* Head, size_t Head_Size, size_t Tail_Offset, size_t File_Size, uint64_t Rewrites, rewrite_info& Info, const function<bool(const string&)>& InUse)
 {
     Info = {};
     if (Tail_Offset > File_Size)
@@ -2624,8 +2678,12 @@ rewrite File_Rewrite(const string& FileName, const string& Backup_Name, const ui
     Rewrite.Unlock();
 
     // Opened before anything is created: nothing is done for a file which can not be written
+    // Used by another program: it may be tried again, the other names of the file are not opened meanwhile
     links_id Id_Open;
-    if (!File.Open(FileName, file_rw::Mode_ReadWrite) || !File.Id(Id_Open) || Id_Open != Id || !File.Size(Size) || Size != File_Size)
+    while (!File.Open(FileName, file_rw::Mode_ReadWrite))
+        if (!File.IsInUse || !File_InUse_Retry(FileName, InUse))
+            return rewrite::NotDone;
+    if (!File.Id(Id_Open) || Id_Open != Id || !File.Size(Size) || Size != File_Size)
         return rewrite::NotDone;
 
     // Backup, on the disk and compared with the file before the file is changed
@@ -2700,6 +2758,16 @@ rewrite File_Rewrite(const string& FileName, const string& Backup_Name, const ui
 
 //---------------------------------------------------------------------------
 #if defined(_WIN32) || defined(_WINDOWS)
+// The file is open by another program which does not let it be renamed or deleted
+static bool File_IsInUse(const wstring& Name)
+{
+    const auto Handle = CreateFileW(Name.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(Handle);
+    return false;
+}
+
 // File deleted if it is empty and not open by another program; false if it is still there
 static bool Backup_DeleteIfEmpty(const wstring& Name)
 {
@@ -2717,7 +2785,7 @@ static bool Backup_DeleteIfEmpty(const wstring& Name)
 #endif
 
 //---------------------------------------------------------------------------
-int File_Replace(const string& From, const string& To)
+int File_Replace(const string& From, const string& To, const function<bool(const string&)>& InUse)
 {
     if (File_Replace_Check(To))
         return 1;
@@ -2765,7 +2833,13 @@ int File_Replace(const string& From, const string& To)
 
         // The file may be briefly open by another program (e.g. an antivirus) after it was written or closed
         if (i >= 40 || (Error != ERROR_SHARING_VIOLATION && Error != ERROR_ACCESS_DENIED && Error != ERROR_LOCK_VIOLATION && Error != ERROR_UNABLE_TO_REMOVE_REPLACED))
-            return 1;
+        {
+            // Still open by another program which does not let it be replaced: it may be tried again
+            if (!InUse || !File_IsInUse(To_W) || !File_InUse_Retry(To, InUse))
+                return 1;
+            i = -1;
+            continue;
+        }
         Sleep(25);
     }
 #else
@@ -2780,8 +2854,9 @@ int File_Replace(const string& From, const string& To)
     {
     }
     chmod(From.c_str(), Info.st_mode & 07777);
-    if (rename(From.c_str(), To.c_str()))
-        return 1;
+    while (rename(From.c_str(), To.c_str()))
+        if ((errno != EBUSY && errno != ETXTBSY) || !File_InUse_Retry(To, InUse))
+            return 1;
 
     // The new name is on the disk
     Directory_Flush(To);

@@ -11,6 +11,7 @@
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDir>
@@ -601,7 +602,15 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes); // Closed without answer when the operations end meanwhile
         delete Box;
         if (!IsYes)
+        {
+            if (InUse_Question)
+            {
+                // The operation waits for this answer
+                InUse_Question->raise();
+                InUse_Question->activateWindow();
+            }
             return;
+        }
         if (IsBusy() || !Encodings.empty())
         {
             Close_Requested = true;
@@ -1448,6 +1457,7 @@ void GUI_Main::Operations_Start()
         }
         Job->Ask_Overwrite = [this](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll) { return Job_Ask_Overwrite(FileName, ExtraText, CanApplyToAll, ApplyToAll); };
         Job->Ask_Question = [this](const QString& Text) { return Job_Ask_Question(Text); };
+        Job->Ask_InUse = [this](const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer) { Job_Ask_InUse(FileName, ApplyToAll, Answer); };
         connect(Job, &QThread::finished, this, &GUI_Main::OnJob_Finished);
         Job_Refused = false;
         Warnings_Shown = 0;
@@ -1776,6 +1786,8 @@ void GUI_Main::Operations_Cancel()
     // A question of the job is no more relevant, its answer is no
     if (Question)
         Question->reject();
+    if (InUse_Question)
+        InUse_Question->reject();
 }
 
 //---------------------------------------------------------------------------
@@ -1787,6 +1799,8 @@ void GUI_Main::OnJob_Finished()
     // A question about the cancellation of this job has no more object
     if (Cancel_Question)
         Cancel_Question->reject();
+    if (InUse_Question)
+        InUse_Question->reject();
 
     // Results
     Job_End();
@@ -2565,6 +2579,69 @@ bool GUI_Main::Job_Ask_Question(const QString& Text)
     if (!IsYes)
         Job_Refused = true; // If the job stops there, it is the choice of the user, not a failure
     return IsYes;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Job_Ask_InUse(const QString& FileName, bool ApplyToAll, const GUI_Job::in_use_answer& Answer)
+{
+    if (!Job || Operations_Canceled || Job->IsCanceled() || InUse_Question)
+    {
+        Answer(GUI_Job::InUse_Abort, false);
+        return;
+    }
+    Log_Move(); // The question comes after what the job already wrote
+
+    // Not modal: nothing waits here, the job has its answer when the user chooses. The question is above the progress, which is above the window;
+    // the progress stays usable (e.g. its Cancel button) and the encodings in the background go on
+    QWidget* Parent = this;
+    if (ProgressDialog && ProgressDialog->isVisible())
+        Parent = ProgressDialog;
+    const QString Text = tr("File '%1' is used by another program.").arg(QDir::toNativeSeparators(FileName));
+    QMessageBox* Box = Message_Create(Parent, QMessageBox::Question, Text, QMessageBox::Retry | QMessageBox::Ignore | QMessageBox::Abort, QMessageBox::Retry,
+                                      { { QMessageBox::Retry, tr("&Retry") }, { QMessageBox::Ignore, tr("&Ignore") }, { QMessageBox::Abort, tr("&Abort") } });
+    Box->setInformativeText(tr("Close the file in the other program, then retry.\nIgnore: this file is not edited.\nAbort: the operation is stopped, the files which are not yet edited are left as they are."));
+    Box->setEscapeButton(QMessageBox::Abort); // Closing the question stops the operation
+    QCheckBox* All = new QCheckBox(tr("Apply &my choice to all files"), Box);
+    All->setChecked(ApplyToAll);
+    Box->setCheckBox(All);
+    Box->setAttribute(Qt::WA_DeleteOnClose);
+    Box->setWindowModality(Qt::NonModal);
+    InUse_Question = Box;
+    const QString Status_Before = Status_Result->text();
+    Status_Set(tr("Waiting for your answer: %1").arg(Text)); // Also there, the question may be behind another window
+    connect(Box, &QMessageBox::finished, this, [this, Box, All, Text, Status_Before, Answer]()
+    {
+        QMessageBox::StandardButton Button = QMessageBox::Abort; // Also when the question is closed
+        QString Button_Name;
+        if (Box->clickedButton())
+        {
+            Button = Box->standardButton(Box->clickedButton());
+            Button_Name = Button_Text(Box->clickedButton());
+        }
+        const bool IsAll = All->isChecked() && Button != QMessageBox::Abort;
+        InUse_Question = nullptr;
+        Status_Set(Status_Before);
+
+        // Canceled while the question was shown: the job already has its answer
+        if (!Job || Operations_Canceled || Job->IsCanceled())
+        {
+            Answer(GUI_Job::InUse_Abort, false);
+            return;
+        }
+
+        // The log has what was asked and answered
+        Log->Add(Text + QLatin1Char(' ') + (Button_Name.isEmpty() ? tr("Abort") : Button_Name) + (IsAll ? QLatin1Char(' ') + tr("(all files)") : QString()) + QLatin1Char('\n'));
+        switch (Button)
+        {
+            case QMessageBox::Retry     : Answer(GUI_Job::InUse_Retry, IsAll); break;
+            case QMessageBox::Ignore    : Answer(GUI_Job::InUse_Ignore, IsAll); break;
+            default                     : Answer(GUI_Job::InUse_Abort, false);
+                                          Operations_Cancel(); // The other operations of the batch are not started either
+        }
+    });
+    Box->show();
+    Box->raise();
+    Box->activateWindow();
 }
 
 //---------------------------------------------------------------------------

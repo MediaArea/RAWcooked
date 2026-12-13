@@ -51,6 +51,17 @@ public:
     // Ask_Overwrite: "File <FileName> already exists<ExtraText>. Overwrite?", also for the log file of --log-name (FileName as given to the option)
     std::function<bool(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)> Ask_Overwrite;
     std::function<bool(const QString& Question)> Ask_Question;
+    // A file to edit is used by another program. Called in the thread of the creator of the job, which does not wait there (e.g. it shows a question which is not modal):
+    // Answer is called later, once, from any thread, with the choice of the user (ApplyToAll: for all the other files of the job), the job waits for it; not called again before
+    // ApplyToAll: as it was answered to the previous question. After Cancel() the answer is not needed (Abort). Without a function such files are not edited
+    enum in_use
+    {
+        InUse_Retry,            // The file is tried again
+        InUse_Ignore,           // This file is not edited
+        InUse_Abort,            // The job stops, the files which are not yet edited are left as they are
+    };
+    typedef std::function<void(in_use Answer, bool ApplyToAll)> in_use_answer;
+    std::function<void(const QString& FileName, bool ApplyToAll, const in_use_answer& Answer)> Ask_InUse;
 
     //-----------------------------------------------------------------------
     // Results, when finished
