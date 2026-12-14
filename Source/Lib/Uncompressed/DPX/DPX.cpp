@@ -52,6 +52,7 @@ static const char* MessageText[] =
     "backup of a previous rewrite in place (.rawcooked.orig) still there next to the file or to the target of the link, it is kept and the file is not edited; the file itself is complete: delete this backup, then edit again (edit)",
     "file having several names whose rewrite in place failed through another name in this run, the file is as before and it is not written again (edit)",
     "bytes between the user defined header and the image data, not declared in the header and not padding (all 0x00 or all 0xFF), would be overwritten or removed, file not edited (edit)",
+    "new Creator or Input device name changing how the image data is decoded (10-bit packing chosen from this text by RAWcooked or FFmpeg), file not edited (edit)",
 };
 
 enum code : uint8_t
@@ -80,6 +81,7 @@ enum code : uint8_t
     EditOrigThere,
     EditLinkFailed,
     EditUndeclared,
+    EditDecoding,
     Max
 };
 
@@ -1500,6 +1502,33 @@ static void Padding_Copy(uint8_t* Out, const uint8_t* Data, size_t Begin, size_t
 }
 
 //---------------------------------------------------------------------------
+// Decoding of 10-bit image data chosen from texts of the header (files of some scanners): Creator (offset 160, 100 bytes) and Input device name (offset 1556, 32 bytes)
+// RAWcooked: lines not padded (flavor with Altern) if not RGB; FFmpeg (libavcodec/dpx.c, unpadded_10bit): lines not padded, whatever the descriptor
+enum decoding_texts : uint8_t
+{
+    Decoding_Altern = 1 << 0,
+    Decoding_FFmpeg_Unpadded = 1 << 1,
+};
+static uint8_t Decoding_FromTexts(uint8_t Descriptor, uint8_t BitDepth, const uint8_t* Creator, const uint8_t* Device)
+{
+    if (BitDepth != 10)
+        return 0;
+    const auto IsLasergraphics = !memcmp(Creator, "Lasergraphics Inc.", 18);
+    const auto IsScanity = !memcmp(Device, "Scanity", 7);
+    uint8_t Value = 0;
+    if (Descriptor != 50 // RGB
+        && (IsLasergraphics
+            || !memcmp(Creator, "Lasergraphics Director V", 24)
+            || !memcmp(Creator, "Lasergraphics ScanStation V", 27)
+            || !memcmp(Creator, "DIAMANT-Film", 12)
+            || IsScanity))
+        Value |= Decoding_Altern;
+    if (IsLasergraphics || IsScanity)
+        Value |= Decoding_FFmpeg_Unpadded;
+    return Value;
+}
+
+//---------------------------------------------------------------------------
 void dpx::ParseBuffer()
 {
     dpx_tested Info;
@@ -1611,13 +1640,7 @@ void dpx::ParseBuffer()
     }
     if (Get_X4() != 0)
         Unsupported(unsupported::EolPadding);
-    bool IsAltern = Info.BitDepth == 10
-        && Info.ColorSpace != colorspace::RGB
-        && (!memcmp(Buffer.Data() + 160, "Lasergraphics Inc.", 18) // Creator
-            || !memcmp(Buffer.Data() + 160, "Lasergraphics Director V", 24) // Creator
-            || !memcmp(Buffer.Data() + 160, "Lasergraphics ScanStation V", 27) // Creator
-            || !memcmp(Buffer.Data() + 160, "DIAMANT-Film", 12) // Creator
-            || !memcmp(Buffer.Data() + 1556, "Scanity", 7)); // Input device name
+    bool IsAltern = (Decoding_FromTexts(Descriptor, Info.BitDepth, Buffer.Data() + 160, Buffer.Data() + 1556) & Decoding_Altern) != 0;
 
     if (IndustryHeaderSize && InputInfo && (!Edits_Only || Buffer.Size() >= 1944)) // A file ending before is not an error if the files are only edited
     {
@@ -2604,6 +2627,47 @@ void dpx::Edit()
             for (unsigned i = 0; i < EditInfo->Size; i++)
                 EditBuffer.Data()[IsBigEndian ? EditInfo->Size - 1 - i : i] = (uint8_t)(Number >> (8 * i));
         }
+    }
+
+    // Texts from which the decoding of the image data is chosen: not changed if the decoding would change (other fields as after the edit)
+    {
+        const auto Readable = FileMap ? min(Buffer.Size(), FileMap->Readable_End()) : Buffer.Size();
+        const auto Field_Get = [&](unsigned Offset, size_t Size, uint8_t* Out, bool WithEdits) {
+            memset(Out, 0, Size); // Not in the file: as an empty text
+            if (Offset < Readable)
+                memcpy(Out, Buffer.Data() + Offset, min(Size, Readable - Offset));
+            if (WithEdits)
+                for (const auto List : { &Edits_File, (const map<unsigned, buffer>*)&Edits_PerFile }) {
+                    const auto Edit = List->find(Offset);
+                    if (Edit != List->end())
+                        memcpy(Out, Edit->second.Data(), min(Size, Edit->second.Size()));
+                }
+        };
+        uint8_t Creator[2][100];
+        uint8_t Device[2][32];
+        uint8_t Descriptor, BitDepth;
+        for (int i = 0; i < 2; i++) {
+            Field_Get(160, sizeof(Creator[i]), Creator[i], i != 0);
+            Field_Get(1556, sizeof(Device[i]), Device[i], i != 0);
+        }
+        Field_Get(800, 1, &Descriptor, true);
+        Field_Get(803, 1, &BitDepth, true);
+        uint8_t Width_Bytes[4];
+        Field_Get(772, 4, Width_Bytes, true);
+        uint64_t Width = 0;
+        for (int i = 0; i < 4; i++)
+            Width |= (uint64_t)Width_Bytes[IsBigEndian ? 3 - i : i] << (8 * i);
+        uint64_t Components; // As FFmpeg, 0 if unknown
+        switch (Descriptor) {
+            case 1: case 2: case 3: case 4: case 6: Components = 1; break;
+            case 100: Components = 2; break;
+            case 50: case 102: Components = 3; break;
+            case 51: case 103: Components = 4; break;
+            default: Components = 0;
+        }
+        const auto IsLineAligned = Components && !(Width * Components % 3); // Lines ending at a 32-bit boundary (3 samples per 32 bits): same image data whether lines are padded or not
+        if (!IsLineAligned && Decoding_FromTexts(Descriptor, BitDepth, Creator[0], Device[0]) != Decoding_FromTexts(Descriptor, BitDepth, Creator[1], Device[1]))
+            return Fail(undecodable::EditDecoding);
     }
 
     // All fields must be in the header of this file (a field after a shorter header would be written in the image data), else nothing is written in the file
