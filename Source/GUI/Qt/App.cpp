@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main.h"
+#include "GUI/Qt/GUI_FFmpeg.h"
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_Worker.h"
 #include <QApplication>
@@ -78,6 +79,9 @@ int main(int argc, char** argv)
 
     GUI_Main Window;
     Window.show();
+
+    // FFmpeg is required and can be installed from MediaArea.net on Windows and macOS
+    GUI_FFmpeg_Install::Check(&Window, Window.Options.Value(QStringLiteral("BinName")));
 
     // Files and directories given to the program
     QStringList Paths = QCoreApplication::arguments();
