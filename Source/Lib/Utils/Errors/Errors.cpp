@@ -185,6 +185,7 @@ void errors::Error(parser Parser, error::type Type, error::generic::code Code)
     {
         case error::type::Undecodable:
         case error::type::Unsupported:
+            ErrorCount_Value++;
             if (!HasErrors_Value.load())
                 HasErrors_Value.store(true);
             break;
@@ -207,6 +208,8 @@ void errors::Error(parser Parser, error::type Type, error::generic::code Code, c
     if (Code >= Codes.size())
         Codes.resize(Code + 1);
 
+    if (Type == error::type::Undecodable || Type == error::type::Unsupported)
+        ErrorCount_Value++; // Also when the list is full
     if (!Codes[Code].StringList)
         Codes[Code].StringList = new std::vector<string>;
     std::vector<string>& List = *Codes[Code].StringList;

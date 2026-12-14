@@ -130,6 +130,8 @@ public:
     uint8_t                     InUse_All = 0; // Answer for all the other files: 0 none, 1 retry, 2 ignore
     size_t                      InUse_Count = 0; // Count of questions
 
+    bool                        Edits_Only() { return Edits_Enabled && !Actions[Action_Encode] && !Actions[Action_Hash] && !Actions[Action_Conch] && !Actions[Action_CheckPadding] && !Actions[Action_Info]; } // A run which only edits files
+
     // Conformance check intermediary info
     vector<double>              Durations;
     vector<string>              Durations_FileName;

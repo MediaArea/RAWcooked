@@ -499,6 +499,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
     SingleFile.InputInfo = InputInfo;
+    const auto ErrorCount = Global.Errors.ErrorCount();
 
     // Parse
     SingleFile.Parse(FileMap);
@@ -516,7 +517,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
         return true;
     }
 
-    if (Global.Errors.HasErrors())
+    if (Global.Edits_Only() ? Global.Errors.ErrorCount() != ErrorCount : Global.Errors.HasErrors()) // Edits: the errors of another track do not stop this one
     {
         if (strstr(Global.Errors.ErrorMessage().c_str(), "becoming too big"))
         {
@@ -782,7 +783,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     FormatPath(SingleFile.FileName);
     SingleFile.FilePath = Name;
     SingleFile.FileMetadata = FileMetadata;
-    SingleFile.Edits_Only = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !Global.Actions[Action_Info]; // Whether the content can be decoded does not matter
+    SingleFile.Edits_Only = Global.Edits_Only(); // Whether the content can be decoded does not matter
     const auto Edits_IsLeftover = Global.Edits_Enabled && File_IsLeftover(*Name); // File left by an edit (temporary or backup file of a file written again): never edited, listed also when the edits are for another track
     const auto Edits_AreWanted = Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && !Edits_IsLeftover; // Edits may be for one track only, the other tracks are not edited
 
@@ -1674,14 +1675,26 @@ int core::Run(const char* argv[], int argc)
     else if (Global.Actions[Action_Version2]) 
         RAWcooked.Version = rawcooked::version::v2;
     int Value = 0;
+    const auto Edits_Only = Global.Edits_Only();
+    auto Edits_Failed = false;
     for (size_t i = 0; i < Input.Files.size(); i++)
     {
         if (Global.Cancel)
             break;
+        const auto ErrorCount = Global.Errors.ErrorCount();
         Value = ParseFile(i);
+        if (Value && Edits_Only && Global.Errors.ErrorCount() != ErrorCount && !Global.Stop_Requested)
+        {
+            // Edits: a file which can not be edited is reported (error), the other tracks are still edited, as the other files of its track
+            Edits_Failed = true;
+            Value = 0;
+            continue;
+        }
         if (Value || Global.Stop_Requested)
             break;
     }
+    if (Edits_Failed && !Value)
+        Value = 1;
 
     // Directories of the input directory, with their file system metadata, as ZIP archivers (the decoding creates the empty ones and restores the metadata after the creation of the files)
     if (!Value && !Global.Cancel && !Global.Stop_Requested)
