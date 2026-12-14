@@ -51,6 +51,7 @@ static const char* MessageText[] =
     "file not replaced and now named with the .rawcooked.bak suffix, its name must be given back; the edited copy is the .rawcooked.tmp file (edit)",
     "backup of a previous rewrite in place (.rawcooked.orig) still there next to the file or to the target of the link, it is kept and the file is not edited; the file itself is complete: delete this backup, then edit again (edit)",
     "file having several names whose rewrite in place failed through another name in this run, the file is as before and it is not written again (edit)",
+    "bytes between the user defined header and the image data, not declared in the header and not padding (all 0x00 or all 0xFF), would be overwritten or removed, file not edited (edit)",
 };
 
 enum code : uint8_t
@@ -78,6 +79,7 @@ enum code : uint8_t
     EditInBak,
     EditOrigThere,
     EditLinkFailed,
+    EditUndeclared,
     Max
 };
 
@@ -2161,6 +2163,26 @@ bool dpx::Edit_UserDefined_Prepare(dpx_userdefined& Plan)
         Plan.Offset_New = (uint32_t)Offset_New;
         Plan.Size_New = Content.empty() ? (Size_Field == (uint32_t)-1 ? Size_Field : 0) : (uint32_t)Content.size();
         Content.resize(Plan.Offset_New - UserDefined_Offset); // Padding, not in the size of the user defined header
+    }
+
+    // Bytes between the user defined header and the image data are not declared: overwritten (in place) or removed (image data moved) only if they are padding, all 0x00 or all 0xFF
+    if (!Plan.Extend) {
+        const size_t Gap_Begin = (size_t)UserDefined_Offset + Size_Old;
+        const size_t Gap_End = Plan.Rewrite ? (size_t)Plan.Offset_Old : max(Gap_Begin, (size_t)UserDefined_Offset + Content.size());
+        if (Gap_End > Gap_Begin) {
+            if (Gap_End > End) {
+                FileMap->Header_Extend(Gap_End);
+                Buffer = *FileMap;
+                Data = Buffer.Data();
+                End = min(Buffer.Size(), FileMap->Readable_End());
+                if (Gap_End > End)
+                    return Fail(undecodable::BufferOverflow);
+            }
+            const auto Gap = Data + Gap_Begin;
+            const auto Gap_Last = Data + Gap_End;
+            if ((*Gap && *Gap != 0xFF) || find_if(Gap, Gap_Last, [&](uint8_t Value) { return Value != *Gap; }) != Gap_Last)
+                return Fail(undecodable::EditUndeclared);
+        }
     }
 
     if (!Plan.Rewrite) {
