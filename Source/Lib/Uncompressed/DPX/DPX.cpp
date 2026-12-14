@@ -842,6 +842,15 @@ static uint32_t Data_Start(const uint8_t* Data, uint64_t FileSize, bool IsBigEnd
 }
 
 //---------------------------------------------------------------------------
+bool dpx::IsRewriteBackup(const uint8_t* Data, size_t Size, uint64_t FileSize)
+{
+    if (Size < 8 || (memcmp(Data, "SDPX", 4) && memcmp(Data, "XPDS", 4)))
+        return false;
+    const auto OffsetToImageData = Metadata_Unsigned(Data + 4, 4, !memcmp(Data, "SDPX", 4));
+    return OffsetToImageData >= Generic_Size && OffsetToImageData != (uint32_t)-1 && OffsetToImageData <= FileSize; // Plausible, see Data_Start()
+}
+
+//---------------------------------------------------------------------------
 // Decimal text giving back the same value, with 6 significant digits and more only if needed (the shortest one for usual values)
 // The decimal separator is the one of the numeric locale of the C library, as when the value of an edit is read: user interfaces must keep the "C" numeric locale
 static string Metadata_Float(float Value)

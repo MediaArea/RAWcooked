@@ -180,6 +180,16 @@ struct rewrite_file
     function<bool()>            IsStopped;              // If set, called before the copy of the file and before the file is changed: true if a stop is requested, the file is then left as it is
 };
 rewrite File_Rewrite(const string& FileName, const string& Temp, const string& Backup, const rewrite_file& Content, rewrite_info& Info, const file_inuse& InUse = {}, file_critical_hold* Hold = nullptr);
+// File half written by an interrupted File_Rewrite() (it begins with File_Rewrite_Mark) written again in place with the content of Backup (the copy of the file before the rewrite),
+// as File_Rewrite() restores a file: the mark stays until the rest is on the disk and compared with Backup, the first bytes last; then Backup is deleted
+// Same rules as File_Rewrite() for the other names of the file, the termination of the program (Hold) and a file used by another program (InUse); Backup is never written
+enum class restore
+{
+    Done,                       // Restored, Backup is deleted (or IsBackupLeft)
+    NotHalfWritten,             // The file does not begin with File_Rewrite_Mark (e.g. restored meanwhile through another name): nothing is done
+    NotDone,                    // Not restored: the file still begins with the mark (half written, e.g. a write failed) and Backup is kept
+};
+restore File_Restore(const string& FileName, const string& Backup, bool& IsBackupLeft, const file_inuse& InUse = {}, file_critical_hold* Hold = nullptr);
 int File_Delete(const string& FileName); // Not 0 if not done; a file briefly open by another program (e.g. an antivirus) is tried again for a while
 
 // Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()

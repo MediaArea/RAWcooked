@@ -112,6 +112,7 @@ public:
     ask_callback                Ask_Callback = nullptr;
     question_callback           Question_Callback = nullptr;
     inuse_callback              InUse_Callback = nullptr;
+    restore_callback            Restore_Callback = nullptr;
     run_callback                Run_Callback = nullptr;
     string*                     Log = nullptr;
 
@@ -131,6 +132,16 @@ public:
     size_t                      InUse_Count = 0; // Count of questions
 
     bool                        Edits_Only() { return Edits_Enabled && !Actions[Action_Encode] && !Actions[Action_Hash] && !Actions[Action_Conch] && !Actions[Action_CheckPadding] && !Actions[Action_Info]; } // A run which only edits files
+
+    // File half written by an edit whose rewrite in place was interrupted, from any thread: true if it must be restored from its backup
+    // Asked only if Restore_Callback is set (one question at a time, with the questions about the files used by another program); without question: restored with -y, not with -n
+    bool                        Restore_Ask(const string& FileName, const string& Backup);
+    void                        Restore_Done(const string& FileName, const string& Backup); // Restored, Backup is deleted
+    bool                        Restore_IsDeleted(const string& Backup); // Backup deleted by a restore of this run (e.g. a file of the list of input files which is no more there)
+    vector<string>              Restored; // Files restored from their backup
+    vector<string>              Restore_Failed; // Files whose restore was accepted and failed (still half written)
+    set<string>                 Restored_Backups;
+    mutex                       Restored_Mutex;
 
     // Conformance check intermediary info
     vector<double>              Durations;

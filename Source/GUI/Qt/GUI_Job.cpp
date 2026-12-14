@@ -1008,6 +1008,7 @@ struct GUI_Job::private_data
     static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, std::atomic<bool>* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
     static bool                 Question_Callback(const std::string& Question);
     static inuse_answer         InUse_Callback(const std::string& FileName, bool* All);
+    static bool                 Restore_Callback(const std::string& FileName, const std::string& Backup);
     static int                  Run_Callback(const std::string& Command, std::string* Output);
     int                         Run(const std::string& Command, std::string* Output);
 };
@@ -1256,6 +1257,22 @@ inuse_answer GUI_Job::private_data::InUse_Callback(const std::string& FileName, 
         case InUse_Ignore   : return inuse_answer::Ignore;
         default             : return inuse_answer::Abort;
     }
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::private_data::Restore_Callback(const std::string& FileName, const std::string& Backup)
+{
+    // As the other questions of the library, same text as the command line
+    GUI_Job* Job = Job_Running;
+    if (!Job || !Job->Ask_Question)
+        return false; // The file is refused, as without question
+    std::lock_guard<std::mutex> Asking_Lock(Job->Data->Asking_Mutex);
+    const QString Question_ = QStringLiteral("File '%1' is half written, its rewrite in place by an edit was interrupted. Restore it from its backup '%2'?").arg(FromLocal(FileName), FromLocal(Backup));
+    return Question_Ask(Job, [Question_](GUI_Job* Job_, bool&)
+    {
+        const auto Function = Job_->Ask_Question; // A copy, the job may be destroyed during the call
+        return Function && Function(Question_);
+    });
 }
 
 //---------------------------------------------------------------------------
@@ -1608,6 +1625,7 @@ void GUI_Job::run()
         Core->Global.Question_Callback = private_data::Question_Callback;
         if (Ask_InUse)
             Core->Global.InUse_Callback = private_data::InUse_Callback;
+        Core->Global.Restore_Callback = private_data::Restore_Callback; // A file half written by an interrupted edit is restored if Ask_Question accepts it
         Core->Global.Run_Callback = private_data::Run_Callback;
         Core->Global.AnalyzeOnly = AnalyzeOnly;
         Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;

@@ -56,6 +56,9 @@ private:
     int                         ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos);
     int                         ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName);
     int                         ParseFile(size_t Files_Pos);
+    // File just opened in FileMap, half written by an edit whose rewrite in place was interrupted, with its backup next to it: restored if the user accepts (see global::Restore_Ask()),
+    // then opened again with Open (true if it can not be opened, the error is set); true if FileMap is not usable
+    bool                        Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open);
     friend struct parse_info;
 };
 

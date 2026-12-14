@@ -73,6 +73,7 @@ public:
     // Header (generic and industry specific)
     size_t                      HeaderSize() { return 2048; }
     static bool                 Field_Location(const string& Name, unsigned& Offset, unsigned& Size); // Place in the header of the field having this name (as in ListMetadata()), Size is 0 for the user defined data (up to the end of the user defined header); false if not a field
+    static bool                 IsRewriteBackup(const uint8_t* Data, size_t Size, uint64_t FileSize); // The first Size bytes (8 or more) of a file of FileSize bytes may be the backup of a DPX file written again in place by an edit: a DPX file whose image data is in the file after the generic header (a condition of such an edit)
 
     // Info about flavors
     static size_t               BytesPerBlock(flavor Flavor);

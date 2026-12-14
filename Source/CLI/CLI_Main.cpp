@@ -194,6 +194,35 @@ inuse_answer InUse_Callback(const string& FileName, bool* All)
 }
 
 //---------------------------------------------------------------------------
+// Ask user if a file half written by an interrupted edit must be restored from its backup
+// No answer or another text: asked again, the 16th one in a row is no (as for a file in use); end of the input: no
+bool Restore_Callback(const string& FileName, const string& Backup)
+{
+    lock_guard<mutex> Lock(Questions_Mutex);
+    static const auto Unknown_Max = 16;
+    string Result;
+    for (auto Unknown = 0;;)
+    {
+        cerr << "File '" << FileName << "' is half written, its rewrite in place by an edit was interrupted. Restore it from its backup '" << Backup << "'? [y/n] ";
+        if (!getline(cin, Result))
+        {
+            cerr << '\n';
+            return false;
+        }
+        const auto First = Result.empty() ? '\0' : Result[0];
+        if (First == 'Y' || First == 'y')
+            return true;
+        if (First == 'N' || First == 'n')
+            return false;
+        if (++Unknown >= Unknown_Max)
+        {
+            cerr << "No answer among y and n after " << Unknown_Max << " questions, the file is not restored.\n";
+            return false;
+        }
+    }
+}
+
+//---------------------------------------------------------------------------
 int main(int argc, const char* argv[])
 {
     // Also for the options of embARC (termination only)
@@ -223,5 +252,6 @@ int main(int argc, const char* argv[])
     Core.Global.Ask_Callback = Ask_Callback;
     Core.Global.Question_Callback = Question_Callback;
     Core.Global.InUse_Callback = InUse_Callback;
+    Core.Global.Restore_Callback = Restore_Callback;
     return Core.Run(argv, argc);
 }

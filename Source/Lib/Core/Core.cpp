@@ -551,6 +551,13 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse())) { // The files of an edited track may be freed by the user
         return true;
     }
+    if (Restore_Interrupted(FileMap, Name, [&]() {
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(S.FileMetadata, Name, &Global.Errors, &Global.Cancel)) // Of the restored file
+                return true; // It would be silently missing
+            return input::OpenInput(FileMap, Name, 0, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse()); // Its size may be another one
+        })) {
+        return true;
+    }
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
         S.FileName = Name.substr(Global.Path_Pos_Global);
         FormatPath(S.FileName);
@@ -1534,11 +1541,65 @@ static bool Edits_MayBeEditable(const string& Name)
 }
 
 //---------------------------------------------------------------------------
+bool core::Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open)
+{
+    // Half written: it begins with the mark of a rewrite in place, and the backup, a complete DPX file, is next to it or to the file a symbolic link points to (where the rewrite puts it)
+    const auto Size = min((size_t)FileMap.Size(), FileMap.Readable_End());
+    if (Size < File_Rewrite_Mark_Size || !File_IsRewriteMark(FileMap.Data(), Size))
+        return false;
+    string Target;
+    File_Replace_Check(Name, &Target);
+    if (Target.empty())
+        Target = Name;
+    const auto Backup = Target + File_Suffix_Original;
+    {
+        filemap Backup_Map;
+        if (Backup_Map.Open_HeaderMode(Backup, 8) || !dpx::IsRewriteBackup(Backup_Map.Data(), min((size_t)8, Backup_Map.Readable_End()), Backup_Map.Size()))
+            return false; // Not restored, the parsing says why the file is not usable
+    }
+    if (!Global.Restore_Ask(Name, Backup))
+        return false;
+
+    // Not open here while it is written (as for a rewrite), and opened again whatever the result
+    FileMap.Close();
+    const auto InUse = [&](const string& FileName, const function<bool()>& IsFree) { return Global.InUse_Retry(FileName, IsFree); };
+    {
+        file_critical_hold Hold;
+        auto IsBackupLeft = false;
+        const auto Result = File_Restore(Target, Backup, IsBackupLeft, InUse, &Hold);
+        switch (Result)
+        {
+        case restore::Done:
+            Global.Restore_Done(Name, Backup);
+            if (IsBackupLeft)
+            {
+                Global.Edits_BackupLeft(Backup);
+                Hold.Message("\nWarning: backup file of an edit which could not be deleted, the file itself is complete: delete this backup file.\n       " + Backup + '\n');
+            }
+            break;
+        case restore::NotDone:
+            {
+                lock_guard<mutex> Lock(Global.Restored_Mutex);
+                Global.Restore_Failed.push_back(Name);
+            }
+            Hold.Message("\nWarning: file half written by an interrupted edit, not restored from its backup, the file and its backup are kept.\n       " + Name + '\n');
+            break;
+        default:;
+        }
+    }
+    return Open();
+}
+
+//---------------------------------------------------------------------------
 int core::ParseFile(size_t Files_Pos)
 {
     // Init
     parse_info ParseInfo(*this);
     ParseInfo.Name = &Input.Files[Files_Pos].FileName;
+
+    // Backup of a file restored from it in this run: no more there
+    if (File_IsLeftover(*ParseInfo.Name) && Global.Restore_IsDeleted(*ParseInfo.Name))
+        return 0;
 
     // File system metadata, before the reading of the file (access time)
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel))
@@ -1551,6 +1612,12 @@ int core::ParseFile(size_t Files_Pos)
         return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(Name) && Global.InUse_Retry(Name, IsFree);
     };
     if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
+        return 1;
+    if (Restore_Interrupted(ParseInfo.FileMap, *ParseInfo.Name, [&]() {
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel)) // Of the restored file
+                return true; // It would be silently missing
+            return input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
+        }))
         return 1;
 
     // Compressed content
@@ -2135,6 +2202,23 @@ int core::Run(const char* argv[], int argc)
             cerr << "       " << Name << '\n';
         cerr << flush;
     }
+
+    // Files half written by an interrupted edit, restored from their backup or not after the question
+    const auto Restored_Show = [&](vector<string>& List, const char* Text) {
+        if (List.empty())
+            return;
+        Global.ProgressIndicator_Stop();
+        sort(List.begin(), List.end()); // Not in the order of the threads
+        cerr << Text;
+        if (List.size() > 1)
+            cerr << " (x" << List.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : List)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    };
+    Restored_Show(Global.Restored, "Info: file half written by an interrupted edit, restored from its backup (.rawcooked.orig, deleted)");
+    Restored_Show(Global.Restore_Failed, "Warning: file half written by an interrupted edit, its restore from its backup (.rawcooked.orig) failed, the file and its backup are kept");
 
     // Log
     if (Global.Cancel)

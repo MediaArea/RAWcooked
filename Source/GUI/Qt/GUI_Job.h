@@ -50,6 +50,7 @@ public:
     // Without a function the answer is no
     // Ask_Overwrite: "File <FileName> already exists<ExtraText>. Overwrite?", also for the log file of --log-name (FileName as given to the option)
     std::function<bool(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)> Ask_Overwrite;
+    // Ask_Question: also "File <FileName> is half written, ... Restore it from its backup <Backup>?" (rewrite in place by an edit interrupted), the file is then restored and handled
     std::function<bool(const QString& Question)> Ask_Question;
     // A file to edit is used by another program. Called in the thread of the creator of the job, which does not wait there (e.g. it shows a question which is not modal):
     // Answer is called later, once, from any thread, with the choice of the user (ApplyToAll: for all the other files of the job), the job waits for it; not called again before

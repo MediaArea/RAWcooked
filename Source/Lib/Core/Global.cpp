@@ -2084,6 +2084,47 @@ bool global::InUse_Retry(const string& FileName, const function<bool()>& IsFree)
 }
 
 //---------------------------------------------------------------------------
+bool global::Restore_Ask(const string& FileName, const string& Backup)
+{
+    if (!Restore_Callback)
+        return false; // Nobody can be asked (e.g. not a command line), the file is left as it is
+    unique_lock<mutex> Lock(InUse_Mutex); // One question at a time
+    if (Cancel || Stop_Requested)
+        return false;
+    switch (Mode)
+    {
+    case AlwaysYes:
+        return true;
+    case AlwaysNo:
+        return false;
+    default:;
+    }
+    const auto WasShown = ProgressIndicator_Suspend(); // Under the lock: not shown again by the end of the question of another thread
+    InUse_Count++; // Another question meanwhile, see InUse_Retry()
+    const auto IsYes = Restore_Callback(FileName, Backup);
+    if (Cancel)
+        return false; // Canceled during the question
+    if (WasShown)
+        ProgressIndicator_Resume();
+    return IsYes;
+}
+
+//---------------------------------------------------------------------------
+void global::Restore_Done(const string& FileName, const string& Backup)
+{
+    lock_guard<mutex> Lock(Restored_Mutex);
+    Restored.push_back(FileName);
+    Restored_Backups.insert(Backup);
+}
+
+//---------------------------------------------------------------------------
+bool global::Restore_IsDeleted(const string& Backup)
+{
+    lock_guard<mutex> Lock(Restored_Mutex);
+    return Restored_Backups.find(Backup) != Restored_Backups.end();
+}
+
+//---------------------------------------------------------------------------
 void global::ProgressIndicator_Stop()
 {
     lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);

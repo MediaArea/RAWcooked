@@ -3127,6 +3127,13 @@ public:
         Node->second.Failed = Run;
     }
 
+    // The file half written by a previous rewrite is restored from its backup: what was read from it is outdated
+    void                        Restored()
+    {
+        lock_guard<mutex> Lock_Temp(L.Mutex);
+        Node->second.Rewrites++;
+    }
+
 private:
     links&                      L;
     unique_lock<mutex>          Lock;
@@ -3164,6 +3171,20 @@ static bool Rewrite_Copy(file_rw& From, uint64_t From_Offset, file_rw& To, uint6
         Pos += Count;
     }
     return true;
+}
+
+//---------------------------------------------------------------------------
+// File written again with the Size bytes of Backup, false if not done: the mark first (the file is half written until the end), the first bytes last, when the rest is on the disk
+// and compared; Buffer: 2 * Buffer_Size bytes
+static bool Rewrite_FromBackup(file_rw& File, file_rw& Backup, uint64_t Size, uint8_t* Buffer, size_t Buffer_Size)
+{
+    static const auto Mark_Size = File_Rewrite_Mark_Size;
+    uint8_t First[Mark_Size];
+    uint64_t Size_After;
+    return File.Write(0, File_Rewrite_Mark, Mark_Size) && File.Flush()
+        && Rewrite_Copy(Backup, Mark_Size, File, Mark_Size, Size - Mark_Size, Buffer, Buffer_Size) && File.Resize(Size) && File.Flush()
+        && File.Size(Size_After) && Size_After == Size && Rewrite_IsSame(File, Backup, Size, Buffer, Buffer_Size, Mark_Size)
+        && Backup.Read(0, First, Mark_Size) && File.Write(0, First, Mark_Size) && File.Flush() && File.HasBytes(First, Mark_Size);
 }
 
 //---------------------------------------------------------------------------
@@ -3348,12 +3369,8 @@ rewrite File_Rewrite(const string& FileName, const string& Temp_Name, const stri
     // Restored from the backup, if the file is not as before (e.g. nothing was written); the backup is kept only if the file is not as before after that
     // As for the new content: the mark first (the last write may have replaced it), the first bytes last, when the rest is on the disk and compared
     auto IsRestored = File.Size(Size) && Size == File_Size && Rewrite_IsSame(File, Backup, File_Size, Buffer, Buffer_Size);
-    if (!IsRestored && File.Write(0, File_Rewrite_Mark, Mark_Size) && File.Flush())
-    {
-        IsRestored = Rewrite_Copy(Backup, Mark_Size, File, Mark_Size, File_Size - Mark_Size, Buffer, Buffer_Size) && File.Resize(File_Size) && File.Flush()
-            && File.Size(Size) && Size == File_Size && Rewrite_IsSame(File, Backup, File_Size, Buffer, Buffer_Size, Mark_Size)
-            && Backup.Read(0, First, Mark_Size) && File.Write(0, First, Mark_Size) && File.Flush() && File.HasBytes(First, Mark_Size);
-    }
+    if (!IsRestored)
+        IsRestored = Rewrite_FromBackup(File, Backup, File_Size, Buffer, Buffer_Size);
     if (IsRestored)
     {
         // As before, also its modification time (if possible): the file is not seen as changed by another program
@@ -3366,6 +3383,63 @@ rewrite File_Rewrite(const string& FileName, const string& Temp_Name, const stri
     }
     Rewrite.Rewritten(rewrite_info(), Content.Run, true);
     return rewrite::NotRestored;
+}
+
+//---------------------------------------------------------------------------
+restore File_Restore(const string& FileName, const string& Backup_Name, bool& IsBackupLeft, const file_inuse& InUse, file_critical_hold* Hold)
+{
+    IsBackupLeft = false;
+    static const auto Mark_Size = File_Rewrite_Mark_Size;
+    static const size_t Buffer_Size = 4 * 1024 * 1024;
+    const unique_ptr<uint8_t[]> Buffer_Memory(new (nothrow) uint8_t[2 * Buffer_Size]);
+    const auto Buffer = Buffer_Memory.get();
+    if (!Buffer)
+        return restore::NotDone;
+
+    // The file, whatever the name used: no file map has it open, as for a rewrite
+    links_id Id;
+    if (!Links_Id(FileName, Id))
+        return restore::NotDone;
+    links_rewrite Rewrite(Id);
+    if (Rewrite.File().IsBroken || !Rewrite.WaitReaders())
+        return restore::NotDone; // A rewrite of this run failed and the file is not restored: nothing more is written in it
+    Rewrite.Unlock();
+
+    // The backup, never half written itself
+    file_rw Backup;
+    uint64_t Size;
+    uint8_t First[Mark_Size];
+    if (!Backup.Open(Backup_Name, file_rw::Mode_Read) || !Backup.Size(Size) || Size < Mark_Size || !Backup.Read(0, First, Mark_Size) || File_IsRewriteMark(First, Mark_Size))
+        return restore::NotDone;
+
+    // Opened before anything is written; used by another program: it may be tried again, the other names of the file are not opened meanwhile
+    file_rw File;
+    auto IsOpen = File.Open(FileName, file_rw::Mode_ReadWrite);
+    while (!IsOpen)
+    {
+        if (!File.IsInUse || !InUse || !InUse(FileName, [&]() { IsOpen = File.Open(FileName, file_rw::Mode_ReadWrite, false); return IsOpen; }))
+            return restore::NotDone;
+        if (!IsOpen)
+            IsOpen = File.Open(FileName, file_rw::Mode_ReadWrite);
+    }
+    links_id Id_Open;
+    uint64_t File_Size;
+    if (!File.Id(Id_Open) || Id_Open != Id || !File.Size(File_Size))
+        return restore::NotDone;
+    if (File_Size < Mark_Size || !File.Read(0, First, Mark_Size) || !File_IsRewriteMark(First, Mark_Size))
+        return restore::NotHalfWritten;
+
+    // From now up to the end, not cut by the termination of the program asked by the user; until the first bytes are written, the file still begins with the mark
+    critical Critical(FileName);
+    if (!Critical.IsAllowed)
+        return restore::NotDone;
+    Critical.Keep(Hold);
+    if (!Rewrite_FromBackup(File, Backup, Size, Buffer, Buffer_Size))
+        return restore::NotDone;
+    Rewrite.Restored();
+    File.Close();
+    IsBackupLeft = !Backup.Delete();
+    return restore::Done;
 }
 
 //---------------------------------------------------------------------------
