@@ -47,6 +47,18 @@ while read file ; do
     fi
 
     clean
+
+    # --no-compute-output-hash
+    run_rawcooked --file --all --no-compute-output-hash "${files_path}/${file}"
+    check_success "file rejected at input" "file accepted at input"
+
+    # check result
+    if echo "${cmd_stdout}" | grep -q "MD5 is" ; then
+        echo "NOK: ${test}/${file}, md5 of the output computed with --no-compute-output-hash" >&${fd}
+        status=1
+    fi
+
+    clean
 done < "${script_path}/hash.txt"
 
 exit ${status}
