@@ -41,12 +41,14 @@ static const char* MessageText[] =
 {
     "file (can not be open)",
     "file names (sequence names e.g. 09 and 9)",
+    "file (can not be read)",
 };
 
 enum code : uint8_t
 {
     FileCanNotBeOpen,
     FileNameSequence,
+    FileCanNotBeRead,
     Max
 };
 
@@ -674,8 +676,25 @@ bool input::CheckFormat(const sequence_format& First, input_base_uncompressed& F
 }
 
 //---------------------------------------------------------------------------
+bool input::ReadErrors(filemap* FileMap, errors* Errors)
+{
+    auto List = filemap::ReadErrors_Take(Errors);
+    if (FileMap)
+    {
+        auto Current = FileMap->ReadError_Take();
+        if (Current.Code)
+            List.insert(List.begin(), Current);
+    }
+    if (Errors)
+        for (const auto& Item : List)
+            Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeRead, Item.FileName + " (" + SystemError_Text(Item.Code) + ')');
+    return !List.empty();
+}
+
+//---------------------------------------------------------------------------
 bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel)
 {
+    FileMap.ReadErrors_SetOwner(Errors);
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
 
     // A failure may be temporary (e.g. network storage briefly unavailable, file used by another program): tried again after 1, 2 and 4 seconds

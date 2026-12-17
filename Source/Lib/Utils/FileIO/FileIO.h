@@ -121,6 +121,19 @@ public:
     // Copy of bytes of the file at Offset, read from the file instead of the memory map (no page faults, faster for a copy), true if not possible (memory map method only)
     bool                        Read(size_t Offset, uint8_t* Buffer, size_t Read_Size);
 
+    // Read errors of memory maps (e.g. network storage unavailable while a file is read): no crash, the content of the map becomes zeros and the error is kept
+    struct read_error
+    {
+        string                  FileName;
+        int                     Code; // System error
+    };
+    // Owner of the errors of the next memory maps (e.g. the errors of a run, several runs may be in the same process)
+    void                        ReadErrors_SetOwner(const void* Owner) { ReadErrors_Owner = Owner; }
+    // Error of the current memory map (Code 0 if none), then reported only by the caller
+    read_error                  ReadError_Take();
+    // Errors of the other memory maps of this owner (e.g. held for a hash in another thread), when they are released
+    static vector<read_error>   ReadErrors_Take(const void* Owner);
+
 private:
     #if defined(_WIN32) || defined(_WINDOWS)
     void*                       Private = (void*)-1;
@@ -131,6 +144,8 @@ private:
     method                      Method = {};
     bool                        AlsoWrite = false;
     void*                       Map = nullptr; // Memory map, with the count of its users
+    string                      FileName; // Name of the file of the memory map, for its read errors
+    const void*                 ReadErrors_Owner = nullptr;
     size_t                      Header_Size = 0; // Count of bytes read in header mode
     uint8_t*                    Header_Buffer = nullptr; // Buffer for header mode, kept for the next files, aligned for reads without the file cache
     size_t                      Header_Buffer_Size = 0;

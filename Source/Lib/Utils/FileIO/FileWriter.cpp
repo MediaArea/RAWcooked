@@ -169,6 +169,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         if (!Mode[NoOutputCheck] && !Output->Write.IsOpen())
         {
             // File already exists, we want to check it
+            Output->Read.ReadErrors_SetOwner(Errors); // Read errors reported with the other errors
             if (Output->Read.Open_ReadMode(BaseDirectory + OutputFileName))
             {
                 Output->Offset = (size_t)-1;

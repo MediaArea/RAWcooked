@@ -221,6 +221,10 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
     SingleFile.Parse(FileMap);
     Global.ProgressIndicator_Increment();
 
+    // Read error (e.g. network storage unavailable while the file is read): the parsed content is not the one of the file
+    if (input::ReadErrors(&FileMap, &Global.Errors))
+        return true;
+
     if (SingleFile.ParserCode == Parser_EXR && SingleFile.IsDetected() && Global.Actions[Action_Encode] && !Global.Actions[Action_Check] && !Global.AnalyzeOnly) // Only an encoding is refused, the content can be listed or edited
     {
         Global.ProgressIndicator_Stop();
@@ -1184,6 +1188,7 @@ int core::Run(const char* argv[], int argc)
         return 1;
     }
     HasRun = true;
+    filemap::ReadErrors_Take(&Global.Errors); // Read errors of a previous core with the same address, if any
 
     // Nothing is kept from a previous run in the same process, except the FFmpeg libraries if they are loaded
     FFmpeg_Library_Reset(); // Before the command line, which may provide a library
@@ -1264,6 +1269,10 @@ int core::Run(const char* argv[], int argc)
         Global.Hashes->CheckFromFiles = true;
         Global.Hashes->WouldBeError = true;
     }
+
+    // Read errors not reported by the parsing (e.g. hash of a file in another thread)
+    if (input::ReadErrors(nullptr, &Global.Errors) && !Value)
+        Value = 1;
 
     // Progress indicator
     Global.ProgressIndicator_Stop();
@@ -1555,6 +1564,7 @@ int core::Run(const char* argv[], int argc)
     if (!Value && !Global.DisplayCommand && !Global.AnalyzeOnly && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
     {
         parse_info ParseInfo(*this);
+        ParseInfo.FileMap.ReadErrors_SetOwner(&Global.Errors);
         Value = ParseInfo.FileMap.Open_ReadMode(Global.OutputFileName);
         if (!Value)
         {
@@ -1594,6 +1604,7 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Global errors
+    input::ReadErrors(nullptr, &Global.Errors); // Not reported by the check after the encoding
     if (Global.Errors.HasErrors())
     {
         cerr << Global.Errors.ErrorMessage() << endl;

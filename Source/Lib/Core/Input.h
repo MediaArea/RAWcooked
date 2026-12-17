@@ -60,6 +60,7 @@ public:
     static int FileName_Compare(const string& Left, const string& Right);
 
     // I/O
+    static bool ReadErrors(filemap* FileMap, errors* Errors); // Read errors of the memory map of FileMap (if not null) and of the other memory maps (e.g. network storage unavailable), true if any
     static bool OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite = false, size_t HeaderSize = 0, const directory* Dir = nullptr, const atomic<bool>* Cancel = nullptr); // Only the header is read if HeaderSize is not 0, the file is opened relative to Dir if it is directly in it, only for reading if it can not be written, tried again a few times if it can not be open (no new try if Cancel is set)
 };
 
