@@ -282,7 +282,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "The MD5 hash of the Matroska file is computed while a decoding, a check or the full check after an encoding reads it, and written in the Log view. "
         "The quick check after an encoding does not compute it. "
-        "It is always computed with a preset of the checks."),
+        "A preset of the checks computes it, except if this option is then unchecked."),
         gui_option::Type_Bool,
         "--compute-output-hash|",
         "0", E | D | C, nullptr,
@@ -517,7 +517,7 @@ Presets_List[] =
     { "Hash",               "1",                "0",    "--no-hash" },
     { "Gaps",               "--accept-gaps",    "",     nullptr }, // No option asks again once --all accepts
     { "Info",               "1",                "0",    "--no-info" },
-    { "ComputeOutputHash",  "1",                "1",    nullptr }, // Both presets set it and no option removes it
+    { "ComputeOutputHash",  "1",                "1",    "--no-compute-output-hash" }, // Both presets set it
 };
 
 //***************************************************************************

@@ -128,7 +128,7 @@ public:
     int SetVersion(const char* Value);
     int SetOption(const char* argv[], int& i, int argc);
     int SetOutputFileName(const char* FileName);
-    int SetComputeOutputHash();
+    int SetComputeOutputHash(bool Value);
     int SetBinName(const char* FileName);
     int SetLicenseKey(const char* Key, bool Add);
     int SetSubLicenseId(uint64_t Id);

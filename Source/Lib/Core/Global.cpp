@@ -61,9 +61,9 @@ int global::SetOutputFileName(const char* FileName)
 }
 
 //---------------------------------------------------------------------------
-int global::SetComputeOutputHash()
+int global::SetComputeOutputHash(bool Value)
 {
-    Actions.set(Action_ComputeOutputHash, true);
+    Actions.set(Action_ComputeOutputHash, Value);
     return 0;
 }
 
@@ -648,7 +648,7 @@ int global::SetAll(bool Value)
         return ReturnValue;
     if (int ReturnValue = SetHash(Value))
         return ReturnValue;
-    if (int ReturnValue = SetComputeOutputHash())
+    if (int ReturnValue = SetComputeOutputHash(true))
         return ReturnValue;
     return 0;
 }
@@ -1226,6 +1226,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (Value)
                 return Value;
         }
+        else if (strcmp(argv[i], "--no-compute-output-hash") == 0)
+        {
+            int Value = SetComputeOutputHash(false);
+            if (Value)
+                return Value;
+        }
         else if (strcmp(argv[i], "--no-hash") == 0)
         {
             int Value = SetHash(false);
@@ -1246,7 +1252,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
         }
         else if (strcmp(argv[i], "--compute-output-hash") == 0)
         {
-            int Value = SetComputeOutputHash();
+            int Value = SetComputeOutputHash(true);
             if (Value)
                 return Value;
         }

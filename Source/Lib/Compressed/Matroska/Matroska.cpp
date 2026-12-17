@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -90,33 +91,131 @@ using namespace matroska_issue;
 //---------------------------------------------------------------------------
 // Hash
 
+// Hash of the whole file, in its own thread: the parser gives the frames to the decoders and must not be slowed down by it
 struct output_hash {
-    MD5_CTX MD5;
-    uint64_t Offset = 0;
-    bool Disabled = false;
-
-    output_hash()
+    // File_ is the memory map of the whole file, opened as long as this object exists
+    output_hash(filemap* File_)
+        : File(File_)
+        , Map(File_->Hold())
+        , Map_Data(File_->Data())
     {
         MD5_Init(&MD5);
+        if (Map)
+            Thread = thread(&output_hash::Run, this);
     }
 
-    // Buffer is the current data of the file, its address changes after a remap
+    // The data not yet hashed is ignored
+    ~output_hash()
+    {
+        End(true);
+        if (Map)
+            filemap::Release(Map);
+    }
+
+    // Next data of the file is at Buffer + Offset, the address of Buffer changes after a remap
     void Update(const uint8_t* Buffer, size_t Size)
     {
-        do {
-            unsigned long SizeLong = Size >= (unsigned long)-1 ? (unsigned long)-1 : (unsigned long)Size;
-            MD5_Update(&MD5, Buffer + Offset, SizeLong);
-            Offset += SizeLong;
-            Size -= SizeLong;
-        } while (Size);
+        if (!Map)
+        {
+            Compute(Buffer + Offset, Size);
+            Offset += Size;
+            return;
+        }
+
+        unique_lock<mutex> Lock(Mutex);
+        Offset += Size;
+        Condition.notify_all();
+
+        // Not too much data late
+        auto Offset_Wanted = min(Late_Offsets[Late_Pos], Offset - min(Offset, (uint64_t)Late_Min));
+        Late_Offsets[Late_Pos] = Offset;
+        Late_Pos = (Late_Pos + 1) % Late_Count;
+        if (Offset_Done < Offset_Wanted)
+        {
+            TRACE_SCOPE("Wait hash file");
+            Condition.wait(Lock, [&] { return Offset_Done >= Offset_Wanted; });
+        }
     }
 
     md5 MD5_Final()
     {
+        End(false);
         md5 MD5_Result;
         ::MD5_Final(MD5_Result.data(), &MD5);
         return MD5_Result;
     }
+
+    uint64_t Offset = 0; // End of the data given by the parser
+    bool Disabled = false;
+
+private:
+    static const size_t Block_Size = 0x100000; // Read then hashed while it is in the cache of the CPU
+    // Limit of the late data, the biggest of a count of calls of Update() (1 per frame, or per group of small frames) and of a size:
+    // enough for all decoders, not more, else if the hash is slower than the decoders they would slow it down by using all the CPU
+    static const size_t Late_Count = 8;
+    static const uint64_t Late_Min = 0x1000000;
+
+    void Compute(const uint8_t* Data, size_t Size)
+    {
+        while (Size)
+        {
+            auto SizeLong = Size >= (unsigned long)-1 ? (unsigned long)-1 : (unsigned long)Size;
+            MD5_Update(&MD5, Data, SizeLong);
+            Data += SizeLong;
+            Size -= SizeLong;
+        }
+    }
+
+    void Run()
+    {
+        trace::ThreadName("Hash file");
+        vector<uint8_t> Block(Block_Size);
+        unique_lock<mutex> Lock(Mutex);
+        for (;;)
+        {
+            Condition.wait(Lock, [&] { return Offset_Done != Offset || IsEnd; });
+            if (IsAborted || Offset_Done == Offset)
+                return;
+            auto Size = (size_t)min(Offset - Offset_Done, (uint64_t)Block_Size);
+            Lock.unlock();
+            {
+                TRACE_SCOPE("Hash file");
+                if (File->Read((size_t)Offset_Done, Block.data(), Size)) // Read from the file if possible (faster than the first access to the memory map)
+                    Compute(Map_Data + Offset_Done, Size);
+                else
+                    Compute(Block.data(), Size);
+            }
+            Lock.lock();
+            Offset_Done += Size;
+            Condition.notify_all();
+        }
+    }
+
+    void End(bool Abort)
+    {
+        if (!Thread.joinable())
+            return;
+        {
+            lock_guard<mutex> Lock(Mutex);
+            IsEnd = true;
+            IsAborted = Abort;
+        }
+        Condition.notify_all();
+        Thread.join();
+    }
+
+    MD5_CTX MD5;
+    filemap* File;
+    void* Map; // Memory map kept (not changed by a remap), nullptr if it can not be kept: no thread
+    const uint8_t* Map_Data;
+    thread Thread;
+    mutex Mutex;
+    condition_variable Condition;
+    uint64_t Offset_Done = 0; // Changed only by the thread
+    uint64_t Late_Offsets[Late_Count] = {}; // Offset after each of the last calls of Update(), used only by the parser
+    size_t Late_Pos = 0; // Oldest one
+    bool IsEnd = false;
+    bool IsAborted = false;
 };
 
 //---------------------------------------------------------------------------
@@ -449,7 +548,7 @@ void matroska::ParseBuffer()
     Buffer_Offset = 0;
     Level = 0;
     if ((Actions[Action_Decode] || Actions[Action_Check]) && Actions[Action_ComputeOutputHash])
-        OutputHash = new output_hash;
+        OutputHash = new output_hash(FileMap);
 
     // Progress indicator
     Cluster_Timestamp = 0;
@@ -552,7 +651,6 @@ void matroska::ParseBuffer()
             auto Hash_Size = Buffer_Offset - OutputHash->Offset;
             if (NeedRemap || Hash_Size >= 0x100000)
             {
-                TRACE_SCOPE("Hash file");
                 OutputHash->Update(Buffer.Data(), Hash_Size);
             }
         }

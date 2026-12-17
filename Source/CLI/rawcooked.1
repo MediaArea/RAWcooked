@@ -72,6 +72,13 @@ The default output value is opposite to the input. Expect \fI${Input}.mkv\fR if 
 .TP
 .B --compute-output-hash
 Compute the hash of the output file while checking it.
+.br
+Included in \fB--all\fR.
+.TP
+.B --no-compute-output-hash
+Don't compute the hash of the output file, e.g. after \fB--all\fR if it is computed by another tool (the check may be faster).
+.br
+The reversibility check does not depend on it.
 .TP
 .B --output-version \fIvalue\fR
 Set the version of the output.

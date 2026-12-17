@@ -837,13 +837,19 @@ static const vector<vulkan_device_info>& Vulkan_Detect(bool Wait = false)
 }
 
 //---------------------------------------------------------------------------
-bool FFmpeg_Library_VulkanDetectFailed(string& Error)
+string FFmpeg_Library_VulkanNoGPU()
 {
+    string Error;
+    if (!FFmpeg_Library_Load(&Error))
+        return "FFmpeg libraries not available: " + Error;
     lock_guard<mutex> Lock(Vulkan_Detect_Mutex);
-    if (!Vulkan_Devices.empty() || !Vulkan_Detect_Tries)
-        return false;
-    Error = Vulkan_Detect_Error;
-    return true;
+    string Result = "Vulkan device not available";
+    if (Vulkan_Devices.empty())
+        return Vulkan_Detect_Error.empty() ? Result : (Result + ": " + Vulkan_Detect_Error);
+    Result = "no GPU in the Vulkan devices: ";
+    for (const auto& Device : Vulkan_Devices)
+        Result += (&Device == &Vulkan_Devices.front() ? "" : ", ") + (Device.Name.empty() ? string("unknown device") : Device.Name);
+    return Result;
 }
 
 //---------------------------------------------------------------------------
@@ -1075,9 +1081,9 @@ vector<size_t> FFmpeg_Library_Vulkan(bool)
 }
 
 //---------------------------------------------------------------------------
-bool FFmpeg_Library_VulkanDetectFailed(string&)
+string FFmpeg_Library_VulkanNoGPU()
 {
-    return false;
+    return "FFmpeg is not supported in this build";
 }
 
 //---------------------------------------------------------------------------
