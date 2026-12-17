@@ -68,7 +68,7 @@ static void Stats_VulkanSelected(size_t Device, const string& DeviceName, bool I
 
 //---------------------------------------------------------------------------
 // FFmpeg decoder which is not explicitly requested (e.g. auto decoder) not used, with the reason, so a slow decoding without GPU is explained
-// The missing Vulkan device is shown once per run, a decoder once per track
+// The missing GPU is shown once per run, a decoder once per track
 static bool Stats_NoDevice_IsShown = false;
 static void Stats_DecoderNotUsed(const ffmpeg_decode_failure& Failure)
 {
@@ -79,7 +79,7 @@ static void Stats_DecoderNotUsed(const ffmpeg_decode_failure& Failure)
         if (Stats_NoDevice_IsShown)
             return;
         Stats_NoDevice_IsShown = true;
-        Info = "Info: no GPU used for decoding (Vulkan device not available";
+        Info = "Info: no GPU used for decoding (" + Failure.Error;
     }
     else
     {
@@ -91,9 +91,9 @@ static void Stats_DecoderNotUsed(const ffmpeg_decode_failure& Failure)
         case ffmpeg_decode_failure::reason::Unsupported: Info += "it does not support this stream"; break;
         default: Info += "it failed to decode its first frame";
         }
+        if (!Failure.Error.empty())
+            Info += ": " + Failure.Error;
     }
-    if (!Failure.Error.empty())
-        Info += ": " + Failure.Error;
     Info += ").";
     cerr << "                                                            \r"; // Clean up the progress indicator
     cerr << Info << '\n' << endl;

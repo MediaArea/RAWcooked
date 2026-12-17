@@ -44,8 +44,8 @@ void FFmpeg_Library_Reset();
 // A failed detection (no Vulkan device) is not kept, the next calls try again a few times per run (see FFmpeg_Library_Reset()), with a wait between the tries if AllowCPU (Vulkan is wanted, e.g. the encoder just used it)
 std::vector<size_t> FFmpeg_Library_Vulkan(bool AllowCPU = false);
 
-// The last detection of the Vulkan devices failed, Error is set to the message of FFmpeg about it (maybe empty)
-bool FFmpeg_Library_VulkanDetectFailed(std::string& Error);
+// Reason why FFmpeg_Library_Vulkan() returned no device (FFmpeg libraries not available, no Vulkan device, or CPU implementations only), for messages
+std::string FFmpeg_Library_VulkanNoGPU();
 
 // Last message of FFmpeg with the error level in the current thread, since the last call or FFmpeg_Library_LogClear(), empty if none
 // Available when FFmpeg log is quiet (see FFmpeg_Library_Vulkan()), else FFmpeg shows its messages itself
