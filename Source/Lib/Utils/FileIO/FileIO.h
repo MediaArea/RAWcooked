@@ -39,6 +39,12 @@ void FileName_Sanitize(string& Name);
 // Name of a file which does not exist in the temporary directory of the system (Prefix, identifier of the process, Suffix), empty if no usable temporary directory
 string TempFileName(const string& Prefix, const string& Suffix);
 
+// Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()
+int SystemError();
+void SystemError_Clear();
+// Text of an error of the system, with its code
+string SystemError_Text(int Code);
+
 // Directory kept open for opening the files in it from their name (cheaper than from the full path, which is parsed again for each file)
 class directory
 {

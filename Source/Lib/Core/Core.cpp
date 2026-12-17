@@ -257,7 +257,7 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
         S.FileMetadata.Read(Name); // Before the reading of the file (access time)
     else
         S.FileMetadata.Clear();
-    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir)) {
+    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel)) {
         return true;
     }
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
@@ -924,7 +924,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                     *Global.Log += Info;
             }
             ParseInfo.FileMap.Close();
-            if (input::OpenInput(ParseInfo.FileMap, *FileOpenName, 0, &Global.Errors))
+            if (input::OpenInput(ParseInfo.FileMap, *FileOpenName, 0, &Global.Errors, false, 0, nullptr, &Global.Cancel))
             {
                 ReturnValue = 1;
                 break;
@@ -1141,7 +1141,7 @@ int core::ParseFile(size_t Files_Pos)
         ParseInfo.FileMetadata.Read(*ParseInfo.Name);
 
     // Open file
-    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled))
+    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel))
         return 1;
 
     // Compressed content

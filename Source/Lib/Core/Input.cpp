@@ -7,7 +7,9 @@
 //---------------------------------------------------------------------------
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <iostream>
+#include <thread>
 #if defined(_WIN32) || defined(_WINDOWS)
     #include "windows.h"
     #include <io.h> // File existence
@@ -672,17 +674,33 @@ bool input::CheckFormat(const sequence_format& First, input_base_uncompressed& F
 }
 
 //---------------------------------------------------------------------------
-bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir)
+bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel)
 {
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
-    if (Open(AlsoWrite) && (!AlsoWrite || Open(false))) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
+
+    // A failure may be temporary (e.g. network storage briefly unavailable, file used by another program): tried again after 1, 2 and 4 seconds
+    // Not tried again if the file does not exist or if the error is not from the system (e.g. 4+ GiB file in 32-bit mode)
+    static const int Tries_Max = 4;
+    int Code = 0;
+    for (int Try = 0;; Try++)
     {
-        if (Errors)
-        {
-            Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Name);
-        }
-        return true;
+        SystemError_Clear();
+        if (!Open(AlsoWrite) || (AlsoWrite && !Open(false))) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
+            return false;
+        Code = SystemError();
+        #if defined(_WIN32) || defined(_WINDOWS)
+            auto NotFound = Code == ERROR_FILE_NOT_FOUND;
+        #else
+            auto NotFound = Code == ENOENT;
+        #endif
+        if (!Code || NotFound || Try + 1 >= Tries_Max || (Cancel && Cancel->load()))
+            break;
+        this_thread::sleep_for(chrono::seconds(1 << Try));
     }
 
-    return false;
+    if (Errors)
+    {
+        Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+    }
+    return true;
 }

@@ -15,6 +15,7 @@
 #include <iostream>
 #include <sstream>
 #include <fstream>
+#include <system_error>
 #if defined(_WIN32) || defined(_WINDOWS)
     #include "windows.h"
     #include <winternl.h> // NtCreateFile
@@ -446,6 +447,43 @@ string TempFileName(const string& Prefix, const string& Suffix)
             return Name;
     }
     return {};
+}
+
+//---------------------------------------------------------------------------
+int SystemError()
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        return (int)GetLastError();
+    #else
+        return errno;
+    #endif
+}
+
+//---------------------------------------------------------------------------
+void SystemError_Clear()
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        SetLastError(NO_ERROR);
+    #else
+        errno = 0;
+    #endif
+}
+
+//---------------------------------------------------------------------------
+string SystemError_Text(int Code)
+{
+    string Text;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        wchar_t* Buffer = nullptr;
+        if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)Code, 0, (LPWSTR)&Buffer, 0, nullptr) && Buffer)
+            Text = NarrowFileName(Buffer); // Same code page as the file names
+        LocalFree(Buffer);
+    #else
+        Text = generic_category().message(Code); // Thread safe, unlike strerror()
+    #endif
+    while (!Text.empty() && (Text.back() == '\n' || Text.back() == '\r' || Text.back() == ' ' || Text.back() == '.'))
+        Text.pop_back();
+    return "system error " + to_string(Code) + (Text.empty() ? string() : (": " + Text));
 }
 
 //---------------------------------------------------------------------------
