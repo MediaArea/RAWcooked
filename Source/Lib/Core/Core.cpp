@@ -258,7 +258,10 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
 {
     const auto& Name = RemovedFiles[i].FileName;
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
-        S.FileMetadata.Read(Name); // Before the reading of the file (access time)
+    {
+        if (input::ReadMetadata(S.FileMetadata, Name, &Global.Errors, &Global.Cancel)) // Before the reading of the file (access time)
+            return true; // It would be silently missing
+    }
     else
         S.FileMetadata.Clear();
     if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel)) {
@@ -1141,8 +1144,8 @@ int core::ParseFile(size_t Files_Pos)
     ParseInfo.Name = &Input.Files[Files_Pos].FileName;
 
     // File system metadata, before the reading of the file (access time)
-    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
-        ParseInfo.FileMetadata.Read(*ParseInfo.Name);
+    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel))
+        return 1; // It would be silently missing
 
     // Open file
     if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel))

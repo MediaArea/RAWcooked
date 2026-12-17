@@ -42,6 +42,7 @@ static const char* MessageText[] =
     "file (can not be open)",
     "file names (sequence names e.g. 09 and 9)",
     "file (can not be read)",
+    "file (file system metadata can not be read)",
 };
 
 enum code : uint8_t
@@ -49,6 +50,7 @@ enum code : uint8_t
     FileCanNotBeOpen,
     FileNameSequence,
     FileCanNotBeRead,
+    MetadataCanNotBeRead,
     Max
 };
 
@@ -477,7 +479,12 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
         while (Name.size() > 1 && (Name.back() == '/' || Name.back() == PathSeparator))
             Name.pop_back();
         Dirs->push_back({Name, {}});
-        Dirs->back().Metadata.Read(Name);
+        int Code;
+        if (input::Tries(Code, [&]() { return Dirs->back().Metadata.Read(Name); }))
+        {
+            cerr << "Error: file system metadata of directory " << Name << " can not be read" << (Code ? (" (" + SystemError_Text(Code) + ')') : string()) << '.' << endl;
+            HasError_Sub = true; // Its metadata would be silently missing
+        }
     }
 
     #if defined(_WIN32) || defined(_WINDOWS)
@@ -696,30 +703,53 @@ bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, 
 {
     FileMap.ReadErrors_SetOwner(Errors);
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
-
-    // A failure may be temporary (e.g. network storage briefly unavailable, file used by another program): tried again after 1, 2 and 4 seconds
-    // Not tried again if the file does not exist or if the error is not from the system (e.g. 4+ GiB file in 32-bit mode)
-    static const int Tries_Max = 4;
-    int Code = 0;
-    for (int Try = 0;; Try++)
-    {
-        SystemError_Clear();
-        if (!Open(AlsoWrite) || (AlsoWrite && !Open(false))) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
-            return false;
-        Code = SystemError();
-        #if defined(_WIN32) || defined(_WINDOWS)
-            auto NotFound = Code == ERROR_FILE_NOT_FOUND;
-        #else
-            auto NotFound = Code == ENOENT;
-        #endif
-        if (!Code || NotFound || Try + 1 >= Tries_Max || (Cancel && Cancel->load()))
-            break;
-        this_thread::sleep_for(chrono::seconds(1 << Try));
-    }
+    int Code;
+    if (!Tries(Code, [&]() { return !Open(AlsoWrite) || (AlsoWrite && !Open(false)); }, Cancel)) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
+        return false;
 
     if (Errors)
     {
         Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
     }
     return true;
+}
+
+//---------------------------------------------------------------------------
+bool input::ReadMetadata(file_metadata& Metadata, const string& Name, errors* Errors, const atomic<bool>* Cancel)
+{
+    int Code;
+    if (!Tries(Code, [&]() { return Metadata.Read(Name); }, Cancel))
+        return false;
+
+    if (Errors)
+    {
+        Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::MetadataCanNotBeRead, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool input::Tries(int& Code, const function<bool()>& Try, const atomic<bool>* Cancel)
+{
+    // A failure may be temporary (e.g. network storage briefly unavailable, file used by another program): tried again after 1, 2 and 4 seconds
+    // Not tried again if the file does not exist or if the error is not from the system (e.g. 4+ GiB file in 32-bit mode)
+    static const int Tries_Max = 4;
+    for (int Try_Pos = 0;; Try_Pos++)
+    {
+        SystemError_Clear();
+        if (Try())
+        {
+            Code = 0;
+            return false;
+        }
+        Code = SystemError();
+        #if defined(_WIN32) || defined(_WINDOWS)
+            auto NotFound = Code == ERROR_FILE_NOT_FOUND;
+        #else
+            auto NotFound = Code == ENOENT;
+        #endif
+        if (!Code || NotFound || Try_Pos + 1 >= Tries_Max || (Cancel && Cancel->load()))
+            return true;
+        this_thread::sleep_for(chrono::seconds(1 << Try_Pos));
+    }
 }
