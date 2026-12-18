@@ -15,6 +15,7 @@
 #include <iostream>
 #include <sstream>
 #include <fstream>
+#include <system_error>
 #if defined(_WIN32) || defined(_WINDOWS)
     #include "windows.h"
     #include <winternl.h> // NtCreateFile
@@ -31,6 +32,7 @@
     #include <dirent.h>
     #include <fcntl.h>
     #include <glob.h>
+    #include <signal.h>
     #include <unistd.h>
     #include <sys/stat.h>
     #include <sys/mman.h>
@@ -449,6 +451,43 @@ string TempFileName(const string& Prefix, const string& Suffix)
 }
 
 //---------------------------------------------------------------------------
+int SystemError()
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        return (int)GetLastError();
+    #else
+        return errno;
+    #endif
+}
+
+//---------------------------------------------------------------------------
+void SystemError_Clear()
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        SetLastError(NO_ERROR);
+    #else
+        errno = 0;
+    #endif
+}
+
+//---------------------------------------------------------------------------
+string SystemError_Text(int Code)
+{
+    string Text;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        wchar_t* Buffer = nullptr;
+        if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)Code, 0, (LPWSTR)&Buffer, 0, nullptr) && Buffer)
+            Text = NarrowFileName(Buffer); // Same code page as the file names
+        LocalFree(Buffer);
+    #else
+        Text = generic_category().message(Code); // Thread safe, unlike strerror()
+    #endif
+    while (!Text.empty() && (Text.back() == '\n' || Text.back() == '\r' || Text.back() == ' ' || Text.back() == '.'))
+        Text.pop_back();
+    return "system error " + to_string(Code) + (Text.empty() ? string() : (": " + Text));
+}
+
+//---------------------------------------------------------------------------
 int directory::Open(const string& Path_)
 {
     Close();
@@ -690,6 +729,8 @@ int filemap::Open_ReadMode(const char* FileName, uintmax_t FileSize, method NewS
 
         return Remap(Begin, End);
     }
+
+    this->FileName = FileName;
 
     // Open, relative to the directory if possible
     // Random access if a directory is provided (only the beginning of the files is needed): no read-ahead of the rest of the files
@@ -1030,7 +1071,177 @@ struct filemap_map
     const uint8_t*              Data;
     size_t                      Size;
     std::atomic<size_t>         Count; // File map and holders
+    string                      FileName;
+    const void*                 Owner; // Owner of the errors
+    std::atomic<int>            Error{ 0 }; // System error of a read of the map, 0 if none
+    std::atomic<bool>           Reported{ false }; // Error reported by the user of the file map
+    std::atomic<bool>           Replaced{ false }; // Content replaced by zeros after a read error
+    std::atomic<int>            Replacement{ 0 }; // Replacement done (1) or not possible (-1)
+    filemap_map(const uint8_t* Data_, size_t Size_, const string& FileName_, const void* Owner_) : Data(Data_), Size(Size_), Count(1), FileName(FileName_), Owner(Owner_) {}
 };
+
+//---------------------------------------------------------------------------
+// Memory maps found from an address by the handler of the read errors (signal or exception handler: no lock, no allocation)
+static const size_t MapSlots_Size = 4096;
+static std::atomic<filemap_map*> MapSlots[MapSlots_Size];
+static void MapSlots_Add(filemap_map* Map)
+{
+    for (auto& Slot : MapSlots)
+    {
+        filemap_map* Expected = nullptr;
+        if (Slot.compare_exchange_strong(Expected, Map))
+            return;
+    }
+    // All the slots are used: a read error of this map is not handled
+}
+static void MapSlots_Remove(filemap_map* Map)
+{
+    for (auto& Slot : MapSlots)
+    {
+        auto Expected = Map;
+        if (Slot.compare_exchange_strong(Expected, nullptr))
+            return;
+    }
+}
+static filemap_map* MapSlots_Find(uintptr_t Address)
+{
+    for (auto& Slot : MapSlots)
+    {
+        auto Map = Slot.load();
+        if (Map && Address >= (uintptr_t)Map->Data && Address - (uintptr_t)Map->Data < Map->Size)
+            return Map;
+    }
+    return nullptr;
+}
+
+//---------------------------------------------------------------------------
+// Read errors of the memory maps, kept when the maps are released
+static mutex ReadErrors_Mutex;
+struct read_error_owned
+{
+    filemap::read_error         Error;
+    const void*                 Owner;
+};
+static vector<read_error_owned> ReadErrors;
+
+//---------------------------------------------------------------------------
+// Handler of the read errors of memory maps (e.g. network storage unavailable): the content of the map becomes zeros instead of a crash, the error is kept
+// Other faults are handled as before (default: crash)
+#if defined(_WIN32) || defined(_WINDOWS)
+typedef ULONG (NTAPI* RtlNtStatusToDosError_Type)(NTSTATUS);
+static RtlNtStatusToDosError_Type RtlNtStatusToDosError_Ptr = nullptr;
+static LONG CALLBACK ReadError_Handler(EXCEPTION_POINTERS* Info)
+{
+    auto Record = Info->ExceptionRecord;
+    auto IsInPageError = Record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
+    if ((!IsInPageError && Record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) || Record->NumberParameters < 2)
+        return EXCEPTION_CONTINUE_SEARCH;
+    auto Address = (uintptr_t)Record->ExceptionInformation[1];
+    auto Map = MapSlots_Find(Address);
+    if (!Map)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (IsInPageError)
+    {
+        // System error from the NT status of the read
+        int Code = ERROR_READ_FAULT;
+        if (Record->NumberParameters >= 3 && RtlNtStatusToDosError_Ptr)
+        {
+            auto Code_FromStatus = RtlNtStatusToDosError_Ptr((NTSTATUS)Record->ExceptionInformation[2]);
+            if (Code_FromStatus && Code_FromStatus != ERROR_MR_MID_NOT_FOUND)
+                Code = (int)Code_FromStatus;
+        }
+        int Expected = 0;
+        Map->Error.compare_exchange_strong(Expected, Code);
+
+        // The view is replaced by memory reserved at the same address, committed (zeros) when accessed
+        if (!Map->Replaced.exchange(true))
+            Map->Replacement = UnmapViewOfFile(Map->Data) && VirtualAlloc((void*)Map->Data, Map->Size, MEM_RESERVE, PAGE_READWRITE) == Map->Data ? 1 : -1;
+    }
+    else if (!Map->Replaced)
+        return EXCEPTION_CONTINUE_SEARCH; // Not after a read error
+    while (!Map->Replacement)
+        SwitchToThread(); // Replacement by another thread
+    if (Map->Replacement < 0)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t Chunk = 64 * 1024; // The view starts at a multiple of the allocation granularity
+    auto Begin = Address & ~(Chunk - 1);
+    auto End = (uintptr_t)Map->Data + Map->Size;
+    if (End - Begin > Chunk)
+        End = Begin + Chunk;
+    if (VirtualAlloc((void*)Begin, End - Begin, MEM_COMMIT, PAGE_READWRITE) != (void*)Begin)
+        return EXCEPTION_CONTINUE_SEARCH;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+#else
+static struct sigaction ReadError_Previous;
+static void ReadError_Handler(int, siginfo_t* Info, void*)
+{
+    if (auto Map = MapSlots_Find((uintptr_t)Info->si_addr))
+    {
+        int Expected = 0;
+        Map->Error.compare_exchange_strong(Expected, EIO); // The system error of the read is not provided
+        if (!Map->Replaced.exchange(true))
+        {
+            int Flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+            #if defined(MAP_NORESERVE)
+                Flags |= MAP_NORESERVE;
+            #endif
+            Map->Replacement = mmap(const_cast<uint8_t*>(Map->Data), Map->Size, PROT_READ | PROT_WRITE, Flags, -1, 0) == MAP_FAILED ? -1 : 1;
+        }
+        while (!Map->Replacement)
+            ; // Replacement by another thread
+        if (Map->Replacement > 0)
+            return; // The read is done again, from the zeros
+    }
+    sigaction(SIGBUS, &ReadError_Previous, nullptr); // Not a read error of a memory map: previous handler when the instruction is run again
+}
+#endif
+static void ReadError_Install()
+{
+    static once_flag Once;
+    call_once(Once, []() {
+        #if defined(_WIN32) || defined(_WINDOWS)
+            RtlNtStatusToDosError_Ptr = (RtlNtStatusToDosError_Type)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError");
+            AddVectoredExceptionHandler(1, ReadError_Handler);
+        #else
+            struct sigaction Action = {};
+            Action.sa_sigaction = ReadError_Handler;
+            Action.sa_flags = SA_SIGINFO;
+            sigemptyset(&Action.sa_mask);
+            sigaction(SIGBUS, &Action, &ReadError_Previous);
+        #endif
+    });
+}
+
+//---------------------------------------------------------------------------
+filemap::read_error filemap::ReadError_Take()
+{
+    auto M = (filemap_map*)Map;
+    if (!M)
+        return {};
+    auto Code = M->Error.load();
+    if (!Code)
+        return {};
+    M->Reported = true;
+    return { M->FileName, Code };
+}
+
+//---------------------------------------------------------------------------
+vector<filemap::read_error> filemap::ReadErrors_Take(const void* Owner)
+{
+    lock_guard<mutex> Lock(ReadErrors_Mutex);
+    vector<read_error> ToReturn;
+    vector<read_error_owned> Others;
+    for (auto& Item : ReadErrors)
+    {
+        if (Item.Owner == Owner)
+            ToReturn.push_back(std::move(Item.Error));
+        else
+            Others.push_back(std::move(Item));
+    }
+    ReadErrors.swap(Others);
+    return ToReturn;
+}
 
 //---------------------------------------------------------------------------
 void* filemap::Hold()
@@ -1047,10 +1258,20 @@ void filemap::Release(void* Map_)
     auto Map = (filemap_map*)Map_;
     if (--Map->Count)
         return;
+    MapSlots_Remove(Map);
+    if (auto Code = Map->Error.load())
+        if (!Map->Reported)
+        {
+            lock_guard<mutex> Lock(ReadErrors_Mutex);
+            ReadErrors.push_back({ { Map->FileName, Code }, Map->Owner });
+        }
 #if defined(_WIN32) || defined(_WINDOWS)
-    UnmapViewOfFile(Map->Data);
+    if (!Map->Replaced)
+        UnmapViewOfFile(Map->Data);
+    else if (Map->Replacement > 0)
+        VirtualFree((void*)Map->Data, 0, MEM_RELEASE);
 #else
-    munmap_const(Map->Data, Map->Size);
+    munmap_const(Map->Data, Map->Size); // Also the zeros of a replacement
 #endif
     delete Map;
 }
@@ -1194,7 +1415,10 @@ int filemap::Remap(size_t Begin, size_t End)
         return 1;
     }
     AssignKeepSizeBase((const uint8_t*)NewData);
-    Map = new filemap_map{ (const uint8_t*)NewData, Size(), { 1 } };
+    ReadError_Install();
+    auto NewMap = new filemap_map((const uint8_t*)NewData, Size(), FileName, ReadErrors_Owner);
+    MapSlots_Add(NewMap);
+    Map = NewMap;
     return 0;
 }
 
