@@ -538,7 +538,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 }
 
 //---------------------------------------------------------------------------
-bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis)
+bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis)
 {
     const auto& Name = RemovedFiles[i].FileName;
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
@@ -551,6 +551,8 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse())) { // The files of an edited track may be freed by the user
         return true;
     }
+    if (!RemovedFiles[i].FileSize)
+        RemovedFiles[i].FileSize = FileMap.Size(); // The list of files did not have it; each file is handled by one thread
     if (Restore_Interrupted(FileMap, Name, [&]() {
             if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(S.FileMetadata, Name, &Global.Errors, &Global.Cancel)) // Of the restored file
                 return true; // It would be silently missing
@@ -590,7 +592,7 @@ struct worker_data {
     filemap FileMap;
     input_base_uncompressed* Parser;
 };
-bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis)
+bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis)
 {
     // Edit only: only the beginning of the files is needed (hash and padding bits check read the whole files sequentially)
     auto EditOnly = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !OverrideCheckPadding;
@@ -976,6 +978,8 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         if (FirstFile_HasIssue)
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
+        if (!RemovedFiles[0].FileSize)
+            RemovedFiles[0].FileSize = FileMap.Size();
         Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap);
     }
     else
@@ -1030,6 +1034,8 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
         Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
+        if (!RemovedFiles[0].FileSize)
+            RemovedFiles[0].FileSize = FileMap.Size();
         Global.ProgressIndicator_Start(Input.Files.size() + RemovedFiles.size() - 1);
         SingleFile.InputInfo->FrameCount = RemovedFiles.size();
         if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Analysis()) || FirstFile_NotEdited) {
@@ -1170,6 +1176,18 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         Stream.Height = ParseInfo.Height;
         Stream.FileCount = ParseInfo.RemovedFiles.size();
         Stream.FirstLastOnly = Global.AnalyzeOnly && Global.AnalyzeOnly_FirstLast && ParseInfo.RemovedFiles.size() > 2;
+        size_t FileSize_Unknown = 0;
+        for (const auto& File : ParseInfo.RemovedFiles)
+        {
+            Stream.FileSize += File.FileSize;
+            if (!File.FileSize)
+                FileSize_Unknown++;
+        }
+        if (FileSize_Unknown && FileSize_Unknown < ParseInfo.RemovedFiles.size()) // Files which were not read
+        {
+            Stream.FileSize += Stream.FileSize / (ParseInfo.RemovedFiles.size() - FileSize_Unknown) * FileSize_Unknown;
+            Stream.FileSize_IsEstimated = true;
+        }
         Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
         Stream.NeedsCheck = ParseInfo.NeedsCheck;
         Stream.Metadata = ParseInfo.Metadata;
@@ -1645,6 +1663,7 @@ int core::ParseFile(size_t Files_Pos)
         Attachment.FileName_In = *ParseInfo.Name;
         Attachment.FileName_Out = ParseInfo.Name->substr(Global.Path_Pos_Global);
         FormatPath(Attachment.FileName_Out);
+        Attachment.FileSize = ParseInfo.FileMap.Size();
         Output.Attachments.push_back(Attachment);
     }
     return 0;

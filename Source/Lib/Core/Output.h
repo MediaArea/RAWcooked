@@ -41,6 +41,8 @@ struct stream
     uint32_t                    Height = 0;
     size_t                      FileCount = 0; // Count of files of the track
     bool                        FirstLastOnly = false; // Only the first and the last files of the sequence were read (global::AnalyzeOnly_FirstLast), Metadata is the summary of these 2 files
+    uintmax_t                   FileSize = 0; // Size of the files of the track, in bytes, 0 if unknown
+    bool                        FileSize_IsEstimated = false; // The size of some files is not known, they are counted as the average of the other ones
     bool                        MayHavePaddingBits = false; // DPX flavor with padding bits (see dpx::MayHavePaddingBits)
     bool                        NeedsCheck = false; // The content is encoded only with the check of reversibility (--check)
     shared_ptr<metadata>        Metadata; // Summary of the metadata of the files of the track, if requested
@@ -50,6 +52,7 @@ struct attachment
 {
     string                      FileName_In; // Complete path
     string                      FileName_Out; // Relative path
+    uintmax_t                   FileSize = 0; // In bytes, for user interfaces
 };
 struct compressed
 {
