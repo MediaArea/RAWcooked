@@ -331,15 +331,20 @@ void rangecoder::ForceUnderrun()
 #define LINE_INLINE inline __attribute__((always_inline))
 #endif
 
-#if (defined(_M_X64) || defined(__x86_64__)) && (!defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 8) // Older versions do not provide all the intrinsics
+#if (defined(_M_X64) || defined(__x86_64__)) && (!defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 5) // Older versions do not provide all the intrinsics
 #include <immintrin.h>
 #if defined(_MSC_VER)
 #include <intrin.h>
+#define TARGET_AVX2
 #define TARGET_AVX512
 #else
+#define TARGET_AVX2 __attribute__((target("avx2")))
 #define TARGET_AVX512 __attribute__((target("avx2,avx512f,avx512bw")))
 #endif
+#define LANES_AVX2
+#if !defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 8
 #define LANES_AVX512
+#endif
 #endif
 
 //---------------------------------------------------------------------------
@@ -610,7 +615,7 @@ void rangecoder::Line(const range_coder_line& Line)
         Line.Is5 ? Line_Run<true, false>(Line) : Line_Run<false, false>(Line);
 }
 
-#ifdef LANES_AVX512
+#ifdef LANES_AVX2
 //***************************************************************************
 // Lines of several slices at the same time
 //***************************************************************************
@@ -806,6 +811,7 @@ struct rangecoder::lanes_state
     }
 };
 
+#ifdef LANES_AVX512
 //---------------------------------------------------------------------------
 // AVX-512, 16 lanes
 //---------------------------------------------------------------------------
@@ -1213,6 +1219,321 @@ TARGET_AVX512 void rangecoder::Lanes_Transpose_AVX512(const int32_t* In, int32_t
 #undef LOOKUP
 #undef UPDATE
 #undef TRANSPOSE4
+#endif //LANES_AVX512
+
+//---------------------------------------------------------------------------
+// AVX2, 8 lanes: same method, with masks in registers having all bits of a lane set, and states updated just after their use
+#define ROW(INDEX) _mm256_and_si256(((INDEX) & 3) == 3 ? Y[(INDEX) >> 2] : _mm256_slli_epi32(Y[(INDEX) >> 2], 24 - 8 * ((INDEX) & 3)), C_FF000000)
+
+// K1: lanes with a bit set to 1, K0: lanes with a bit set to 0, only for lanes in ACTIVE
+#define STEP(ACTIVE, STATE) \
+    { \
+        auto Range1 = _mm256_mulhi_epu16(R, STATE); \
+        auto IsZero = _mm256_cmpeq_epi32(_mm256_max_epu32(D, Range1), D); \
+        K0 = _mm256_and_si256(IsZero, ACTIVE); \
+        K1 = _mm256_andnot_si256(IsZero, ACTIVE); \
+        auto Range1_Zero = _mm256_and_si256(Range1, K0); \
+        D = _mm256_sub_epi32(D, Range1_Zero); \
+        R = _mm256_blendv_epi8(_mm256_sub_epi32(R, Range1_Zero), Range1, K1); \
+        auto Renorm = _mm256_and_si256(_mm256_cmpeq_epi32(_mm256_and_si256(R, C_FF000000), _mm256_setzero_si256()), C_8); \
+        R = _mm256_sllv_epi32(R, Renorm); \
+        D = _mm256_sllv_epi32(D, Renorm); \
+        N = _mm256_add_epi32(N, Renorm); \
+    }
+
+// At least every 4 steps, more than 2 bytes in 4 steps is a rare case
+#define REFILL() \
+    { \
+        Bad = _mm256_or_si256(Bad, _mm256_cmpgt_epi32(N, C_16)); \
+        D = _mm256_or_si256(D, _mm256_srlv_epi32(W, _mm256_sub_epi32(C_32, N))); \
+        W = _mm256_sllv_epi32(W, N); \
+        Total = _mm256_add_epi32(Total, N); \
+        N = _mm256_setzero_si256(); \
+    }
+
+// State of the lanes in READ replaced by the next one
+#define NEXT(STATE) _mm256_i32gather_epi32((const int*)S.Transitions, _mm256_or_si256(_mm256_srli_epi32(STATE, 24), _mm256_and_si256(K1, C_100)), 1)
+#define UPDATE(INDEX, READ, VALUE) \
+    Y[(INDEX) >> 2] = _mm256_blendv_epi8(Y[(INDEX) >> 2], VALUE, _mm256_and_si256(READ, C_Byte[(INDEX) & 3]));
+
+#define EXPONENT(E) \
+    { \
+        auto State = ROW(1 + (E)); \
+        auto Mask_Active = K1; \
+        STEP(Mask_Active, State) \
+        UPDATE(1 + (E), Mask_Active, _mm256_slli_epi32(NEXT(State), 8 * ((1 + (E)) & 3))) \
+        Stops[E] = K0; \
+        Continues[E] = K1; \
+        State_Sign = _mm256_blendv_epi8(State_Sign, ROW(11 + (E)), K0); \
+        Value = _mm256_or_si256(Value, _mm256_and_si256(K0, _mm256_set1_epi32(1 << (E)))); \
+        Exponent_Last = E; \
+        if (_mm256_testz_si256(K1, K1)) \
+            goto Exponent_End; \
+    }
+
+#define MANTISSA(I) \
+    { \
+        auto State = ROW(22 + (I)); \
+        auto Mask_Active = Continues[I]; \
+        STEP(Mask_Active, State) \
+        UPDATE(22 + (I), Mask_Active, _mm256_slli_epi32(NEXT(State), 8 * ((22 + (I)) & 3))) \
+        Value = _mm256_or_si256(Value, _mm256_and_si256(K1, _mm256_set1_epi32(1 << (I)))); \
+    }
+
+//---------------------------------------------------------------------------
+// Transposition of 8 registers, it is its own inverse
+static TARGET_AVX2 LINE_INLINE void Transpose8(__m256i* V)
+{
+    __m256i T[8];
+    for (size_t i = 0; i < 8; i += 4)
+    {
+        auto T_0 = _mm256_unpacklo_epi32(V[i], V[i + 1]);
+        auto T_1 = _mm256_unpackhi_epi32(V[i], V[i + 1]);
+        auto T_2 = _mm256_unpacklo_epi32(V[i + 2], V[i + 3]);
+        auto T_3 = _mm256_unpackhi_epi32(V[i + 2], V[i + 3]);
+        T[i] = _mm256_unpacklo_epi64(T_0, T_2);
+        T[i + 1] = _mm256_unpackhi_epi64(T_0, T_2);
+        T[i + 2] = _mm256_unpacklo_epi64(T_1, T_3);
+        T[i + 3] = _mm256_unpackhi_epi64(T_1, T_3);
+    }
+    for (size_t i = 0; i < 4; i++)
+    {
+        V[i] = _mm256_permute2x128_si256(T[i], T[i + 4], 0x20);
+        V[i + 4] = _mm256_permute2x128_si256(T[i], T[i + 4], 0x31);
+    }
+}
+
+//---------------------------------------------------------------------------
+template<bool Is5, bool IsOverflow16bit, bool HasUsed>
+TARGET_AVX2 void rangecoder::Lanes_Line_AVX2(const range_coder_lanes_line& Line)
+{
+    static const size_t Lanes = 8;
+    lanes_state S(Line);
+    if (!S.Active)
+        return;
+
+    // Constants
+    const auto C_FF000000 = _mm256_set1_epi32((int)0xFF000000);
+    const auto C_FFFF0000 = _mm256_set1_epi32((int)0xFFFF0000);
+    const auto C_FF = _mm256_set1_epi32(0xFF);
+    const auto C_8 = _mm256_set1_epi32(8);
+    const auto C_16 = _mm256_set1_epi32(16);
+    const auto C_32 = _mm256_set1_epi32(32);
+    const auto C_48 = _mm256_set1_epi32(48);
+    const auto Samples_Mask = _mm256_set1_epi32(Line.Mask);
+    const __m256i C_Byte[4] = { _mm256_set1_epi32(0xFF), _mm256_set1_epi32(0xFF00), _mm256_set1_epi32(0xFF0000), _mm256_set1_epi32((int)0xFF000000) };
+    const auto Bytes_Order = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 0, -1, -1, 5, 4, 3, 2, 9, 8, -1, -1, 13, 12, 11, 10)); // 2 bytes, then 4 bytes, in big endian
+    const auto Lanes_Bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+    const auto C_100 = _mm256_set1_epi32(0x100);
+    const auto Bytes_Same = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12));
+    const auto QuantTables = Line.QuantTables;
+
+    // State
+    __m256i R, D, P_0, P_1, PMax_0, PMax_1, Active;
+    #define LANES_STORE() \
+        { _mm256_store_si256((__m256i*)S.R, R); _mm256_store_si256((__m256i*)S.D, D); _mm256_store_si256((__m256i*)S.P, P_0); _mm256_store_si256((__m256i*)(S.P + 4), P_1); }
+    #define LANES_LOAD() \
+        { \
+            R = _mm256_load_si256((const __m256i*)S.R); \
+            D = _mm256_load_si256((const __m256i*)S.D); \
+            P_0 = _mm256_load_si256((const __m256i*)S.P); \
+            P_1 = _mm256_load_si256((const __m256i*)(S.P + 4)); \
+            PMax_0 = _mm256_load_si256((const __m256i*)S.PMax); \
+            PMax_1 = _mm256_load_si256((const __m256i*)(S.PMax + 4)); \
+            Active = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32((int)S.Active), Lanes_Bits), Lanes_Bits); \
+        }
+    LANES_LOAD()
+
+    for (size_t x = 0;; x++)
+    {
+        // Lanes at the end of the line or of the buffer
+        auto Buffer_Ends = (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(P_0, PMax_0))) | ((uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(P_1, PMax_1))) << 4);
+        _mm256_store_si256((__m256i*)S.P, P_0);
+        _mm256_store_si256((__m256i*)(S.P + 4), P_1);
+        if (x == S.Width_Next || Buffer_Ends)
+        {
+            LANES_STORE()
+            S.Ends(x, Buffer_Ends);
+            if (!S.Active)
+                return;
+            LANES_LOAD()
+        }
+
+        // Samples around
+        auto Current = Line.Current + x * Lanes;
+        auto Top = Line.Top + x * Lanes;
+        #define LOAD(ADDRESS) _mm256_load_si256((const __m256i*)(ADDRESS))
+        auto L = LOAD(Current - Lanes);
+        auto LT = LOAD(Top - Lanes);
+        auto T = LOAD(Top);
+        auto RT = LOAD(Top + Lanes);
+        auto Before = LOAD(Current);
+
+        // Context
+        #define QUANT(INDEX, A, B) _mm256_i32gather_epi32(QuantTables[INDEX], _mm256_and_si256(_mm256_sub_epi32(A, B), C_FF), 4)
+        auto Context = _mm256_add_epi32(_mm256_add_epi32(QUANT(1, LT, T), QUANT(2, T, RT)), QUANT(0, L, LT));
+        if (Is5)
+            Context = _mm256_add_epi32(Context, _mm256_add_epi32(QUANT(3, LOAD(Current - 2 * Lanes), L), QUANT(4, Before, T)));
+        #undef QUANT
+        #undef LOAD
+        auto Context_Negative = _mm256_srai_epi32(Context, 31);
+        auto Context_Abs = _mm256_abs_epi32(Context);
+        alignas(32) uint32_t Contexts_Offset[Lanes];
+        _mm256_store_si256((__m256i*)Contexts_Offset, _mm256_slli_epi32(Context_Abs, 5));
+        if (HasUsed)
+            for (size_t Lane = 0; Lane < Lanes; Lane++)
+                S.Used[Lane][Contexts_Offset[Lane] / range_coder_lanes_line::Used_BlockSize] = 1;
+
+        // States
+        __m256i Y[8];
+        for (size_t Lane = 0; Lane < Lanes; Lane++)
+            Y[Lane] = _mm256_loadu_si256((const __m256i*)S.States(Lane, Contexts_Offset[Lane]));
+        Transpose8(Y);
+
+        // Next bytes: 2 in the low bits of D, 4 in W
+        #define BYTES(A, B) _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)S.P[A]), _mm_loadl_epi64((const __m128i*)S.P[B]))
+        const auto R_Begin = R;
+        const auto D_Begin = D;
+        const auto C_FFFFFFFF = _mm256_set1_epi32(-1);
+        auto Q_0 = _mm256_shuffle_epi8(_mm256_xor_si256(_mm256_inserti128_si256(_mm256_castsi128_si256(BYTES(0, 1)), BYTES(4, 5), 1), C_FFFFFFFF), Bytes_Order);
+        auto Q_1 = _mm256_shuffle_epi8(_mm256_xor_si256(_mm256_inserti128_si256(_mm256_castsi128_si256(BYTES(2, 3)), BYTES(6, 7), 1), C_FFFFFFFF), Bytes_Order);
+        #undef BYTES
+        D = _mm256_or_si256(D, _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(Q_0), _mm256_castsi256_ps(Q_1), 0x88)));
+        auto W = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(Q_0), _mm256_castsi256_ps(Q_1), 0xDD));
+        auto N = _mm256_setzero_si256();
+        auto Total = _mm256_setzero_si256();
+        auto Bad = _mm256_setzero_si256();
+
+        // Bits
+        auto Value = _mm256_setzero_si256();
+        auto State_Sign = _mm256_setzero_si256();
+        __m256i K0, K1, Stops[10], Continues[10];
+        int Exponent_Last = -1;
+        {
+            auto State = ROW(0);
+            STEP(Active, State)
+            UPDATE(0, Active, NEXT(State))
+        }
+        const auto NotZeros = K0;
+        const bool HasNotZeros = !_mm256_testz_si256(K0, K0);
+        if (HasNotZeros)
+        {
+            K1 = K0;
+            EXPONENT(0)
+            EXPONENT(1)
+            EXPONENT(2)
+            REFILL()
+            EXPONENT(3)
+            EXPONENT(4)
+            EXPONENT(5)
+            EXPONENT(6)
+            REFILL()
+            EXPONENT(7)
+            EXPONENT(8)
+            EXPONENT(9)
+            Bad = _mm256_or_si256(Bad, K1); // Not supported here
+        Exponent_End:
+            REFILL()
+            switch (Exponent_Last)
+            {
+                case 9: MANTISSA(8) // Fall through
+                case 8: MANTISSA(7) // Fall through
+                case 7: MANTISSA(6) // Fall through
+                case 6: MANTISSA(5) // Fall through
+                        REFILL()    // Fall through
+                case 5: MANTISSA(4) // Fall through
+                case 4: MANTISSA(3) // Fall through
+                case 3: MANTISSA(2) // Fall through
+                case 2: MANTISSA(1) // Fall through
+                        REFILL()    // Fall through
+                case 1: MANTISSA(0) // Fall through
+                default:;
+            }
+            STEP(NotZeros, State_Sign)
+            const auto Sign_Next = _mm256_shuffle_epi8(NEXT(State_Sign), Bytes_Same);
+            for (int i = 0; i <= Exponent_Last; i++)
+                UPDATE(11 + i, Stops[i], Sign_Next)
+            auto Negative = _mm256_xor_si256(K1, Context_Negative);
+            Value = _mm256_sub_epi32(_mm256_xor_si256(Value, Negative), Negative);
+        }
+        Total = _mm256_add_epi32(Total, N);
+        Bad = _mm256_or_si256(Bad, _mm256_or_si256(_mm256_cmpgt_epi32(N, C_16), _mm256_cmpgt_epi32(Total, C_48)));
+        D = _mm256_and_si256(D, C_FFFF0000);
+        Total = _mm256_srli_epi32(Total, 3);
+        P_0 = _mm256_add_epi64(P_0, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(Total)));
+        P_1 = _mm256_add_epi64(P_1, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(Total, 1)));
+
+        // States in memory
+        auto Bads = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(Bad)) & S.Active;
+        if (Bads)
+            S.Rare_Begin(Bads, Contexts_Offset);
+        Transpose8(Y);
+        for (size_t Lane = 0; Lane < Lanes; Lane++)
+            _mm256_storeu_si256((__m256i*)S.States(Lane, Contexts_Offset[Lane]), Y[Lane]);
+
+        // Rare cases
+        uint32_t Errors = 0;
+        if (Bads)
+        {
+            alignas(32) uint32_t Begin_R[Lanes], Begin_D[Lanes];
+            alignas(32) int32_t Values[Lanes];
+            alignas(32) const uint8_t* Begin_P[Lanes];
+            memcpy(Begin_P, S.P, sizeof(Begin_P));
+            LANES_STORE()
+            _mm256_store_si256((__m256i*)Begin_R, R_Begin);
+            _mm256_store_si256((__m256i*)Begin_D, D_Begin);
+            _mm256_store_si256((__m256i*)Values, Value);
+            Errors = S.Rare_End(Bads, Contexts_Offset, Begin_R, Begin_D, Begin_P, (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(Context_Negative)), Values);
+            LANES_LOAD()
+            Value = _mm256_load_si256((const __m256i*)Values);
+        }
+
+        // Prediction: median of Left, Top, Left + Top - LeftTop
+        if (IsOverflow16bit)
+        {
+            L = _mm256_srai_epi32(_mm256_slli_epi32(L, 16), 16);
+            LT = _mm256_srai_epi32(_mm256_slli_epi32(LT, 16), 16);
+            T = _mm256_srai_epi32(_mm256_slli_epi32(T, 16), 16);
+        }
+        auto Gradient = _mm256_sub_epi32(_mm256_add_epi32(L, T), LT);
+        auto Predicted = _mm256_min_epi32(_mm256_max_epi32(T, _mm256_min_epi32(L, Gradient)), _mm256_max_epi32(L, Gradient));
+        _mm256_store_si256((__m256i*)Current, _mm256_blendv_epi8(Before, _mm256_and_si256(_mm256_add_epi32(Predicted, Value), Samples_Mask), Active));
+
+        if (Errors)
+        {
+            LANES_STORE()
+            S.Errors(Errors, x);
+            if (!S.Active)
+                return;
+            LANES_LOAD()
+        }
+    }
+
+    #undef LANES_STORE
+    #undef LANES_LOAD
+}
+
+//---------------------------------------------------------------------------
+TARGET_AVX2 void rangecoder::Lanes_Transpose_AVX2(const int32_t* In, int32_t* const* Out, size_t Width)
+{
+    for (size_t x = 0; x < Width; x += 8)
+    {
+        __m256i V[8];
+        for (size_t i = 0; i < 8; i++)
+            V[i] = _mm256_load_si256((const __m256i*)(In + (x + i) * 8));
+        Transpose8(V);
+        for (size_t i = 0; i < 8; i++)
+            _mm256_storeu_si256((__m256i*)(Out[i] + x), V[i]);
+    }
+}
+
+#undef ROW
+#undef STEP
+#undef REFILL
+#undef NEXT
+#undef UPDATE
+#undef EXPONENT
+#undef MANTISSA
 
 //---------------------------------------------------------------------------
 void rangecoder::Lanes_Line(const range_coder_lanes_line& Line)
@@ -1232,7 +1553,14 @@ void rangecoder::Lanes_Line(const range_coder_lanes_line& Line)
             LANES_LINE_2(NAME, false) \
         }
 
-    LANES_LINE(Lanes_Line_AVX512)
+    #ifdef LANES_AVX512
+    if (Line.Lanes == 16)
+    {
+        LANES_LINE(Lanes_Line_AVX512)
+        return;
+    }
+    #endif
+    LANES_LINE(Lanes_Line_AVX2)
 
     #undef LANES_LINE
     #undef LANES_LINE_2
@@ -1241,7 +1569,11 @@ void rangecoder::Lanes_Line(const range_coder_lanes_line& Line)
 //---------------------------------------------------------------------------
 void rangecoder::Lanes_Transpose(const int32_t* In, int32_t* const* Out, size_t Width)
 {
-    Lanes_Transpose_AVX512(In, Out, Width);
+    #ifdef LANES_AVX512
+    if (Lanes_Count() == 16)
+        return Lanes_Transpose_AVX512(In, Out, Width);
+    #endif
+    Lanes_Transpose_AVX2(In, Out, Width);
 }
 
 //---------------------------------------------------------------------------
@@ -1266,14 +1598,18 @@ size_t rangecoder::Lanes_Count()
             __builtin_cpu_init();
             if (!__builtin_cpu_supports("avx2"))
                 return 1;
+            #ifdef LANES_AVX512
             const bool HasAvx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
+            #else
+            const bool HasAvx512 = false;
+            #endif
         #endif
-        return HasAvx512 ? 16 : 1;
+        return HasAvx512 ? 16 : 8;
     }();
     return Value;
 }
-#else //LANES_AVX512
+#else //LANES_AVX2
 size_t rangecoder::Lanes_Count() { return 1; }
 void rangecoder::Lanes_Line(const range_coder_lanes_line&) {}
 void rangecoder::Lanes_Transpose(const int32_t*, int32_t* const*, size_t) {}
-#endif //LANES_AVX512
+#endif //LANES_AVX2

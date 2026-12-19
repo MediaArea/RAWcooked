@@ -128,7 +128,9 @@ private:
     struct lanes_state;
     static void                 Lanes_Line_End(const range_coder_lanes_line& Line, size_t Lane, size_t x);
     template<bool Is5, bool IsOverflow16bit, bool HasUsed> static void Lanes_Line_AVX512(const range_coder_lanes_line& Line);
+    template<bool Is5, bool IsOverflow16bit, bool HasUsed> static void Lanes_Line_AVX2(const range_coder_lanes_line& Line);
     static void                 Lanes_Transpose_AVX512(const int32_t* In, int32_t* const* Out, size_t Width);
+    static void                 Lanes_Transpose_AVX2(const int32_t* In, int32_t* const* Out, size_t Width);
 };
 
 #endif
