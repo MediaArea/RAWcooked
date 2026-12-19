@@ -21,7 +21,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
-#include <QLocale>
 #include <QLockFile>
 #include <QSaveFile>
 #include <QSet>
@@ -72,6 +71,8 @@ static QString Left_Text(qint64 Milliseconds)
         return GUI_Main::tr("about %1 min left").arg(Minutes);
     if (Minutes < 24 * 60)
         return GUI_Main::tr("about %1 h %2 min left").arg(Minutes / 60).arg(Minutes % 60, 2, 10, QLatin1Char('0'));
+    if (Minutes < 2 * 24 * 60)
+        return GUI_Main::tr("about 1 day %1 h left").arg(Minutes / 60 % 24);
     return GUI_Main::tr("about %1 days %2 h left").arg(Minutes / (24 * 60)).arg(Minutes / 60 % 24);
 }
 
@@ -338,7 +339,7 @@ bool GUI_Main::Queue_IsPaused() const
     // Also if the user paused each running operation
     size_t Running = 0;
     for (const encoding& Encoding : Encodings)
-        if (Encoding.Worker)
+        if (Encoding.Worker && !Encoding.Worker->IsCanceled())
         {
             if (!Encoding.Worker->IsPaused())
                 return false;
@@ -415,7 +416,7 @@ void GUI_Main::OnMenu_Actions_Queue_Cancel()
         (Encoding.Worker ? Running : Waiting).Add(Encoding.Operation.Kind);
     QStringList Texts;
     if (Running.Encode)
-        Texts << (Running.Encode == 1 ? tr("1 encoding runs, its incomplete file is removed.") : tr("%1 encodings run, their incomplete files are removed.").arg(Running.Encode));
+        Texts << (Running.Encode == 1 ? tr("1 encoding runs, its Matroska file is removed if it is incomplete.") : tr("%1 encodings run, their Matroska files are removed if they are incomplete.").arg(Running.Encode));
     if (Running.Decode)
         Texts << (Running.Decode == 1 ? tr("1 decoding runs, the files already decoded stay.") : tr("%1 decodings run, the files already decoded stay.").arg(Running.Decode));
     if (Running.Check)
@@ -744,6 +745,7 @@ void GUI_Main::Queue_End(bool IsCanceled)
         {
             Close_Requested = false;
             Title_Update();
+            Menu_Update(); // The window may stay, for the modified metadata
             QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // The window was waiting for the end of the queue
         }
         return;
@@ -1025,9 +1027,15 @@ void GUI_Main::OnMenu_Actions_Summary()
         return;
     if (Summary_Window && Summary_Window->IsAsking())
         return; // Its question first
+    QByteArray Geometry; // The window stays where the user put it
     if (Summary_Window)
+    {
+        Geometry = Summary_Window->saveGeometry();
         delete Summary_Window;
+    }
     Summary_Window = new GUI_Summary(Items, this);
+    if (!Geometry.isEmpty())
+        Summary_Window->restoreGeometry(Geometry);
     Summary_Window->setAttribute(Qt::WA_DeleteOnClose);
     Summary_Window->setWindowIcon(windowIcon());
     connect(Summary_Window, &GUI_Summary::Package_Show, this, [this](quint64 Id)
@@ -1110,6 +1118,8 @@ void GUI_Main::OnMenu_Actions_History()
 {
     if (History_Window)
     {
+        History_Window->setWindowState(History_Window->windowState() & ~Qt::WindowMinimized);
+        History_Window->show();
         History_Window->raise();
         History_Window->activateWindow();
         return;
@@ -1228,10 +1238,10 @@ bool GUI_Main::Queue_Own()
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Queue_Save()
+bool GUI_Main::Queue_Save()
 {
     if (!Queue_Own())
-        return;
+        return false;
 
     // What was kept, then the queue as it is now
     QJsonArray Array;
@@ -1256,7 +1266,7 @@ void GUI_Main::Queue_Save()
     }
     const QByteArray Content = Object.isEmpty() ? QByteArray() : QJsonDocument(Object).toJson(QJsonDocument::Compact);
     if (Content == Queue_Saved)
-        return;
+        return true;
 
     // Without it the queue runs as well: a failure is not said at each change
     const QString FileName = Queue_FileName();
@@ -1264,17 +1274,19 @@ void GUI_Main::Queue_Save()
     {
         if (QFile::remove(FileName) || !QFile::exists(FileName))
             Queue_Saved = Content;
-        return;
+        return Content == Queue_Saved;
     }
     QSaveFile File(FileName);
     if (File.open(QIODevice::WriteOnly) && File.write(Content) == Content.size() && File.commit())
         Queue_Saved = Content;
+    return Content == Queue_Saved;
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Queue_Keep()
+bool GUI_Main::Queue_Keep(bool IsForced)
 {
     // Their cancellation does not remove them from the file
+    const size_t Before = Queue_Kept.size();
     for (const encoding& Encoding : Encodings)
     {
         const size_t Pos = Package_Find(Encoding.Id);
@@ -1285,7 +1297,23 @@ void GUI_Main::Queue_Keep()
         Item.Json = Queue_Json(Encoding, Packages[Pos]);
         Queue_Kept.push_back(Item);
     }
-    Queue_Save();
+    if (Queue_Save())
+        return true;
+    if (!IsForced)
+        Queue_Kept.resize(Before); // The queue goes on. Else they stay: their cancellation does not remove what the file already has
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main::Queue_Keep_Ask()
+{
+    if (Queue_Keep())
+        return true;
+    if (Message_Ask(QMessageBox::Warning, tr("The queue can not be kept for the next start."), tr("The file %1 can not be written.").arg(QDir::toNativeSeparators(Queue_FileName())),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel, { { QMessageBox::Yes, tr("&Quit anyway") }, { QMessageBox::Cancel, tr("C&ontinue") } }) != QMessageBox::Yes)
+        return false;
+    Queue_Keep(true); // It may be possible later, e.g. when the incomplete files are removed from a full disk
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -1361,7 +1389,7 @@ void GUI_Main::Queue_Item_Check(queue_item& Item, QString& Name, QString& Replac
         Name = tr("%1 (interrupted)").arg(Name);
     if (Item.IsMissing)
         Name = IsInput ? tr("%1 (directory not found: %2)").arg(Name, QDir::toNativeSeparators(Directory)) : tr("%1 (not found)").arg(Name);
-    Replaced = Item.IsReplaced ? tr("%1, %2 of %3").arg(QDir::toNativeSeparators(Output), GUI_Summary::Size_Text((quint64)QFileInfo(Output).size()), QLocale().toString(QFileInfo(Output).lastModified(), QLocale::ShortFormat)) : QString();
+    Replaced = Item.IsReplaced ? tr("%1, %2 of %3").arg(QDir::toNativeSeparators(Output), GUI_Summary::Size_Text((quint64)QFileInfo(Output).size()), QFileInfo(Output).lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))) : QString();
 }
 
 //---------------------------------------------------------------------------
@@ -1403,7 +1431,7 @@ void GUI_Main::Queue_Again(const std::vector<quint64>& Numbers)
             if (Summary_Item.Kind == gui_summary_item::Kind_Encode)
             {
                 // Written by the encoder too, it does not ask
-                const QString FrameMd5 = FrameMd5_Output(Json_Texts(Item.Json, QStringLiteral("Inputs")));
+                const QString FrameMd5 = FrameMd5_Output(Json_Texts(Item.Json, QStringLiteral("Inputs")), Options.Arguments(Operation_Encode));
                 if (!FrameMd5.isEmpty() && QFileInfo::exists(FrameMd5))
                 {
                     Item.IsFrameMd5Replaced = true;
@@ -1516,13 +1544,24 @@ void GUI_Main::Queue_Restore()
             continue;
         QString Name, Replaced_Name;
         Queue_Item_Check(Item, Name, Replaced_Name);
+        if (Item.IsReplaced)
+            Replaced << Replaced_Name;
+        if (Kind == operation::Encode && !Item.IsMissing)
+        {
+            // Written by the encoder too, it does not ask
+            const QString FrameMd5 = FrameMd5_Output(Inputs, Json_Texts(Item.Json, QStringLiteral("Arguments")));
+            if (!FrameMd5.isEmpty() && QFileInfo::exists(FrameMd5))
+            {
+                Item.IsFrameMd5Replaced = true;
+                if (!Replaced.contains(FrameMd5))
+                    Replaced << FrameMd5;
+            }
+        }
         Queue_Kept.push_back(Item);
         Count.Add(Kind);
         Names << Name;
         if (Item.IsMissing)
             Missing++;
-        if (Item.IsReplaced)
-            Replaced << Replaced_Name;
     }
     Queue_Save(); // Without the summary
 
@@ -1582,6 +1621,7 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
     QStringList Failed = Queue_NotRestored, NotLicensed;
     Queue_NotRestored.clear();
     const bool IsAgain = std::any_of(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; });
+    bool IsNotAnalyzed = false;
     for (queue_item& Item : Queue_Kept)
     {
         if (!Item.IsRestoring)
@@ -1600,8 +1640,11 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
             IsPossible = Packages[Pos].Kind == gui_package::Kind_Uncompressed;
         else
             IsPossible = IsDecodable(Packages[Pos]);
-        if (Item.IsAgain && IsCanceled && Packages[Pos].Kind == gui_package::Kind_Unknown)
-            continue; // The user knows why
+        if (IsCanceled && Packages[Pos].Kind == gui_package::Kind_Unknown)
+        {
+            IsNotAnalyzed = true;
+            continue; // The user knows why. It stays for the next start, except if it is from the summary
+        }
         const quint64 Id = Item.Id;
         if (!IsPossible || IsEncoding(Pos) || IsSaving(Pos) || IsAnalyzing(Pos)
          || (Item.IsAgain && (Packages[Pos].IsModified() || std::any_of(List.begin(), List.end(), [Id](const encoding& Other) { return Other.Id == Id; }))) // One operation at a time
@@ -1670,8 +1713,10 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
                         Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue or being saved, has modified metadata or is not in the license, its files were changed, or its output file is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
         return;
     }
-    if (!NotLicensed.isEmpty())
-        Status_Set(NotLicensed.size() == 1 ? tr("%1 is not in the license (Options > License), it is not encoded").arg(NotLicensed.front()) : tr("%1 packages are not in the license (Options > License), they are not encoded").arg(NotLicensed.size()));
-    else if (!Failed.isEmpty())
-        Status_Set(Failed.size() == 1 ? tr("%1 can not be started now, it is proposed again at the next start").arg(Failed.front()) : tr("%1 packages can not be started now, they are proposed again at the next start").arg(Failed.size()));
+    if (IsNotAnalyzed && List.empty())
+        Status_Set(tr("Not started, the queue is proposed again at the next start"));
+    Failed += NotLicensed;
+    if (!Failed.isEmpty())
+        Message_Ask(QMessageBox::Warning, Failed.size() == 1 ? tr("This operation can not be started now, it is proposed again at the next start.") : tr("%1 operations can not be started now, they are proposed again at the next start.").arg(Failed.size()),
+                    Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue or being saved, or is not in the license (Options > License...), its files were changed, or its output file exists or is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
 }

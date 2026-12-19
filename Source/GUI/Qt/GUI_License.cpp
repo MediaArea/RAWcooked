@@ -7,12 +7,12 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_License.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Main_Output_Log.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QCheckBox>
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QEventLoop>
-#include <QFontDatabase>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QGuiApplication>
@@ -61,7 +61,7 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
     Status->setObjectName(QStringLiteral("Status"));
     Status->setReadOnly(true);
     Status->setLineWrapMode(QPlainTextEdit::NoWrap);
-    Status->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); // The lists of the library are aligned with spaces
+    Status->setFont(GUI_Main_Output_Log::Font_Fixed()); // The lists of the library are aligned with spaces
     Status->setMinimumHeight(Status->fontMetrics().lineSpacing() * 8);
     Message = new QLabel();
     Message->setObjectName(QStringLiteral("Message"));
@@ -87,14 +87,14 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
     Key->setEchoMode(QLineEdit::Password);
     Key->setText(Options->LicenseKey);
     connect(Key, &QLineEdit::textChanged, this, &GUI_License::OnKey_Changed);
-    Key_Show = new QCheckBox(tr("Show"));
+    Key_Show = new QCheckBox(tr("S&how"));
     Key_Show->setObjectName(QStringLiteral("Key_Show"));
     connect(Key_Show, &QCheckBox::toggled, this, &GUI_License::OnKey_Show);
-    Key_Use = new QPushButton(tr("Use for this session"));
+    Key_Use = new QPushButton(tr("&Use for this session"));
     Key_Use->setObjectName(QStringLiteral("Key_Use"));
     Key_Use->setToolTip(tr("The key is used until the program is closed, it is not stored. With an empty field, the stored key is used again."));
     connect(Key_Use, &QPushButton::clicked, this, &GUI_License::OnKey_Use);
-    Key_Store = new QPushButton(tr("Store"));
+    Key_Store = new QPushButton(tr("&Store"));
     Key_Store->setObjectName(QStringLiteral("Key_Store"));
     Key_Store->setToolTip(tr("The key is stored in the configuration file of RAWcooked and used from now on."));
     connect(Key_Store, &QPushButton::clicked, this, &GUI_License::OnKey_Store);
@@ -125,14 +125,14 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
     SubLicense_Dur->setRange(0, SubLicense_Dur_Max);
     SubLicense_Dur->setValue(1);
     SubLicense_Dur->setToolTip(tr("Duration of the sub-license, in months. The end date is the last day of the month."));
-    SubLicense_Create = new QPushButton(tr("Create sub-license key"));
+    SubLicense_Create = new QPushButton(tr("C&reate sub-license key"));
     SubLicense_Create->setObjectName(QStringLiteral("SubLicense_Create"));
     connect(SubLicense_Create, &QPushButton::clicked, this, &GUI_License::OnSubLicense_Create);
     SubLicense_Key = new QLineEdit();
     SubLicense_Key->setObjectName(QStringLiteral("SubLicense_Key"));
     SubLicense_Key->setReadOnly(true);
     SubLicense_Key->setPlaceholderText(tr("No sub-license key created"));
-    SubLicense_Copy = new QPushButton(tr("Copy"));
+    SubLicense_Copy = new QPushButton(tr("Cop&y"));
     SubLicense_Copy->setObjectName(QStringLiteral("SubLicense_Copy"));
     connect(SubLicense_Copy, &QPushButton::clicked, this, &GUI_License::OnSubLicense_Copy);
     QLabel* SubLicense_Id_Label = new QLabel(tr("ID:"));
@@ -158,6 +158,7 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
 
     // Dialog
     QDialogButtonBox* Dialog = new QDialogButtonBox(QDialogButtonBox::Close);
+    Dialog->button(QDialogButtonBox::Close)->setText(tr("&Close"));
     connect(Dialog, &QDialogButtonBox::rejected, this, &GUI_License::reject);
 
     QVBoxLayout* L = new QVBoxLayout();

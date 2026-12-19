@@ -1951,7 +1951,7 @@ int global::SetDefaults()
         if (OutputOptions.find("coder") == OutputOptions.end())
             OutputOptions["coder"] = "1"; // Range Coder
         if (OutputOptions.find("context") == OutputOptions.end())
-            OutputOptions["context"] = "1"; // Small context
+            OutputOptions["context"] = "1"; // Large context
         if (OutputOptions.find("g") == OutputOptions.end())
             OutputOptions["g"] = "1"; // Intra
         if (OutputOptions.find("level") == OutputOptions.end())

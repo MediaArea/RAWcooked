@@ -7,10 +7,8 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Help.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Main_Output_Log.h"
 #include <QDialogButtonBox>
-#include <QFont>
-#include <QFontDatabase>
-#include <QFontInfo>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QKeySequence>
@@ -53,20 +51,6 @@ static QString Key(const QKeySequence& Sequence)
     return Sequence.toString(QKeySequence::NativeText).toHtmlEscaped();
 }
 
-//---------------------------------------------------------------------------
-// The texts of the library are made for a fixed pitch, which the font of the platform for such texts does not always have
-static QFont Font_Fixed()
-{
-    QFont Font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    if (!QFontInfo(Font).fixedPitch())
-    {
-        Font.setFamily(QStringLiteral("monospace"));
-        Font.setStyleHint(QFont::Monospace);
-        Font.setFixedPitch(true);
-    }
-    return Font;
-}
-
 //***************************************************************************
 // Constructor/Destructor
 //***************************************************************************
@@ -106,14 +90,14 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<li><code>first&nbsp;--&gt;&nbsp;last</code>, if the value increases from the first file to the last one (e.g. frame number, date and time);</li>"
         "<li><code>first&nbsp;...&nbsp;last</code> for other values which differ.</li>"
         "</ul>"
-        "<p><b>Edit</b> a field which can be edited (they are listed in the tab <i>Metadata fields</i>) in the <i>Metadata</i> view: double click on its value, press %4 or just type. "
+        "<p><b>Edit</b> a field which can be edited (they are listed in the tab <i>Metadata fields</i>) in the <i>Metadata</i> view: double-click its value, press %4 or just type. "
         "An empty value means that the field is not set. The new value is for all the files of the track. "
         "Modified fields are highlighted, they are written in the files by <i>File &gt; Save modified metadata</i> (%5); until then, the Delete key or the context menu reverts them. "
         "The save runs in the background: the line of the package in <i>Files</i> shows its progress, with a button for canceling it (the file being written is finished first), "
         "the window stays usable and the other packages can be opened, edited and encoded meanwhile; the package being saved can not be changed, analyzed, encoded or closed. "
         "If a file is used by another program, a question lets you retry when the file is free, ignore this file or abort the save.</p>"
         "<p><b>Rules</b> about the metadata of DPX files (requirements of the format, FADGI guidelines) are chosen in <i>Options &gt; Preferences... &gt; Rules</i>, "
-        "or for this instance of the program only in <i>Options &gt; Temporary preferences &gt; Rules</i>. "
+        "or for this session only in <i>Options &gt; Temporary preferences &gt; Rules</i>. "
         "In the <i>Metadata</i> view a mark is shown before a field violating an active rule set (its tool tip says the rule and the count of files), "
         "each track has the count of files in violation per rule set, <i>Violations only</i> shows only these fields, and a value violating an active rule set is refused when a field is edited.</p>"
         "<p><b>Templates</b> are sets of values for the fields, in the menu <i>Templates</i> of the <i>Metadata</i> view. "
@@ -133,13 +117,14 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "by default with FFV1 for the video and FLAC for the audio. FFmpeg is needed. "
         "<i>Actions &gt; Show the FFmpeg command...</i> shows the FFmpeg command instead of running it.</p>"
         "<p><b>Decode</b>: <i>Actions &gt; Decode</i> restores the original files, with their times and their permissions, next to the Matroska file, <i>Actions &gt; Decode to...</i> in another directory. "
-        "<i>Actions &gt; Check</i> checks that the Matroska file can be decoded to the original files.</p>"
+        "<i>Actions &gt; Check</i> checks that the Matroska file can be decoded to the original files: the decoded files are compared with the hashes of the original files if the Matroska file has them, else only the decoding is checked. "
+        "<i>Actions &gt; Check against the original files...</i> compares the decoded files with the original files, in the directory which is chosen.</p>"
         "<p><b>Queue</b>: the encodings, the decodings, the checks and the reports run in the background, several at the same time if the preferences allow it: the line of the package in <i>Files</i> shows the progress, with buttons for pausing and canceling, and for changing the order of the waiting ones. "
         "The progress of all of them is in the status bar and in the title of the window; the menu <i>Actions</i> pauses or cancels all of them, shows their summary (results, sizes, durations) and the history of all the operations, also the ones of the previous sessions, "
         "the failed and canceled ones can be put again in the queue from the summary, "
         "and, with <i>When the queue has finished</i>, quits or stops the computer at their end. If the window is closed before, what is not finished can be proposed at the next start. "
         "A question is asked before the start if a disk may not have enough free space; the queue is paused if a disk is nearly full, and goes on when there is space again. "
-        "When another program is used, a notification of the system says that the queue has finished, is paused or needs an answer (it can be disabled in the preferences).</p>"
+        "When another program is used, a notification of the system says that the queue, the saves of metadata or the analyses have finished, that an operation failed, that the queue is paused or that an answer is needed (it can be disabled in the preferences).</p>"
         "<p><b>Options</b> of the command line program are in the preferences (<i>Options &gt; Preferences...</i>; in the application menu on macOS), "
         "with a field for the options without a control of their own; they are described in the tab <i>Options</i>. "
         "The license key has its own dialog (<i>Options &gt; License...</i>).</p>"
@@ -159,7 +144,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
     setLayout(L);
 
     // Sized from the fonts: the 80 columns of the texts of the library are visible and the lines of the how-to are not short; within the screen
-    const QFontMetrics Metrics(Font_Fixed());
+    const QFontMetrics Metrics(GUI_Main_Output_Log::Font_Fixed());
     QSize Size(qMax(Metrics.horizontalAdvance(QString(92, QLatin1Char('0'))), fontMetrics().averageCharWidth() * 110), Metrics.lineSpacing() * 30);
     if (const QScreen* Screen = Parent ? Parent->screen() : QGuiApplication::primaryScreen())
         Size = Size.boundedTo(Screen->availableGeometry().size() * 9 / 10);
@@ -200,7 +185,7 @@ QWidget* GUI_Help::Text_Create(const QString& Text)
 {
     QPlainTextEdit* Edit = new QPlainTextEdit(this);
     Edit->setReadOnly(true);
-    Edit->setFont(Font_Fixed());
+    Edit->setFont(GUI_Main_Output_Log::Font_Fixed());
     Edit->setLineWrapMode(QPlainTextEdit::NoWrap);
     Edit->setPlainText(Text);
     return Edit;

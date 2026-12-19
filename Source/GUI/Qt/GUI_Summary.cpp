@@ -67,6 +67,15 @@ static QString Date_Text(const gui_summary_item& Item)
     return (Item.Start.isValid() ? Item.Start : Item.End).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
 }
 
+//---------------------------------------------------------------------------
+// Names of files are not rich text
+static void Warning_Show(QWidget* Parent, const QString& Text)
+{
+    QMessageBox Box(QMessageBox::Warning, QStringLiteral("RAWcooked"), Text, QMessageBox::Ok, Parent);
+    Box.setTextFormat(Qt::PlainText);
+    Box.exec();
+}
+
 //***************************************************************************
 // gui_summary_item
 //***************************************************************************
@@ -204,7 +213,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Button_Log = Button(tr("Show in the &log"), tr("What RAWcooked and FFmpeg said during this operation"));
     connect(Button_Log, &QPushButton::clicked, this, [this]() { if (const gui_summary_item* Item = Current()) Q_EMIT Log_Show(Item->Log_Mark); });
     Button_Log->setVisible(!IsHistory);
-    Button_Directory = Button(tr("&Open the directory"), tr("Open the directory of the Matroska file, of the decoded files or of the report"));
+    Button_Directory = Button(tr("&Open the directory"), IsHistory ? tr("Open the directory of the Matroska file, of the decoded files, of the report or of the files whose metadata was saved") : tr("Open the directory of the Matroska file, of the decoded files or of the report"));
     connect(Button_Directory, &QPushButton::clicked, this, &GUI_Summary::Directory_Open);
     Button_Again = Button(tr("&Queue again"), tr("Put the failed or canceled operations again in the queue, with the preferences as they are now"));
     QMenu* Again = new QMenu(Button_Again);
@@ -215,9 +224,9 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Buttons->addStretch(1);
     if (IsHistory)
         connect(Button(tr("C&lear the history..."), tr("Remove all the operations from the history")), &QPushButton::clicked, this, &GUI_Summary::History_Clear);
-    connect(Button(tr("&Copy"), IsHistory ? tr("Copy the lines which are shown, for a spreadsheet") : tr("Copy the summary, for a spreadsheet")), &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(Text()); });
+    connect(Button(tr("Cop&y"), IsHistory ? tr("Copy the lines which are shown, for a spreadsheet") : tr("Copy the summary, for a spreadsheet")), &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(Text()); });
     connect(Button(tr("&Save as CSV..."), IsHistory ? tr("Save the lines which are shown in a file") : tr("Save the summary in a file")), &QPushButton::clicked, this, &GUI_Summary::Csv_Save);
-    QPushButton* Button_Close = Button(tr("Close"), QString());
+    QPushButton* Button_Close = Button(tr("&Close"), QString());
     Button_Close->setDefault(true);
     connect(Button_Close, &QPushButton::clicked, this, &QWidget::close);
     Layout->addLayout(Buttons);
@@ -239,7 +248,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Table->header()->setStretchLastSection(false);
     Table->header()->setSectionResizeMode(Column_Name, QHeaderView::Stretch);
     QSize Size(qMax(Width + 4 * Unit, sizeHint().width()), (qBound(6, (int)Items.size(), 20) * 3 / 2 + 16) * Unit);
-    if (const QScreen* Screen = QGuiApplication::primaryScreen())
+    if (const QScreen* Screen = Parent ? Parent->screen() : QGuiApplication::primaryScreen())
         Size = Size.boundedTo(Screen->availableGeometry().size() * 2 / 3);
     resize(Size);
 
@@ -321,7 +330,7 @@ void GUI_Summary::Total_Set()
     if (Items.empty())
         Total->setText(tr("The history is empty"));
     else
-        Total->setText(List.empty() ? tr("No operation has the text of the filter") : Total_Text(List));
+        Total->setText(List.empty() ? tr("No operation matches the filter") : Total_Text(List));
 }
 
 //---------------------------------------------------------------------------
@@ -337,7 +346,7 @@ void GUI_Summary::History_Clear()
     const bool IsYes = Box.exec() == QMessageBox::Yes;
     QString Error;
     if (IsYes && !GUI_History::Clear(Error))
-        QMessageBox::warning(this, QStringLiteral("RAWcooked"), tr("The history can not be removed: %1").arg(Error));
+        Warning_Show(this, tr("The history can not be cleared: %1").arg(Error));
     else if (IsYes)
     {
         Items.clear();
@@ -571,7 +580,7 @@ void GUI_Summary::Directory_Open()
     if (!QFileInfo(Directory).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(Directory)))
     {
         Asking = true;
-        QMessageBox::warning(this, QStringLiteral("RAWcooked"), tr("This directory can not be opened: %1").arg(QDir::toNativeSeparators(Directory)));
+        Warning_Show(this, tr("This directory can not be opened: %1").arg(QDir::toNativeSeparators(Directory)));
         Asking = false;
     }
 }
@@ -629,7 +638,7 @@ void GUI_Summary::Csv_Save()
     const QString Directory = Items.empty() ? QString() : (IsHistory ? QDir::homePath() : Items.front().Directory());
     const QString Proposed = QDir(Directory).filePath((IsHistory ? QStringLiteral("RAWcooked_History_%1.csv") : QStringLiteral("RAWcooked_%1.csv")).arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmm"))));
     Asking = true;
-    const QString FileName = QFileDialog::getSaveFileName(this, IsHistory ? tr("Save the history") : tr("Save the summary"), Proposed, tr("CSV files (*.csv)"));
+    const QString FileName = QFileDialog::getSaveFileName(this, IsHistory ? tr("RAWcooked - Save the history") : tr("RAWcooked - Save the summary"), Proposed, tr("CSV files (*.csv);;All files (*)"));
     Asking = false;
     if (FileName.isEmpty())
         return;
@@ -638,7 +647,7 @@ void GUI_Summary::Csv_Save()
     if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit())
     {
         Asking = true;
-        QMessageBox::warning(this, QStringLiteral("RAWcooked"), tr("%1 can not be written: %2").arg(QDir::toNativeSeparators(FileName), File.errorString()));
+        Warning_Show(this, tr("%1 can not be written: %2").arg(QDir::toNativeSeparators(FileName), File.errorString()));
         Asking = false;
     }
 }

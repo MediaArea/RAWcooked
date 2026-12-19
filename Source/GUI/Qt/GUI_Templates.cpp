@@ -159,7 +159,7 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     Names = new QListWidget(this);
     Names->setObjectName(QStringLiteral("Names"));
     New = new QPushButton(tr("&New..."), this);
-    Delete = new QPushButton(tr("&Delete"), this);
+    Delete = new QPushButton(tr("&Delete..."), this);
     Import = new QPushButton(tr("&Import..."), this);
     Import->setToolTip(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file"));
     connect(Import, &QPushButton::clicked, this, &GUI_Templates::OnImport);
