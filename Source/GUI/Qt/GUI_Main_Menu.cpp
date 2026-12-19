@@ -10,6 +10,7 @@
 #include "GUI/Qt/GUI_Help.h"
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_License.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Preferences.h"
 #include <QCheckBox>
@@ -27,6 +28,7 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QStatusTipEvent>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QToolBar>
 #include <QTreeWidget>
@@ -220,7 +222,7 @@ void GUI_Main::Menu_Create()
 
     Menu_File_Save_All = new QAction(Menu_Icon("File_Save.svg"), tr("&Save modified metadata"), this);
     Menu_File_Save_All->setShortcut(QKeySequence(tr("Ctrl+S")));
-    Menu_File_Save_All->setStatusTip(tr("Write the modified metadata to the files, in place: it can not be undone"));
+    Menu_File_Save_All->setStatusTip(tr("Write the modified metadata of all the packages to the files, in place: it can not be undone"));
     Menu_File_Save_All->setIconText(tr("Save")); // The text of the menu has the count of modified fields
     connect(Menu_File_Save_All, &QAction::triggered, this, &GUI_Main::OnMenu_File_Save_All);
 
@@ -369,6 +371,11 @@ void GUI_Main::Menu_Create()
     Menu_View_Log->setStatusTip(tr("Commands and their messages"));
     connect(Menu_View_Log, &QAction::triggered, this, &GUI_Main::OnMenu_View_Log);
 
+    Menu_View_Filter = new QAction(tr("F&ilter"), this);
+    Menu_View_Filter->setShortcut(QKeySequence(QKeySequence::Find));
+    Menu_View_Filter->setStatusTip(tr("Show only the packages with a given name or in a given state, or only some of the fields in the Metadata view"));
+    connect(Menu_View_Filter, &QAction::triggered, this, &GUI_Main::OnMenu_View_Filter);
+
     Menu_View_Group = new QActionGroup(this);
     Menu_View_Group->setExclusive(true);
     Menu_View_Group->addAction(Menu_View_Files);
@@ -378,6 +385,8 @@ void GUI_Main::Menu_Create()
     Menu_View->addAction(Menu_View_Files);
     Menu_View->addAction(Menu_View_Metadata);
     Menu_View->addAction(Menu_View_Log);
+    Menu_View->addSeparator();
+    Menu_View->addAction(Menu_View_Filter);
 
     //Menu Options
     Menu_Options_Preferences = new QAction(Menu_Icon("Options_Prefs.svg"), tr("&Preferences..."), this);
@@ -798,6 +807,27 @@ void GUI_Main::OnMenu_View_Metadata()
 {
     //Showing
     View_Refresh(View_Metadata);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_View_Filter()
+{
+    // The filter of the view which is shown, the log has none
+    if (Views->currentWidget() == Metadata)
+    {
+        Metadata->Filter_Show();
+        return;
+    }
+
+    //A value being typed which is not valid stays in its editor
+    if (!Metadata->Editor_Close())
+    {
+        View_Refresh(View_Metadata);
+        return;
+    }
+
+    View_Refresh(View_Files);
+    Files->Filter_Show();
 }
 
 //---------------------------------------------------------------------------

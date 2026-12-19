@@ -30,7 +30,6 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QScrollBar>
-#include <QShortcut>
 #include <QStyledItemDelegate>
 #include <QToolTip>
 #include <QTreeWidget>
@@ -1100,13 +1099,6 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     Templates->setMenu(new QMenu(Templates));
     Templates->menu()->setToolTipsVisible(true);
     connect(Templates->menu(), &QMenu::aboutToShow, this, &GUI_Main_Metadata::Templates_Menu);
-    QShortcut* Find = new QShortcut(QKeySequence(QKeySequence::Find), this);
-    Find->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(Find, &QShortcut::activated, this, [this]()
-    {
-        Filter->setFocus(Qt::ShortcutFocusReason);
-        Filter->selectAll();
-    });
 
     // How to edit, for who does not know that the values can be changed
     Help = new QLabel(this);
@@ -1459,6 +1451,13 @@ QTreeWidgetItem* GUI_Main_Metadata::Item_Find(size_t Package, size_t Track) cons
             return Item;
     }
     return nullptr;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata::Filter_Show()
+{
+    Filter->setFocus(Qt::ShortcutFocusReason);
+    Filter->selectAll();
 }
 
 //---------------------------------------------------------------------------

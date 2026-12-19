@@ -349,7 +349,8 @@ GUI_Main::GUI_Main()
     Files = new GUI_Main_Files(this);
     Metadata = new GUI_Main_Metadata(this);
     Log = new GUI_Main_Output_Log(this);
-    Views->addWidget(Files);
+    Files_Page = Files->Page_Create(this);
+    Views->addWidget(Files_Page);
     Views->addWidget(Metadata);
     Views->addWidget(Log);
     setCentralWidget(Views);
@@ -459,7 +460,7 @@ void GUI_Main::View_Refresh(view View_New)
                                       Files_IsOutdated = false;
                                       Files->Refresh();
                                   }
-                                  Views->setCurrentWidget(Files);
+                                  Views->setCurrentWidget(Files_Page);
                                   Menu_View_Files->setChecked(true);
         }
         if (View_New != View_Metadata)
@@ -516,7 +517,7 @@ void GUI_Main::Metadata_Analyze()
 void GUI_Main::OnMetadata_Modified()
 {
     // The Files view has the count of modified fields of each package: it is filled again now if it is shown, else when it is shown
-    if (Views->currentWidget() == Files)
+    if (Views->currentWidget() == Files_Page)
         Files->Refresh();
     else
         Files_IsOutdated = true;
@@ -1016,7 +1017,10 @@ void GUI_Main::Open(const QStringList& Paths, int NotLocal)
 
     // Packages, each one with its analysis
     if (!Added.empty())
+    {
+        Files->Filter_Clear(); // They are shown
         View_Refresh(); // Listed at once
+    }
     Operations_Begin(tr("opening"), tr("Opening finished"));
     if (!Note.isEmpty())
         Operations_Note = Operations_Note.isEmpty() ? Note : (Operations_Note + QStringLiteral("; ") + Note);
@@ -1082,6 +1086,9 @@ void GUI_Main::Menu_Update()
         Menu_Actions_Queue_After_List[i]->setChecked(i == (size_t)After);
     Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding has ended"));
 
+    // View
+    Menu_Enable(Menu_View_Filter, !Packages.empty(), Nothing);
+
     // Reports: a file about the files of a package
     const std::vector<size_t> Analyzable = Selection(gui_package::Kind_Uncompressed);
     const QString NoReport = Busy || Packages.empty() ? Nothing : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
@@ -1105,7 +1112,8 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Help_About, !Busy, Running);
 
     // Status bar
-    Status_Counts->setText((Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size()))
+    const size_t Shown = Files->Shown().size();
+    Status_Counts->setText((Shown != Packages.size() ? tr("%1 of %2 packages shown").arg(Shown).arg(Packages.size()) : (Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size())))
                          + QStringLiteral(", ")
                          + (Modified == 1 ? tr("1 modified field") : tr("%1 modified fields").arg(Modified)));
     Status_Update();
@@ -1132,7 +1140,7 @@ std::vector<size_t> GUI_Main::Selected(bool AllIfNone) const
     std::sort(List.begin(), List.end());
     List.erase(std::unique(List.begin(), List.end()), List.end());
     if (List.empty() && AllIfNone)
-        return All();
+        return Files->Shown(); // Not the ones which the filter hides
     return List;
 }
 

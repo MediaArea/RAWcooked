@@ -101,6 +101,9 @@ public:
     void                        Menu_Update(); // After a change of content, of selection or of modified fields
     void                        Queue_Restore(); // At the start: encodings which were not finished when the program was closed, if the user wants them, and results of the queue after which it was closed
 
+    // Helpers for the views
+    static bool                 IsEncodable(const gui_package& Package);
+
 public Q_SLOTS:
     // Menu - Actions
     void                        OnMenu_File_Open_Files();
@@ -122,6 +125,7 @@ public Q_SLOTS:
     void                        OnMenu_View_Files();
     void                        OnMenu_View_Metadata();
     void                        OnMenu_View_Log();
+    void                        OnMenu_View_Filter();
     void                        OnMenu_Options_Preferences();
     void                        OnMenu_Options_Temporary_Rules(int RuleSet, bool IsChecked);
     void                        OnMenu_Options_Temporary_RuleException(int Exception, bool IsChecked);
@@ -178,6 +182,7 @@ private:
     QAction*                    Menu_View_Files;
     QAction*                    Menu_View_Metadata;
     QAction*                    Menu_View_Log;
+    QAction*                    Menu_View_Filter;
     QActionGroup*               Menu_View_Group;
     QMenu*                      Menu_Options;
     QAction*                    Menu_Options_Preferences;
@@ -208,6 +213,7 @@ private:
         View_Log,
     };
     QStackedWidget*             Views;
+    QWidget*                    Files_Page;     // Files view with its filter
     GUI_Main_Files*             Files;
     GUI_Main_Metadata*          Metadata;
     GUI_Main_Output_Log*        Log;
@@ -528,11 +534,10 @@ private:
     std::vector<size_t>         Selection(gui_package::kind Kind) const; // Selected packages of this kind, all packages of this kind if none is selected
     std::vector<size_t>         Selection_Encode() const; // Same, for the packages which can be encoded
     std::vector<size_t>         Selection_Decode() const; // Same, for the packages which can be decoded or checked
-    static bool                 IsEncodable(const gui_package& Package);
     static bool                 IsDecodable(const gui_package& Package);
     static QStringList          Decodable_Files(const gui_package& Package); // Matroska files of a package which can be decoded, empty for a directory whose Matroska files can all be decoded
     bool                        Close(const std::vector<size_t>& List, bool IsWindow = false); // Asks about unsaved modifications, false if the packages are not closed now (IsWindow: the window is being closed)
-    std::vector<size_t>         Selected(bool AllIfNone) const; // Selected packages, all packages if none is selected and AllIfNone
+    std::vector<size_t>         Selected(bool AllIfNone) const; // Selected packages, all the packages which the Files view shows if none is selected and AllIfNone
     size_t                      Modified_Count(const std::vector<size_t>& List) const; // Modified fields of the packages
     bool                        Modified_Lose(const std::vector<size_t>& List, const QString& Consequence, const QString& Accept); // Asks before unsaved modifications are ignored (Accept: text of the button which goes on), false if the user refuses
     void                        Save(const std::vector<size_t>& List); // Modified fields written in the files, then the packages are analyzed again

@@ -7,9 +7,16 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main.h"
+#include "GUI/Qt/GUI_Summary.h"
+#include <QCollator>
+#include <QComboBox>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressBar>
@@ -18,6 +25,8 @@
 #include <QSet>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QVBoxLayout>
+#include <algorithm>
 #include <climits>
 //---------------------------------------------------------------------------
 
@@ -143,6 +152,7 @@ enum
     Column_Name,
     Column_Type,
     Column_Files,
+    Column_Size,
     Column_FrameSize,
     Column_FrameRate,
     Column_Duration,
@@ -163,8 +173,23 @@ enum
 {
     Role_Package = Qt::UserRole,    // Index in the packages
     Role_Track,                     // Tracks: index in the tracks of the package
-    Role_Key,                       // Packages: what was opened, same after a rebuild of the tree
+    Role_Id,                        // Packages: gui_package::Id, same after a rebuild of the tree
     Role_Elide,                     // Names: where the text is cut when the column is too narrow for it
+};
+
+//---------------------------------------------------------------------------
+// What the filter shows
+enum
+{
+    State_All,
+    State_ToEncode,
+    State_Queue,
+    State_Encoded,
+    State_Errors,
+    State_Warnings,
+    State_Modified,
+    State_Compressed,
+    State_Max
 };
 
 //---------------------------------------------------------------------------
@@ -298,6 +323,22 @@ static void Compressed_Status(const gui_compressed& Compressed, const QString& N
 }
 
 //---------------------------------------------------------------------------
+// Size of the files of a package or of a track, empty if not known
+static QString Size_Shown(quint64 Size, bool IsEstimated)
+{
+    if (!Size)
+        return QString();
+    return (IsEstimated ? QStringLiteral("~") : QString()) + GUI_Summary::Size_Text(Size);
+}
+
+//---------------------------------------------------------------------------
+static QString Size_Details(quint64 Size, bool IsEstimated)
+{
+    const QString Text = GUI_Main_Files::tr("%1 bytes").arg(QLocale().toString((qulonglong)Size));
+    return IsEstimated ? GUI_Main_Files::tr("about %1 (only the first and the last files were read)").arg(Text) : Text;
+}
+
+//---------------------------------------------------------------------------
 // HH:MM:SS.mmm, empty if not known
 static QString Track_Duration(double Seconds)
 {
@@ -325,7 +366,7 @@ GUI_Main_Files::GUI_Main_Files(GUI_Main* Main_)
 {
     // Configuration
     setColumnCount(Column_Max);
-    setHeaderLabels(QStringList() << tr("Name") << tr("Type") << tr("Files") << tr("Frame size") << tr("Frame rate") << tr("Duration") << tr("Status"));
+    setHeaderLabels(QStringList() << tr("Name") << tr("Type") << tr("Files") << tr("Size") << tr("Frame size") << tr("Frame rate") << tr("Duration") << tr("Status"));
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setSelectionBehavior(QAbstractItemView::SelectRows);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -335,6 +376,8 @@ GUI_Main_Files::GUI_Main_Files(GUI_Main* Main_)
     setItemDelegate(new GUI_Main_Files_Delegate(this));
     header()->setSectionsMovable(false);
     header()->setStretchLastSection(true); // The status, which may be long
+    header()->setSectionsClickable(true); // The packages are sorted by the view: their content stays in its order
+    connect(header(), &QHeaderView::sectionClicked, this, &GUI_Main_Files::Sort_Clicked);
 
     connect(this, &QTreeWidget::itemSelectionChanged, this, [this]()
     {
@@ -368,20 +411,22 @@ GUI_Main_Files::GUI_Main_Files(GUI_Main* Main_)
 //---------------------------------------------------------------------------
 void GUI_Main_Files::Refresh()
 {
-    // What the user selected is found again after the rebuild: by position in the list for the selection, by name for the closed packages
+    // What the user selected is found again after the rebuild, the order and the filter may be other ones
     struct place
     {
-        int                     Package;
+        quint64                 Id; // Of the package
         int                     Child; // -1 for the package itself
     };
-    const auto Place_Get = [this](QTreeWidgetItem* Item)
+    const auto Id_Get = [](const QTreeWidgetItem* Item) { return (quint64)Item->data(Column_Name, Role_Id).toULongLong(); };
+    const auto Place_Get = [&Id_Get](QTreeWidgetItem* Item)
     {
         QTreeWidgetItem* Parent = Item->parent();
-        return Parent ? place{ indexOfTopLevelItem(Parent), Parent->indexOfChild(Item) } : place{ indexOfTopLevelItem(Item), -1 };
+        return Parent ? place{ Id_Get(Parent), Parent->indexOfChild(Item) } : place{ Id_Get(Item), -1 };
     };
-    const auto Place_Item = [this](const place& Place)
+    QHash<quint64, QTreeWidgetItem*> Items;
+    const auto Place_Item = [&Items](const place& Place)
     {
-        QTreeWidgetItem* Item = topLevelItem(Place.Package);
+        QTreeWidgetItem* Item = Items.value(Place.Id);
         if (Item && Place.Child >= 0 && Place.Child < Item->childCount())
             Item = Item->child(Place.Child); // Else the package: its content is not the same
         return Item;
@@ -391,24 +436,32 @@ void GUI_Main_Files::Refresh()
     const QList<QTreeWidgetItem*> Selected_Items = selectedItems();
     for (QTreeWidgetItem* Item : Selected_Items)
         Selected.push_back(Place_Get(Item));
-    const place Current = currentItem() ? Place_Get(currentItem()) : place{ -1, -1 };
+    const place Current = currentItem() ? Place_Get(currentItem()) : place{ 0, -1 };
     const int Current_Column = currentColumn();
-    QSet<QString> Collapsed;
     for (int i = 0; i < topLevelItemCount(); i++)
-        if (!topLevelItem(i)->isExpanded())
-            Collapsed.insert(topLevelItem(i)->data(Column_Name, Role_Key).toString());
+    {
+        if (topLevelItem(i)->isExpanded())
+            Collapsed.remove(Id_Get(topLevelItem(i)));
+        else
+            Collapsed.insert(Id_Get(topLevelItem(i)));
+    }
     const int Scroll = verticalScrollBar()->value();
 
     // Rebuild
     Refreshing = true;
     setUpdatesEnabled(false);
     clear();
-    for (size_t i = 0; i < Main->Packages.size(); i++)
+    std::vector<size_t> List = Shown();
+    Sort(List);
+    for (const size_t i : List)
     {
         QTreeWidgetItem* Item = Package_Add(i);
-        Item->setExpanded(!Collapsed.contains(Item->data(Column_Name, Role_Key).toString()));
+        Items.insert(Main->Packages[i].Id, Item);
+        Item->setExpanded(!Collapsed.contains(Main->Packages[i].Id));
         Encoding_Set(Item, i);
     }
+    if (Filter_Bar)
+        Filter_Bar->setVisible(Main->Packages.size() > 1 || Filter_IsActive() || (Filter_IsWanted && !Main->Packages.empty()));
 
     // Back to what the user selected
     if (QTreeWidgetItem* Item = Place_Item(Current))
@@ -473,7 +526,7 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
     // Package
     QTreeWidgetItem* Item = new QTreeWidgetItem(Item_Package);
     Item->setData(Column_Name, Role_Package, (qulonglong)Pos);
-    Item->setData(Column_Name, Role_Key, Key);
+    Item->setData(Column_Name, Role_Id, (qulonglong)Package.Id);
     Item->setData(Column_Name, Role_Elide, (int)Qt::ElideMiddle);
     Item->setText(Column_Name, Package.Name());
     Item->setToolTip(Column_Name, ToolTip_Text(Key));
@@ -484,6 +537,20 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         Item->setText(Column_Type, tr("Directory"));
     else
         Item->setText(Column_Type, Package.Inputs.size() > 1 ? tr("Files") : tr("File"));
+    bool IsEstimated;
+    if (const quint64 Size = Package.FileSize(&IsEstimated))
+    {
+        QString Text = Size_Shown(Size, IsEstimated);
+        QString Details = (Package.Kind == gui_package::Kind_Compressed ? tr("Matroska files: %1") : tr("Original files: %1")).arg(Size_Details(Size, IsEstimated));
+        if (Package.Encoded_Size)
+        {
+            const QString Percent = GUI_Summary::Percent_Text(Size, Package.Encoded_Size);
+            Text += QLatin1Char(' ') + QChar(0x2192) + QLatin1Char(' ') + GUI_Summary::Size_Text(Package.Encoded_Size) + QStringLiteral(" (") + Percent + QLatin1Char(')');
+            Details += QLatin1Char('\n') + tr("Matroska file: %1, %2 of the original files").arg(Size_Details(Package.Encoded_Size, false), Percent) + QLatin1Char('\n') + Package.Encoded_FileName;
+        }
+        Item->setText(Column_Size, Text);
+        Item->setToolTip(Column_Size, ToolTip_Text(Details));
+    }
     Item->setText(Column_Status, Package_Status(Package));
     Item->setToolTip(Column_Status, ToolTip_Text(Package_Status_Details(Package)));
     if (Package.IsError || Package.IsNotEncodable)
@@ -510,6 +577,9 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         Child->setToolTip(Column_Type, ToolTip_Text(Track.Flavor));
         Child->setText(Column_Files, Track_Files(Track));
         Child->setToolTip(Column_Files, ToolTip_Text(Track_Files(Track)));
+        Child->setText(Column_Size, Size_Shown(Track.FileSize, Track.FileSize_IsEstimated));
+        if (Track.FileSize)
+            Child->setToolTip(Column_Size, ToolTip_Text(Size_Details(Track.FileSize, Track.FileSize_IsEstimated)));
         if (Track.Width && Track.Height)
             Child->setText(Column_FrameSize, QStringLiteral("%1x%2").arg(Track.Width).arg(Track.Height));
         Child->setText(Column_FrameRate, Track.FrameRate);
@@ -577,6 +647,7 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
             Child->setText(Column_Name, Name);
             Child->setToolTip(Column_Name, ToolTip_Text(Compressed.FileName));
             Child->setText(Column_Type, tr("Matroska file"));
+            Child->setText(Column_Size, Size_Shown(Compressed.FileSize, false));
             Child->setText(Column_Status, tr("Not encoded with the package"));
             Child->setToolTip(Column_Status, ToolTip_Text(tr("A Matroska file is not encoded: it will not be in the Matroska file of the package.\nOpened alone, it can be checked and decoded.")));
             Child->setForeground(Column_Status, Warning);
@@ -600,19 +671,243 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
 }
 
 //***************************************************************************
+// Filter
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+QWidget* GUI_Main_Files::Page_Create(QWidget* Parent)
+{
+    QWidget* Page = new QWidget(Parent);
+    QVBoxLayout* Layout = new QVBoxLayout(Page);
+    Layout->setContentsMargins(0, 0, 0, 0);
+    Layout->setSpacing(0);
+
+    const int Unit = fontMetrics().height();
+    Filter_Bar = new QWidget(Page);
+    QHBoxLayout* Bar = new QHBoxLayout(Filter_Bar);
+    Bar->setContentsMargins(Unit / 4, Unit / 4, Unit / 4, Unit / 4);
+    QLabel* Label = new QLabel(tr("Filter:"), Filter_Bar);
+    Bar->addWidget(Label);
+    Filter_Text = new QLineEdit(Filter_Bar);
+    Filter_Text->setPlaceholderText(tr("Part of a name or of a path"));
+    Filter_Text->setAccessibleName(tr("Filter on the name of the packages"));
+    Filter_Text->setClearButtonEnabled(true);
+    Filter_Text->setAcceptDrops(false); // The files dropped there are opened too
+    Filter_Text->setMaximumWidth(24 * Unit);
+    Bar->addWidget(Filter_Text, 1);
+    Filter_State = new QComboBox(Filter_Bar);
+    Filter_State->setAccessibleName(tr("Filter on the state of the packages"));
+    static const char* const States[State_Max] =
+    {
+        QT_TR_NOOP("All the packages"),
+        QT_TR_NOOP("To encode"),
+        QT_TR_NOOP("Running or waiting"),
+        QT_TR_NOOP("Encoded"),
+        QT_TR_NOOP("With errors"),
+        QT_TR_NOOP("With warnings"),
+        QT_TR_NOOP("With modified metadata"),
+        QT_TR_NOOP("Matroska files"),
+    };
+    for (const char* const State : States)
+        Filter_State->addItem(tr(State));
+    Bar->addWidget(Filter_State);
+    Bar->addStretch(1);
+    Layout->addWidget(Filter_Bar);
+    Layout->addWidget(this, 1);
+    Page->setFocusProxy(this);
+
+    connect(Filter_Text, &QLineEdit::textChanged, this, [this]() { Filter_Changed(); });
+    connect(Filter_Text, &QLineEdit::returnPressed, this, [this]() { setFocus(); });
+    connect(Filter_State, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { Filter_Changed(); });
+    Filter_Text->installEventFilter(this);
+    return Page;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Filter_Show()
+{
+    Filter_IsWanted = true;
+    Filter_Bar->setVisible(!Main->Packages.empty());
+    Filter_Text->setFocus();
+    Filter_Text->selectAll();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Filter_Clear()
+{
+    if (!Filter_IsActive())
+        return;
+    {
+        const QSignalBlocker Text_Blocker(Filter_Text); // Once for both
+        const QSignalBlocker State_Blocker(Filter_State);
+        Filter_Text->clear();
+        Filter_State->setCurrentIndex(State_All);
+    }
+    Filter_Changed();
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main_Files::Filter_IsActive() const
+{
+    return Filter_Text && (!Filter_Text->text().trimmed().isEmpty() || Filter_State->currentIndex() > State_All);
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main_Files::Filter_Match(size_t Pos) const
+{
+    const gui_package& Package = Main->Packages[Pos];
+    const bool IsRunning = Main->IsEncoding(Pos) || Main->IsSaving(Pos);
+    switch (Filter_State->currentIndex())
+    {
+        case State_ToEncode     : if (IsRunning || !GUI_Main::IsEncodable(Package) || !Package.Encoded_FileName.isEmpty()) return false; break;
+        case State_Queue        : if (!IsRunning) return false; break;
+        case State_Encoded      : if (IsRunning || Package.Encoded_FileName.isEmpty()) return false; break;
+        case State_Errors       : if (!Package.IsError && !Package.IsNotEncodable) return false; break;
+        case State_Warnings     : if (!Package.HasWarnings) return false; break;
+        case State_Modified     : if (!Package.IsModified()) return false; break;
+        case State_Compressed   : if (Package.Kind != gui_package::Kind_Compressed) return false; break;
+        default                 : ;
+    }
+    const QString Text = Filter_Text->text().trimmed();
+    return Text.isEmpty() || Package.Name().contains(Text, Qt::CaseInsensitive)
+        || std::any_of(Package.Inputs.begin(), Package.Inputs.end(), [&Text](const QString& Input) { return Input.contains(Text, Qt::CaseInsensitive); });
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Filter_Changed()
+{
+    Refresh();
+    Q_EMIT Selection_Changed(); // An action without selection is for the packages which are shown
+}
+
+//---------------------------------------------------------------------------
+std::vector<size_t> GUI_Main_Files::Shown() const
+{
+    const bool IsAll = !Filter_IsActive();
+    std::vector<size_t> List;
+    for (size_t i = 0; i < Main->Packages.size(); i++)
+        if (IsAll || Filter_Match(i))
+            List.push_back(i);
+    return List;
+}
+
+//***************************************************************************
+// Order
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Sort_Clicked(int Column)
+{
+    if (Column != Sort_Column)
+    {
+        Sort_Column = Column;
+        Sort_Order = Qt::AscendingOrder;
+    }
+    else if (Sort_Order == Qt::AscendingOrder)
+        Sort_Order = Qt::DescendingOrder;
+    else
+        Sort_Column = -1;
+    header()->setSortIndicatorShown(Sort_Column >= 0);
+    if (Sort_Column >= 0)
+        header()->setSortIndicator(Sort_Column, Sort_Order);
+    Refresh();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Sort(std::vector<size_t>& List) const
+{
+    if (Sort_Column < 0)
+        return;
+
+    // What the packages are compared with; the ones without it are at the end in both orders
+    struct key
+    {
+        size_t                  Pos;
+        bool                    IsKnown;
+        double                  Number;
+        QString                 Text;
+    };
+    std::vector<key> Keys;
+    Keys.reserve(List.size());
+    for (const size_t Pos : List)
+    {
+        const gui_package& Package = Main->Packages[Pos];
+        key Key{ Pos, true, 0, QString() };
+        switch (Sort_Column)
+        {
+            case Column_Name        : Key.Text = Package.Name(); break;
+            case Column_Type        : Key.Number = Package.Kind == gui_package::Kind_Compressed ? 2 : (Package.IsDirectory ? 0 : 1);
+                                      if (!Package.Tracks.empty())
+                                          Key.Text = Package.Tracks.front().Flavor;
+                                      break;
+            case Column_Files       : for (const gui_track& Track : Package.Tracks)
+                                          Key.Number += (double)Track.FileCount;
+                                      Key.Number += (double)(Package.Attachments.size() + (Package.Kind == gui_package::Kind_Compressed ? (double)Package.Compressed.size() : 0));
+                                      Key.IsKnown = Key.Number > 0;
+                                      break;
+            case Column_Size        : Key.Number = (double)Package.FileSize(); Key.IsKnown = Key.Number > 0; break;
+            case Column_FrameSize   : for (const gui_track& Track : Package.Tracks)
+                                          Key.Number = qMax(Key.Number, (double)Track.Width * (double)Track.Height);
+                                      Key.IsKnown = Key.Number > 0;
+                                      break;
+            case Column_FrameRate   : for (const gui_track& Track : Package.Tracks)
+                                          if (!(Key.Number > 0))
+                                              Key.Number = Track.FrameRate.section(QLatin1Char(' '), 0, 0).toDouble();
+                                      Key.IsKnown = Key.Number > 0;
+                                      break;
+            case Column_Duration    : for (const gui_track& Track : Package.Tracks)
+                                          Key.Number = qMax(Key.Number, Track.Duration);
+                                      Key.IsKnown = Key.Number > 0;
+                                      break;
+            default                 : // What needs the user first
+                                      Key.Number = Package.IsError || Package.IsNotEncodable ? 0 : (Package.HasWarnings ? 1 : (Package.IsModified() ? 2 : (Main->IsEncoding(Pos) || Main->IsSaving(Pos) ? 3 : 4)));
+                                      Key.Text = Package.Status;
+        }
+        Keys.push_back(Key);
+    }
+    QCollator Collator(QLocale().language() == QLocale::C ? QLocale(QLocale::English) : QLocale()); // Without language the numbers would not be compared as such
+    Collator.setNumericMode(true); // reel2 before reel10
+    Collator.setCaseSensitivity(Qt::CaseInsensitive);
+    const bool IsDescending = Sort_Order == Qt::DescendingOrder;
+    std::stable_sort(Keys.begin(), Keys.end(), [&Collator, IsDescending](const key& Left, const key& Right)
+    {
+        if (Left.IsKnown != Right.IsKnown)
+            return Left.IsKnown;
+        const key& First = IsDescending ? Right : Left;
+        const key& Second = IsDescending ? Left : Right;
+        if (First.Number != Second.Number)
+            return First.Number < Second.Number;
+        return Collator.compare(First.Text, Second.Text) < 0;
+    });
+    for (size_t i = 0; i < Keys.size(); i++)
+        List[i] = Keys[i].Pos;
+}
+
+//***************************************************************************
 // Selection
 //***************************************************************************
 
 //---------------------------------------------------------------------------
 void GUI_Main_Files::Package_Show(quint64 Id)
 {
-    for (size_t i = 0; i < Main->Packages.size() && i < (size_t)topLevelItemCount(); i++)
-        if (Main->Packages[i].Id == Id)
-        {
-            setCurrentItem(topLevelItem((int)i), Column_Name, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-            scrollToItem(topLevelItem((int)i));
-            setFocus();
-        }
+    const auto Find = [this, Id]() -> QTreeWidgetItem*
+    {
+        for (int i = 0; i < topLevelItemCount(); i++)
+            if (topLevelItem(i)->data(Column_Name, Role_Id).toULongLong() == Id)
+                return topLevelItem(i);
+        return nullptr;
+    };
+    QTreeWidgetItem* Item = Find();
+    if (!Item)
+    {
+        Filter_Clear();
+        Item = Find();
+    }
+    if (!Item)
+        return;
+    setCurrentItem(Item, Column_Name, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    scrollToItem(Item);
+    setFocus();
 }
 
 //---------------------------------------------------------------------------
@@ -629,6 +924,7 @@ std::vector<size_t> GUI_Main_Files::Selection() const
         if (IsSelected && Package < Main->Packages.size()) // Not if packages were removed since the last refresh
             List.push_back(Package);
     }
+    std::sort(List.begin(), List.end()); // The packages may be shown in another order
     return List;
 }
 
@@ -715,6 +1011,21 @@ void GUI_Main_Files::changeEvent(QEvent* Event)
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Main_Files::eventFilter(QObject* Object, QEvent* Event)
+{
+    // Escape in the text of the filter: back to the whole list
+    if (Object == Filter_Text && Event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Escape)
+    {
+        Filter_IsWanted = false;
+        Filter_Clear();
+        Refresh(); // Also without filter: the bar may have to be hidden
+        setFocus();
+        return true;
+    }
+    return QTreeWidget::eventFilter(Object, Event);
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main_Files::keyPressEvent(QKeyEvent* Event)
 {
     if (!(Event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
@@ -757,7 +1068,9 @@ void GUI_Main_Files::paintEvent(QPaintEvent* Event)
     QTreeWidget::paintEvent(Event);
 
     // Nothing opened: what to do is said where the content will be
-    if (!topLevelItemCount())
+    if (!topLevelItemCount() && !Main->Packages.empty())
+        Hint_Paint(this, tr("No package matches the filter"));
+    else if (!topLevelItemCount())
         Hint_Paint(this, tr("Drop a directory or files here, or use File > Open directory... or Open file(s)..."));
 }
 
@@ -785,6 +1098,8 @@ void GUI_Main_Files::showEvent(QShowEvent* Event)
 // Width each column needs for its content
 void GUI_Main_Files::Columns_Measure()
 {
+    if (!topLevelItemCount() && !Main->Packages.empty())
+        return; // They are hidden by the filter
     Columns_Wanted.clear();
     Status_Lines_Wanted = 0;
     if (!topLevelItemCount())
