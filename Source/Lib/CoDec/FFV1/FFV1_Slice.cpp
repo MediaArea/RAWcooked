@@ -195,6 +195,8 @@ void slice::GOP_Init()
     }
 
     Coder->GOP_Init(quant_table_set_indexes);
+    for (size_t i = 0; i < P->quant_table_set_index_count; i++)
+        Contexts_Counts[i] = P->QuantTableSets[quant_table_set_indexes[i].Index].Contexts_Count;
 }
 
 //---------------------------------------------------------------------------
@@ -288,6 +290,9 @@ bool slice::Parse()
         GOP_Init();
     if (!Coder)
         return Error("FFV1-SLICE-NoKeyFrame:1"); // No decoding states (error in the keyframe of this slice): nothing is decoded
+    for (size_t i = 0; i < P->quant_table_set_index_count; i++)
+        if (P->QuantTableSets[quant_table_set_indexes[i].Index].Contexts_Count > Contexts_Counts[i])
+            return Error("FFV1-SLICE-quant_table_index:1"); // More contexts than in the keyframe of this slice: nothing is decoded
 
     size_t Buffer_Offset;
     switch (P->coder_type)

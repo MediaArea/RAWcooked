@@ -47,6 +47,7 @@ private:
 
     // Slice related content
     quant_table_set_indexes_struct quant_table_set_indexes;
+    size_t                      Contexts_Counts[MAX_QUANT_TABLE_SET_INDEXES] = {}; // Contexts allocated with the last keyframe
 
     // Common
     parameters*                 P;
