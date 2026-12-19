@@ -478,8 +478,11 @@ void GUI_Main::Encoding_Removed(const encoding& Encoding)
     gui_summary_item Item = Summary_Item(Encoding, Packages[Pos]);
     Item.Result = gui_summary_item::Result_Canceled;
     Item.Status = Operation_Canceled(Encoding.Operation.Kind);
-    Item.Start = QDateTime();
+    if (!Encoding.Operation.Part)
+        Item.Start = QDateTime(); // Else a check of several files which waits between 2 files: its first files were checked
     Summary.push_back(Item);
+    if (Item.Start.isValid())
+        History_Add(Item);
     if (Encoding.IsReport())
         return; // A report does not change what the package shows
     Packages[Pos].Status = Item.Status;
