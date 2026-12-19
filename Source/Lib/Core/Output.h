@@ -67,6 +67,7 @@ struct compressed
     string                      LibraryNameVersion; // Program having created the reversibility data, empty if there is no reversibility data
     bool                        HasHashes = false; // Hashes of the uncompressed files are in the reversibility data
     size_t                      HashFiles_Count = 0; // Hash files in the attachments
+    uint64_t                    DecodedSize = 0; // Size of the files that a decoding writes, in bytes, 0 if unknown (known with --info only)
     checked                     Checked = checked::No; // What the run checked for this file without detecting an issue
     string                      OutputDirectory; // Directory of the files decoded by the run (no path separator at its end, except for a root), empty if nothing was decoded
 };

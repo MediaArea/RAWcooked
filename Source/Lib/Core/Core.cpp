@@ -1344,6 +1344,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                 Compressed.FileName = *FileOpenName;
             Compressed.LibraryNameVersion = M->RAWcooked_LibraryNameVersion_Get();
             Compressed.HasHashes = M->Hashes_FromRAWcooked != nullptr;
+            Compressed.DecodedSize = M->Decoded_Size;
             if (M->Hashes_FromAttachments)
                 Compressed.HashFiles_Count = M->Hashes_FromAttachments->HashFiles_Count();
             Output.Compressed.push_back(Compressed);

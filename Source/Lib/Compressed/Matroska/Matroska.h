@@ -61,6 +61,7 @@ public:
     hashes*                     Hashes_FromRAWcooked = nullptr;
     hashes*                     Hashes_FromAttachments = nullptr;
     output_hash*                OutputHash = nullptr;
+    uint64_t                    Decoded_Size = 0; // Size of the files that a decoding writes, known at the end of the parsing if the content is not decoded (--info), 0 if unknown
     vector<string>              Attachments_NotListed; // Attachments not in the reversibility data (e.g. added by another tool after the encoding), not checked, filled by Shutdown()
 
     // Theading relating functions
@@ -113,6 +114,7 @@ private:
     bool Element_IsTruncated = false; // Content of the current element not complete (truncated or corrupted file, the error is reported)
     bool Decoding_IsInit = false; // Init done at the first Cluster, else at the end of the parsing (no Cluster)
     bool Decoding_Init();
+    void Decoded_Size_Compute();
 
     // SeekHead, for finding the attachments after the clusters (e.g. added by another tool)
     size_t Segment_Offset = (size_t)-1; // Start of the Segment content, SeekHead positions are relative to it

@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <thread>
 //---------------------------------------------------------------------------
 
@@ -155,6 +156,63 @@ bool track_info::Init(const uint8_t* BaseData)
     }
 
     return false;
+}
+
+//---------------------------------------------------------------------------
+uint64_t track_info::Decoded_Size(const uint8_t* BaseData)
+{
+    if (!ReversibilityData || RawFrame)
+        return 0;
+    ReversibilityData->StartParsing(BaseData);
+
+    // Sizes in the reversibility data
+    const auto Count = ReversibilityData->Count();
+    uint64_t Size = 0;
+    size_t Unknown = 0;
+    for (size_t i = 0; i < Count; i++)
+    {
+        auto FileSize = ReversibilityData->FileSize(i);
+        if (FileSize && FileSize != (uint64_t)-1)
+            Size += FileSize;
+        else
+            Unknown++;
+    }
+    if (!Unknown)
+        return Size;
+    if (Unknown != Count)
+        return 0; // Not expected: all the files of a track have the same format
+
+    // Else from the header of the first file, all the files of a track have the same content size. The errors are for the decoding
+    auto Errors_Saved = Errors;
+    Errors = nullptr;
+    RawFrame = new raw_frame;
+    RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData));
+    RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData));
+    const uint64_t Around_Size = RawFrame->Pre().Size() + RawFrame->Post().Size();
+    uint64_t Content_Size = 0;
+    input_base_uncompressed* Parser = nullptr;
+    try
+    {
+        Parser = InitOutput_Find();
+        if (Parser && FormatKind(Format) == format_kind::audio)
+            Content_Size = ((input_base_uncompressed_audio*)Parser)->DataSize;
+        else if (Parser && Width && Height)
+        {
+            RawFrame->Create(Width, Height, 1 << 16); // As the decoders do, the count of slices does not change the size
+            Content_Size = RawFrame->FrameSize();
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Content_Size = 0; // Damaged sizes, the decoding says it
+    }
+    delete Parser;
+    delete RawFrame;
+    RawFrame = nullptr;
+    Errors = Errors_Saved;
+    if (!Content_Size || Content_Size == (uint64_t)-1)
+        return 0;
+    return (Around_Size + Content_Size) * Count;
 }
 
 //---------------------------------------------------------------------------

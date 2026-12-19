@@ -86,6 +86,7 @@ public:
     bool                        ParseDecodedFrame(const buffer& BeforeData, const buffer& AfterData, uint64_t FileSize); // Without the decoded content, which is not needed if the file size is known
 
     bool                        Init(const uint8_t* BaseData);
+    uint64_t                    Decoded_Size(const uint8_t* BaseData); // Size of the decoded files, 0 if unknown. Only if the content is not decoded: the reversibility data is parsed from its start
     input_base_uncompressed*    InitOutput_Find();
     input_base_uncompressed*    InitOutput(input_base_uncompressed* PotentialParser, raw_frame::flavor Flavor);
     bool                        Process(const uint8_t* Data, size_t Size, data_holder* Holder);

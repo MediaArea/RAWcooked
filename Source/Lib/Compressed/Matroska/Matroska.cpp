@@ -1327,7 +1327,11 @@ bool matroska::Decoding_Init()
     }
 
     if (!Actions[Action_Decode] && !Actions[Action_Check] && !Actions[Action_Conch])
+    {
+        if (Actions[Action_Info])
+            Decoded_Size_Compute();
         return true;
+    }
 
     // Init
     for (const auto& TrackInfo_Current : TrackInfo)
@@ -1337,6 +1341,29 @@ bool matroska::Decoding_Init()
         InitOutput_Find();
 
     return false;
+}
+
+//---------------------------------------------------------------------------
+void matroska::Decoded_Size_Compute()
+{
+    // The content is in the files of the tracks, or in one file for all the tracks
+    uint64_t Content_Size = ReversibilityData ? ReversibilityData->FileSize(0) : 0;
+    if (!Content_Size || Content_Size == (uint64_t)-1)
+    {
+        Content_Size = 0;
+        for (const auto& TrackInfo_Current : TrackInfo)
+        {
+            if (!TrackInfo_Current || !TrackInfo_Current->ReversibilityData)
+                continue;
+            auto Track_Size = TrackInfo_Current->Decoded_Size(Buffer.Data());
+            if (!Track_Size)
+                return; // Not known
+            Content_Size += Track_Size;
+        }
+    }
+    for (const auto& AttachedFile : AttachedFiles)
+        Content_Size += AttachedFile.second.Flags[IsInFromAttachments] ? AttachedFile.second.FileSizeFromAttachments : AttachedFile.second.FileSizeFromReversibilityFile;
+    Decoded_Size = Content_Size;
 }
 
 //---------------------------------------------------------------------------
