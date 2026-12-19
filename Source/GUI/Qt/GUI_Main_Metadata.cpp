@@ -1563,7 +1563,7 @@ void GUI_Main_Metadata::Item_Track_Update(QTreeWidgetItem* Item)
     {
         Title += Mark;
         Title += QLatin1Char(' ');
-        Title += Track_Modified == 1 ? tr("%n modified field, not saved", nullptr, Track_Modified) : tr("%n modified fields, not saved", nullptr, Track_Modified);
+        Title += Track_Modified == 1 ? tr("%n modified field not saved", nullptr, Track_Modified) : tr("%n modified fields not saved", nullptr, Track_Modified);
     }
     Item->setText(Column_Field, Title);
 }
@@ -1774,7 +1774,7 @@ void GUI_Main_Metadata::Templates_Menu()
     const bool CanChange = !Main->IsBusy();
     const bool CanEdit = Track && !IsBusy(Item); // Not the fields of a package in the queue, saved or analyzed
     const QString Title = Item ? Item->data(Column_Field, Role_Title).toString() : QString();
-    const QString NoTrack = tr("No track is shown: open files first");
+    const QString NoTrack = Tree->topLevelItemCount() ? tr("No track is shown: the filters hide all the fields") : tr("No track is shown: open files first"); // Tracks which are there are hidden by the filters
     const QStringList Names = GUI_Templates::List();
     for (const QString& Name : Names)
     {

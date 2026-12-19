@@ -720,7 +720,7 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         const bool IsOne = IsBusy() ? !Count : Count == 1;
         QString Text;
         if (IsBusy())
-            Text = tr("An operation is running.");
+            Text = !Count ? tr("An operation is running.") : (Count == 1 ? tr("An operation is running, and another one is not finished.") : tr("An operation is running, and %1 other ones are not finished.").arg(Count));
         else if (Saves.empty())
             Text = (IsOne ? tr("%1 is not finished.") : tr("%1 are not finished.")).arg(Queued.Text());
         else if (Encodings.empty())
@@ -1141,7 +1141,7 @@ void GUI_Main::Menu_Update()
 
     // Status bar
     const size_t Shown = Files->Shown().size();
-    Status_Counts->setText((Shown != Packages.size() ? tr("%1 of %2 packages shown").arg(Shown).arg(Packages.size()) : (Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size())))
+    Status_Counts->setText((Shown != Packages.size() ? (Packages.size() == 1 ? tr("%1 of 1 package shown").arg(Shown) : tr("%1 of %2 packages shown").arg(Shown).arg(Packages.size())) : (Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size())))
                          + QStringLiteral(", ")
                          + (Modified == 1 ? tr("1 modified field") : tr("%1 modified fields").arg(Modified)));
     Status_Update();
@@ -3106,7 +3106,7 @@ void GUI_Main::Command_Show(const QString& Command)
     else
         Notes << tr("The reversibility data file was written, the command needs it and deletes it after its use:") << QDir::toNativeSeparators(FileName);
 
-    Text_Show(tr("RAWcooked - FFmpeg command"), tr("FFmpeg command which would be used for the encoding:"), Command, Notes, tr("C&opy"), QString());
+    Text_Show(tr("RAWcooked - FFmpeg command"), tr("FFmpeg command which would be used for the encoding:"), Command, Notes, tr("Cop&y"), QString());
 }
 
 //---------------------------------------------------------------------------

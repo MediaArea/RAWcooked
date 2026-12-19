@@ -557,7 +557,7 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     {
         case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Informative = tr("The files already decoded stay."); Accept = tr("&Cancel the decoding"); break;
         case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
-        case operation::Report  : Text = tr("Cancel the report about %1?"); Accept = tr("&Cancel the report"); break;
+        case operation::Report  : Text = tr("Cancel the report about %1?"); Informative = tr("The report file is removed if it is incomplete."); Accept = tr("&Cancel the report"); break;
         default                 : Text = tr("Cancel the encoding of %1?"); Informative = tr("The Matroska file is removed if it is incomplete."); Accept = tr("&Cancel the encoding"); break;
     }
     if (Message_Ask(QMessageBox::Question, Text.arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), Informative,

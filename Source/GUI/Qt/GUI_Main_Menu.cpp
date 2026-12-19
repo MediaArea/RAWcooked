@@ -313,7 +313,7 @@ void GUI_Main::Menu_Create()
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
 
     Menu_Actions_History = new QAction(tr("&History..."), this);
-    Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of all the operations, also the ones of the previous sessions"));
+    Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of the encodings, decodings, checks, reports and saves of metadata, also the ones of the previous sessions"));
     connect(Menu_Actions_History, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_History);
 
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
@@ -1174,7 +1174,8 @@ bool GUI_Main::Encode_Checks(operation::kind Kind, std::vector<operation>& List)
     }
     if (!Refused.empty())
     {
-        const QString Text = tr("%1 can not be encoded: its content is encoded only with the full check of reversibility, which is possible only for a directory or a single file.").arg(Names(Refused));
+        const QString Text = (Refused.size() == 1 ? tr("%1 can not be encoded: its content is encoded only with the full check of reversibility, which is possible only for a directory or a single file.")
+                                                     : tr("%1 can not be encoded: their content is encoded only with the full check of reversibility, which is possible only for a directory or a single file.")).arg(Names(Refused));
         if (Kept.empty())
         {
             Message_Ask(QMessageBox::Warning, Text, QString(), QMessageBox::Ok, QMessageBox::Ok);
@@ -1427,7 +1428,10 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
             const QString Output_Why = Output_Refused(Package, Operation.Output);
             if (!Output_Why.isEmpty())
             {
-                Why = tr("Not encoded: %1").arg(Output_Why);
+                QString Reason = Output_Why; // A sentence: as the other states of the column
+                if (Reason.endsWith(QLatin1Char('.')))
+                    Reason.chop(1);
+                Why = tr("Not encoded: %1").arg(Reason.at(0).toLower() + Reason.mid(1));
                 Why_ToolTip = Why + QLatin1Char('\n') + tr("Encode it alone to choose another name.");
             }
         }
