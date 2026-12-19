@@ -6,8 +6,13 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_System.h"
+#include <QApplication>
+#include <QIcon>
+#include <QPointer>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QStringList>
+#include <QSystemTrayIcon>
 #include <QWidget>
 #if defined(Q_OS_WIN)
     #include <qt_windows.h>
@@ -70,6 +75,58 @@ void GUI_System::Progress_Set(QWidget* Window, progress State, int Percent)
         Q_UNUSED(State);
         Q_UNUSED(Percent);
     #endif
+}
+
+//***************************************************************************
+// Notifications
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+void GUI_System::Notify(QWidget* Window, const QString& Title, const QString& Text, bool IsProblem)
+{
+    if (QGuiApplication::applicationState() == Qt::ApplicationActive)
+        return;
+
+    // Linux: the tool of the desktop, not all the desktops have a tray
+    #if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+        const QString Program = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
+        if (!Program.isEmpty())
+        {
+            QString Body = Text; // It may have markup
+            Body.replace(QLatin1Char('&'), QLatin1String("&amp;")).replace(QLatin1Char('<'), QLatin1String("&lt;")).replace(QLatin1Char('>'), QLatin1String("&gt;"));
+            const QString Icon = IsProblem ? QStringLiteral("dialog-warning") : QStringLiteral("dialog-information");
+            if (QProcess::startDetached(Program, { QStringLiteral("--app-name=RAWcooked"), QStringLiteral("--icon=") + Icon, QStringLiteral("--"), Title, Body }))
+                return;
+        }
+    #endif
+
+    // The system needs an icon next to the notification, it is there only until the user comes back
+    if (!QSystemTrayIcon::isSystemTrayAvailable() || !QSystemTrayIcon::supportsMessages())
+        return;
+    static QPointer<QSystemTrayIcon> Icon;
+    if (!Icon)
+    {
+        QIcon Image = Window->windowIcon();
+        if (Image.isNull()) // E.g. macOS, where it comes from the bundle
+            Image = QIcon(QStringLiteral(":/Image/hicolor/32x32/apps/rawcooked.png"));
+        Icon = new QSystemTrayIcon(Image, Window);
+        const auto Show = [Window]()
+        {
+            Window->setWindowState((Window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+            Window->raise();
+            Window->activateWindow();
+        };
+        QObject::connect(Icon.data(), &QSystemTrayIcon::messageClicked, Window, Show);
+        QObject::connect(Icon.data(), &QSystemTrayIcon::activated, Window, Show);
+        QObject::connect(qApp, &QGuiApplication::applicationStateChanged, Icon.data(), [](Qt::ApplicationState State)
+        {
+            if (State == Qt::ApplicationActive)
+                Icon->hide();
+        });
+    }
+    Icon->setToolTip(Title);
+    Icon->show();
+    Icon->showMessage(Title, Text, IsProblem ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
 }
 
 //***************************************************************************

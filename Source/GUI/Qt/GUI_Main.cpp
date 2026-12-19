@@ -2859,7 +2859,8 @@ void GUI_Main::Save_Question_Show(quint64 Id, QMessageBox* Box, const QString& T
     Box->raise();
     if (!IsTyping)
         Box->activateWindow();
-    QApplication::alert(this); // The user may be in another window
+    const size_t Pos = Package_Find(Id);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + (Pos < Packages.size() ? tr("Save of the metadata of %1").arg(Packages[Pos].Name()) : Text));
     Files->Encodings_Update();
 }
 

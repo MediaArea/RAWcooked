@@ -125,6 +125,7 @@ bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileNam
 
     const QString Question = tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText);
     const QPointer<QMessageBox> Box = Worker_Overwrite_Box(About, Question, CanApplyToAll);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + About);
     const QMessageBox::StandardButton Answer = (QMessageBox::StandardButton)Box->exec();
     const QAbstractButton* Button = Box ? Box->button(Answer) : nullptr;
     Log_Text = Question + QLatin1Char(' ') + (Button ? Button_Text(Button) : tr("No"));
@@ -164,6 +165,7 @@ QMessageBox* GUI_Main::Worker_Question_Box(const QString& About, const QString& 
 bool GUI_Main::Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text, QString& Log_Text)
 {
     const QPointer<QMessageBox> Box = Worker_Question_Box(About, Text, Warnings_Text);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + About);
     Box->exec();
     const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes);
     const QAbstractButton* Button = Box ? Box->button(IsYes ? QMessageBox::Yes : QMessageBox::No) : nullptr;
@@ -865,6 +867,9 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         {
             Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
             Summary.back().Log_Mark = Log_Mark;
+            const auto IsFailed = [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; };
+            if (!Encodings.empty() && !Close_Requested && IsFailed(Summary.back()) && std::count_if(Summary.begin(), Summary.end(), IsFailed) == 1)
+                Notify(tr("%1: %2").arg(Summary.back().Name, Summary.back().Status) + QLatin1Char('\n') + tr("The queue goes on."), true); // The first one only, then at the end of the queue
             const bool IsEncoded = Kind == operation::Encode && Done->IsEncoded;
             if (!IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode))
                 Queue_Forget(Packages[Pos], Encoding.Operation); // Finished before its cancellation
@@ -1110,6 +1115,7 @@ void GUI_Main::Save_End()
         Saves_Failed++;
 
     // Result: it stays in the status bar. The warnings of the edits are with the messages of the analysis which followed
+    QString Saved_Text;
     const size_t Pos = Package_Find(Save.Id);
     if (Pos < Packages.size())
     {
@@ -1144,7 +1150,8 @@ void GUI_Main::Save_End()
         }
         else
             Result = Save.Warnings.isEmpty() ? tr("Metadata saved") : tr("Metadata saved, with warnings");
-        Status_Set(tr("%1: %2").arg(Package.Name(), Result));
+        Saved_Text = tr("%1: %2").arg(Package.Name(), Result);
+        Status_Set(Saved_Text);
     }
     Files->Refresh();
     Metadata_IsOutdated = true; // Not filled again from here: a value may be being typed
@@ -1163,7 +1170,10 @@ void GUI_Main::Save_End()
             }
             return;
         }
-        QApplication::alert(this); // The user may be in another window
+        if (Saves_Count > 1)
+            Notify(Saves_Failed ? tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count) : tr("%1 saves of metadata finished").arg(Saves_Count), Saves_Failed != 0);
+        else
+            Notify(Saved_Text, Saves_Failed != 0);
         Saves_Pending = true;
     }
     QMetaObject::invokeMethod(this, [this]() { Saves_After(); }, Qt::QueuedConnection); // Not from the end of a process

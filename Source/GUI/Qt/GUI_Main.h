@@ -508,6 +508,7 @@ private:
     void                        Queue_Update(); // Updates the progress of the whole queue: status bar, title, system
     bool                        Queue_IsPaused() const; // Nothing works, or a disk is nearly full
     void                        Queue_Pause(bool IsPaused);
+    void                        Notify(const QString& Text, bool IsProblem = false); // The user may be in another program
     void                        Queue_End(bool IsCanceled); // The queue is empty. IsCanceled: the user canceled the last one, what was asked for the end of the queue is not done
     void                        Queue_End_Show(); // Summary or errors, then what was asked for the end of the queue, when it can be
     QPointer<QMessageBox>       After_Box;      // The question about it, during its delay

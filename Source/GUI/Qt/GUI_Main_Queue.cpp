@@ -662,7 +662,7 @@ void GUI_Main::Space_Hold(const gui_volume& Volume, qint64 Margin)
     Status_Set(tr("The queue is paused: %1 is nearly full").arg(QDir::toNativeSeparators(Volume.Root)));
     Space_IsToSay = true;
     Space_Say();
-    QApplication::alert(this);
+    Notify(tr("The queue is paused: %1 is nearly full").arg(QDir::toNativeSeparators(Volume.Root)), true);
 }
 
 //---------------------------------------------------------------------------
@@ -714,6 +714,14 @@ void GUI_Main::Space_Resume()
 //***************************************************************************
 
 //---------------------------------------------------------------------------
+void GUI_Main::Notify(const QString& Text, bool IsProblem)
+{
+    QApplication::alert(this);
+    if (Options.Value(QStringLiteral("Notifications")) == QLatin1String("1"))
+        GUI_System::Notify(this, QStringLiteral("RAWcooked"), Text, IsProblem);
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::Queue_End(bool IsCanceled)
 {
     Space_Release(false);
@@ -739,14 +747,20 @@ void GUI_Main::Queue_End(bool IsCanceled)
     if (Summary.empty())
         return; // Only waiting ones, removed by the user
 
-    QApplication::alert(this); // The user may be in another window
     Summary_Last = Summary;
     Summary_IsPending = true;
     Summary.clear(); // The next ones are another series
+    const QString Total = GUI_Summary::Total_Text(Summary_Last);
     if (Summary_Last.size() > 1)
-        Status_Set(GUI_Summary::Total_Text(Summary_Last));
+        Status_Set(Total);
     if (After != After_Nothing && !IsCanceled)
-        After_IsPending = true;
+        After_IsPending = true; // It has its own notification
+    else if (!IsCanceled) // Else the user is there
+    {
+        const gui_summary_item& Item = Summary_Last.front();
+        Notify(Summary_Last.size() > 1 ? tr("The queue has finished. %1").arg(Total) : tr("%1: %2").arg(Item.Name, Item.Status),
+               std::any_of(Summary_Last.begin(), Summary_Last.end(), [](const gui_summary_item& Other) { return Other.Result == gui_summary_item::Result_Failed; }));
+    }
     QMetaObject::invokeMethod(this, [this]() { Queue_End_Show(); }, Qt::QueuedConnection); // Not from the end of a process
 }
 
@@ -807,7 +821,9 @@ void GUI_Main::After_Ask()
     {
         After = After_Nothing;
         Menu_Update();
-        Status_Set(tr("The computer is not shut down: the modified metadata is not saved"));
+        const QString Text = tr("The computer is not shut down: the modified metadata is not saved");
+        Status_Set(Text);
+        Notify(tr("The queue has finished. %1").arg(Text), true);
         return;
     }
 
@@ -851,7 +867,7 @@ void GUI_Main::After_Ask()
             QMetaObject::invokeMethod(this, [this]() { Metadata_Analyze(); }, Qt::QueuedConnection); // It was waiting
     });
     Box->show();
-    QApplication::alert(this);
+    Notify(Text.arg(After_Delay));
 }
 
 //---------------------------------------------------------------------------

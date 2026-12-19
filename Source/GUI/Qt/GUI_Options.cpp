@@ -146,6 +146,15 @@ static const gui_option Options_List[] =
         "", 0, Empty_Default, // Not an option of the library
     },
     {
+        "Notifications", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Notifications of the system"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "When another program is used, a notification of the system says that the queue has finished, that an operation failed, "
+        "that the queue is paused because a disk is nearly full or that an operation waits for an answer."),
+        gui_option::Type_Bool,
+        "|",
+        "1", 0, nullptr, // Not an option of the library
+    },
+    {
         "Quiet", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Less information (--quiet)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "RAWcooked does not write its information lines in the Log view and FFmpeg only writes its warnings and errors. "
