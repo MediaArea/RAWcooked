@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include <algorithm>
+#include <memory>
 #include "Lib/CoDec/FFV1/FFV1_Slice.h"
 #include "Lib/Transform/Transform.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
@@ -223,6 +224,16 @@ bool slice::Error(const char* Message)
 //---------------------------------------------------------------------------
 bool slice::Parse()
 {
+    size_t Buffer_Offset;
+    if (Parse_Begin(Buffer_Offset))
+        return true;
+    Buffer_Offset += SliceContent();
+    return Parse_End(Buffer_Offset);
+}
+
+//---------------------------------------------------------------------------
+bool slice::Parse_Begin(size_t& Buffer_Offset, bool HasContexts)
+{
     // RangeCoder reset
     E.AssignBuffer(Buffer, Buffer_Size);
     E.AssignStateTransitions(default_state_transitions);
@@ -286,15 +297,16 @@ bool slice::Parse()
             quant_table_set_indexes[i].Index = 0;
     }
 
-    if (keyframe)
+    if (keyframe && HasContexts)
         GOP_Init();
+    if (!HasContexts && !Coder)
+        Coder = new coder_rangecoder(P->QuantTableSets, P->quant_table_set_index_count, P->RC_ContextSets);
     if (!Coder)
         return Error("FFV1-SLICE-NoKeyFrame:1"); // No decoding states (error in the keyframe of this slice): nothing is decoded
-    for (size_t i = 0; i < P->quant_table_set_index_count; i++)
+    for (size_t i = 0; HasContexts && i < P->quant_table_set_index_count; i++)
         if (P->QuantTableSets[quant_table_set_indexes[i].Index].Contexts_Count > Contexts_Counts[i])
             return Error("FFV1-SLICE-quant_table_index:1"); // More contexts than in the keyframe of this slice: nothing is decoded
 
-    size_t Buffer_Offset;
     switch (P->coder_type)
     {
         case 0 : 
@@ -314,7 +326,12 @@ bool slice::Parse()
         default:;
     }
 
-    Buffer_Offset += SliceContent();
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool slice::Parse_End(size_t Buffer_Offset)
+{
     if (Buffer_Offset<Buffer_Size)
         Error("FFV1-SLICE-JUNK:1");
 
@@ -351,6 +368,12 @@ size_t slice::SliceContent()
         default:;
     }
 
+    return SliceContent_End();
+}
+
+//---------------------------------------------------------------------------
+size_t slice::SliceContent_End()
+{
     switch (P->coder_type)
     {
         case 1 : 
@@ -507,4 +530,208 @@ void slice::Line(size_t quant_table_set_index, pixel_t *sample[2])
     }
 }
 
+//***************************************************************************
+// Several slices at the same time
+//***************************************************************************
 
+//---------------------------------------------------------------------------
+void slice_lanes_buffers::contexts::Reset(const quant_table_set_struct& QuantTableSet, const states_struct* Initial_New)
+{
+    const size_t Block_Count = range_coder_lanes_line::Used_BlockSize / sizeof(states_struct);
+    const size_t Lanes = rangecoder::Lanes_Count();
+    const size_t Contexts_Count = QuantTableSet.Contexts_Count;
+    const size_t Count_New = (Contexts_Count + Block_Count - 1) / Block_Count * Block_Count;
+    const bool IsNew = Initial != Initial_New || Count != Count_New;
+    if (IsNew)
+    {
+        Initial = nullptr;
+        States.reset(new states_struct[Count_New * Lanes]);
+        Used.reset(new uint8_t[Count_New / Block_Count * Lanes]);
+        Count = Count_New;
+        Initial = Initial_New;
+    }
+    for (size_t Lane = 0; Lane < Lanes; Lane++)
+        for (size_t i = 0; i < Count; i += Block_Count)
+        {
+            auto& IsUsed = Used[(Lane * Count + i) / Block_Count];
+            if (!IsNew && !IsUsed)
+                continue;
+            memcpy((void*)&States[Lane * Count + i], &Initial[i], (Contexts_Count - i < Block_Count ? Contexts_Count - i : Block_Count) * sizeof(states_struct));
+            IsUsed = 0;
+        }
+}
+
+//---------------------------------------------------------------------------
+void slice::Parse(slice** Slices, size_t Count, slice_lanes_buffers& Buffers)
+{
+    // States are not kept in the slices if all frames are keyframes
+    const bool HasContexts = !Slices[0]->P->intra;
+
+    slice* Slices_Lanes[Lanes_Max];
+    size_t Buffer_Offsets[Lanes_Max];
+    size_t Lanes_Count = 0;
+    for (size_t i = 0; i < Count; i++)
+    {
+        auto Slice = Slices[i];
+        size_t Buffer_Offset;
+        if (Slice->Parse_Begin(Buffer_Offset, HasContexts))
+            continue;
+
+        // Same tables for all lanes
+        auto P = Slice->P;
+        bool IsSupported = P->coder_type == 1 && !(P->colorspace_type == 0 && P->alpha_plane);
+        for (size_t j = 0; Lanes_Count && j < P->quant_table_set_index_count; j++)
+            if (Slice->quant_table_set_indexes[j].Index != Slices_Lanes[0]->quant_table_set_indexes[j].Index)
+                IsSupported = false;
+        if (!IsSupported)
+        {
+            if (!HasContexts)
+                Slice->GOP_Init();
+            Slice->Parse_End(Buffer_Offset + Slice->SliceContent());
+            continue;
+        }
+
+        Slices_Lanes[Lanes_Count] = Slice;
+        Buffer_Offsets[Lanes_Count] = Buffer_Offset;
+        Lanes_Count++;
+    }
+
+    if (Lanes_Count)
+        SliceContent_Lanes(Slices_Lanes, Lanes_Count, HasContexts ? nullptr : &Buffers);
+    for (size_t i = 0; i < Lanes_Count; i++)
+        Slices_Lanes[i]->Parse_End(Buffer_Offsets[i] + Slices_Lanes[i]->SliceContent_End());
+}
+
+//---------------------------------------------------------------------------
+void slice::SliceContent_Lanes(slice** Slices, size_t Count, slice_lanes_buffers* Buffers)
+{
+    auto P = Slices[0]->P;
+    const bool IsRGB = P->colorspace_type == 1;
+    const size_t Lanes = rangecoder::Lanes_Count();
+
+    // Sizes
+    size_t Widths[2][Lanes_Max] = {}, Heights[2][Lanes_Max] = {}; // Luma or RGB, chroma
+    size_t Widths_Max[2] = {}, Heights_Max[2] = {};
+    for (size_t i = 0; i < Count; i++)
+    {
+        Widths[0][i] = Slices[i]->slice_w;
+        Heights[0][i] = Slices[i]->slice_h;
+        Widths[1][i] = (Widths[0][i] + ((size_t)1 << P->log2_h_chroma_subsample) - 1) >> P->log2_h_chroma_subsample;
+        Heights[1][i] = (Heights[0][i] + ((size_t)1 << P->log2_v_chroma_subsample) - 1) >> P->log2_v_chroma_subsample;
+        for (size_t Type = 0; Type < 2; Type++)
+        {
+            Widths_Max[Type] = std::max(Widths_Max[Type], Widths[Type][i]);
+            Heights_Max[Type] = std::max(Heights_Max[Type], Heights[Type][i]);
+        }
+    }
+
+    // Buffers
+    const size_t Planes = IsRGB ? P->plane_count : 1;
+    const size_t Output_Size = (Widths_Max[0] + 15) / 16 * 16;
+    const size_t Line_Size = Output_Size + 16; // With samples on the left and on the right
+    const size_t Samples_Size = Planes * 2 * Line_Size * Lanes + 16;
+    size_t Contexts_Max = 0;
+    for (size_t i = 0; i < P->quant_table_set_index_count; i++)
+        Contexts_Max = std::max(Contexts_Max, P->QuantTableSets[Slices[0]->quant_table_set_indexes[i].Index].Contexts_Count);
+    std::unique_ptr<pixel_t[]> Samples_Buffer(new pixel_t[Samples_Size]());
+    std::unique_ptr<pixel_t[]> Output(new pixel_t[Planes * Output_Size * Lanes]);
+    std::unique_ptr<pixel_t[]> Temp(new pixel_t[3 * (Widths_Max[0] + 3)]);
+    std::unique_ptr<states_struct[]> Contexts_Unused(new states_struct[Contexts_Max]);
+    memset((void*)Contexts_Unused.get(), states_default, Contexts_Max * sizeof(states_struct));
+    const size_t Used_BlockCount = range_coder_lanes_line::Used_BlockSize / sizeof(states_struct);
+    std::unique_ptr<uint8_t[]> Used_Unused(new uint8_t[Contexts_Max / Used_BlockCount + 1]);
+    for (size_t i = 0; Buffers && i < P->quant_table_set_index_count; i++)
+    {
+        auto Index = Slices[0]->quant_table_set_indexes[i].Index;
+        Buffers->Contexts[i].Reset(P->QuantTableSets[Index], P->RC_ContextSets[Index].RC_Contexts);
+    }
+    auto Samples = (pixel_t*)(((uintptr_t)Samples_Buffer.get() + 63) / 64 * 64);
+    pixel_t* Rows[4][2] = {};
+    pixel_t* Outputs[4][Lanes_Max] = {};
+    for (size_t c = 0; c < Planes; c++)
+    {
+        for (size_t i = 0; i < 2; i++)
+            Rows[c][i] = Samples + ((c * 2 + i) * Line_Size + 2) * Lanes;
+        for (size_t i = 0; i < Lanes; i++)
+            Outputs[c][i] = Output.get() + (c * Lanes + i) * Output_Size;
+    }
+
+    // Output
+    std::unique_ptr<transform_base> Transforms[Lanes_Max];
+    for (size_t i = 0; i < Count; i++)
+        Transforms[i].reset(Transform_Init(Slices[i]->RawFrame, IsRGB ? pix_style::RGBA : pix_style::YUVA, P->bits_per_raw_sample, Slices[i]->slice_x, Slices[i]->slice_y, Slices[i]->slice_w, Slices[i]->slice_h));
+
+    range_coder_lanes_line Line;
+    Line.Lanes = Lanes;
+    for (size_t i = 0; i < Lanes; i++)
+    {
+        Line.Coders[i] = i < Count ? &Slices[i]->E : nullptr;
+        Line.Contexts[i] = nullptr;
+        Line.Used[i] = nullptr;
+    }
+    Line.Contexts_Unused = Contexts_Unused.get();
+    Line.Used_Unused = Used_Unused.get();
+    Line.Temp = Temp.get();
+    Line.Mask = P->bits_mask;
+    Line.IsOverflow16bit = P->IsOverflow16bit;
+
+    auto Decode = [&](size_t c, size_t y, size_t Type, size_t quant_table_set_index)
+    {
+        auto& Row = Rows[c];
+        std::swap(Row[0], Row[1]);
+        for (size_t i = 0; i < Lanes; i++)
+        {
+            auto Width = y < Heights[Type][i] ? Widths[Type][i] : 0;
+            Line.Width[i] = Width;
+            if (Buffers)
+            {
+                auto& Contexts = Buffers->Contexts[quant_table_set_index];
+                Line.Contexts[i] = &Contexts.States[i * Contexts.Count];
+                Line.Used[i] = &Contexts.Used[i * Contexts.Count / Used_BlockCount];
+            }
+            if (!Width)
+                continue;
+            Row[1][(ptrdiff_t)i - (ptrdiff_t)Lanes] = Row[0][i];
+            Row[0][Width * Lanes + i] = Row[0][(Width - 1) * Lanes + i];
+            if (Buffers)
+                continue;
+            Slices[i]->Coder->Line_Init(quant_table_set_index);
+            Line.Contexts[i] = ((coder_rangecoder*)Slices[i]->Coder)->Contexts();
+        }
+        auto& QuantTables = P->QuantTableSets[Slices[0]->quant_table_set_indexes[quant_table_set_index].Index].QuantTables;
+        Line.QuantTables = QuantTables;
+        Line.Is5 = QuantTables[3][127] ? true : false;
+        Line.Current = Row[1];
+        Line.Top = Row[0];
+        rangecoder::Lanes_Line(Line);
+        rangecoder::Lanes_Transpose(Row[1], Outputs[c], Widths_Max[Type]);
+    };
+
+    if (IsRGB)
+    {
+        for (size_t y = 0; y < Heights_Max[0]; y++)
+        {
+            for (size_t c = 0; c < Planes; c++)
+                Decode(c, y, 0, (c + 1) >> 1);
+            for (size_t i = 0; i < Count; i++)
+                if (y < Heights[0][i])
+                    Transforms[i]->From(Outputs[0][i], Outputs[1][i], Outputs[2][i], Outputs[3][i]);
+        }
+    }
+    else
+    {
+        for (size_t c = 0; c < P->plane_count; c++)
+        {
+            const size_t Type = c ? 1 : 0;
+            if (c)
+                memset(Samples_Buffer.get(), 0, Samples_Size * sizeof(pixel_t));
+            for (size_t y = 0; y < Heights_Max[Type]; y++)
+            {
+                Decode(0, y, Type, Type);
+                for (size_t i = 0; i < Count; i++)
+                    if (y < Heights[Type][i])
+                        Transforms[i]->From(Outputs[0][i]);
+            }
+        }
+    }
+}

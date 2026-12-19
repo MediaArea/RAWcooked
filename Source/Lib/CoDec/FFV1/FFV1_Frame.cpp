@@ -357,12 +357,18 @@ void ffv1_frame::Process(const uint8_t* Buffer, size_t Buffer_Size, std::functio
     Slot->Count = Slices_Size + 1;
     Slot->Started = 0;
     Slot->Finished = 0;
+    // Count of slices decoded at the same time by a thread
+    // Decoding several slices is nearly as long whatever is their count, so it is done only if there are enough slices for all threads
+    const size_t Threads = Pool ? Pool->size() : 1;
+    const size_t Run_Max = P.ConfigurationRecord_IsPresent && P.coder_type == 1 && Slot->Count >= 4 * Threads ? rangecoder::Lanes_Count() : 1;
+    const size_t Run_Min = 7; // With less slices, decoding them one by one is faster
     if (Pool)
     {
-        for (size_t i = Slices_Size; i <= Slices_Size; i--)
+        for (size_t i = Slot->Count; i;)
         {
-            auto Slice = Slices[i].Content;
-            Pool->submit([this, Slot, Slice] { Slice_Run(Slot, Slice); });
+            auto Count = i >= Run_Max ? Run_Max : i >= Run_Min ? i : 1;
+            i -= Count;
+            Pool->submit([this, Slot, i, Count] { Slices_Run(Slot, i, Count); });
         }
 
         // Next frame when all slices of this frame are being decoded
@@ -372,17 +378,21 @@ void ffv1_frame::Process(const uint8_t* Buffer, size_t Buffer_Size, std::functio
     }
     else
     {
-        for (size_t i = Slices_Size; i <= Slices_Size; i--)
-            Slice_Run(Slot, Slices[i].Content);
+        for (size_t i = Slot->Count; i;)
+        {
+            auto Count = i >= Run_Max ? Run_Max : i >= Run_Min ? i : 1;
+            i -= Count;
+            Slices_Run(Slot, i, Count);
+        }
     }
 }
 
 //---------------------------------------------------------------------------
-void ffv1_frame::Slice_Run(ffv1_frame_slot* Slot, slice* Slice)
+void ffv1_frame::Slices_Run(ffv1_frame_slot* Slot, size_t Begin, size_t Count)
 {
-    // Slot content must not be read after the increment of Finished if this is not the last slice (the slot may be reused or deleted)
-    auto Count = Slot->Count;
-    if (++Slot->Started == Count)
+    // Slot content must not be read after the increment of Finished if these are not the last slices (the slot may be reused or deleted)
+    auto Slot_Count = Slot->Count;
+    if ((Slot->Started += Count) == Slot_Count)
     {
         std::lock_guard<std::mutex> Lock(Mutex);
         Condition.notify_all();
@@ -391,15 +401,36 @@ void ffv1_frame::Slice_Run(ffv1_frame_slot* Slot, slice* Slice)
         TRACE_SCOPE("Slice", Slot->Frame->Index);
         try
         {
-            Slice->Parse();
+            if (Count == 1)
+                Slot->Slices[Begin].Content->Parse();
+            else
+            {
+                slice* Slices[slice::Lanes_Max];
+                for (size_t i = 0; i < Count; i++)
+                    Slices[i] = Slot->Slices[Begin + i].Content;
+                std::unique_ptr<slice_lanes_buffers> Buffers;
+                {
+                    std::lock_guard<std::mutex> Lock(Lanes_Mutex);
+                    if (!Lanes_Buffers.empty())
+                    {
+                        Buffers = std::move(Lanes_Buffers.back());
+                        Lanes_Buffers.pop_back();
+                    }
+                }
+                if (!Buffers)
+                    Buffers.reset(new slice_lanes_buffers);
+                slice::Parse(Slices, Count, *Buffers);
+                std::lock_guard<std::mutex> Lock(Lanes_Mutex);
+                Lanes_Buffers.push_back(std::move(Buffers));
+            }
         }
         catch (const std::bad_alloc&)
         {
-            P.Error("FFV1-SLICE-memory:1"); // The slice is not decoded, the frame ends with an error
+            P.Error("FFV1-SLICE-memory:1"); // The slices are not decoded, the frame ends with an error
             Slot->Error = true;
         }
     }
-    if (++Slot->Finished == Count)
+    if ((Slot->Finished += Count) == Slot_Count)
         Frame_End(Slot);
 }
 
@@ -522,6 +553,7 @@ const char* ffv1_frame::ErrorMessage() const
 void ffv1_frame::Clear()
 {
     Wait();
+    Lanes_Buffers.clear();
     for (size_t s = 0; s < Slots_Count; s++)
     {
         auto& Slot = Slots[s];

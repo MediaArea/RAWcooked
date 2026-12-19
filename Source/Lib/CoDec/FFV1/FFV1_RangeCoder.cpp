@@ -39,6 +39,11 @@ void rangecoder::AssignStateTransitions(const state_transitions_struct& new_stat
     Transitions[0] = 0;
     for (size_t i = 1; i<state_transitions_struct_size; i++)
         Transitions[i] = -new_state_transitions.States[state_transitions_struct_size - i];
+    for (size_t i = 0; i < 128; i++)
+    {
+        Transitions[512 + i * 2] = Transitions[256 + i];
+        Transitions[512 + i * 2 + 1] = Transitions[256 + 128 + i];
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -326,6 +331,17 @@ void rangecoder::ForceUnderrun()
 #define LINE_INLINE inline __attribute__((always_inline))
 #endif
 
+#if (defined(_M_X64) || defined(__x86_64__)) && (!defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 8) // Older versions do not provide all the intrinsics
+#include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define TARGET_AVX512
+#else
+#define TARGET_AVX512 __attribute__((target("avx2,avx512f,avx512bw")))
+#endif
+#define LANES_AVX512
+#endif
+
 //---------------------------------------------------------------------------
 // Max count of bytes used by a sample: exponent not more than 31, so 1 + 32 + 31 + 1 bits, not more than 1 byte per bit, + 1 for the first one
 static const ptrdiff_t Sample_BytesMax = 66;
@@ -593,3 +609,671 @@ void rangecoder::Line(const range_coder_line& Line)
     else
         Line.Is5 ? Line_Run<true, false>(Line) : Line_Run<false, false>(Line);
 }
+
+#ifdef LANES_AVX512
+//***************************************************************************
+// Lines of several slices at the same time
+//***************************************************************************
+
+// Each 32-bit lane is the decoding of a slice, all lanes decode the same bit of a sample at the same time.
+// - Range and Distance are in the high 16 bits, low bits of Distance are the next bytes of the stream, so a renormalization is a shift.
+// - States of the contexts (32 bytes per lane) are transposed: register i has the states 4 * i to 4 * i + 3 of all lanes.
+// - Lanes with a rare case (exponent more than 9, lot of bytes for a sample) are decoded again by the scalar code from the beginning of the sample.
+// - Lanes without enough remaining bytes are decoded by the scalar code up to the end of the line.
+
+//---------------------------------------------------------------------------
+alignas(64) static const uint8_t Lanes_Buffer_Unused[64] = {};
+
+//---------------------------------------------------------------------------
+// End of the line of a lane with scalar code
+void rangecoder::Lanes_Line_End(const range_coder_lanes_line& Line, size_t Lane, size_t x)
+{
+    const auto Lanes = Line.Lanes;
+    auto Width = Line.Width[Lane];
+    if (x >= Width)
+        return;
+    auto Count = Width - x;
+    auto Current = Line.Temp + 2;
+    auto Top = Current + Count + 2;
+    for (ptrdiff_t i = -2; i < (ptrdiff_t)Count; i++)
+        Current[i] = Line.Current[((ptrdiff_t)x + i) * (ptrdiff_t)Lanes + (ptrdiff_t)Lane];
+    for (ptrdiff_t i = -1; i <= (ptrdiff_t)Count; i++)
+        Top[i] = Line.Top[((ptrdiff_t)x + i) * (ptrdiff_t)Lanes + (ptrdiff_t)Lane];
+
+    range_coder_line Scalar;
+    Scalar.Contexts = Line.Contexts[Lane];
+    Scalar.QuantTables = Line.QuantTables;
+    Scalar.Current = Current;
+    Scalar.Top = Top;
+    Scalar.Width = Count;
+    Scalar.Mask = Line.Mask;
+    Scalar.Is5 = Line.Is5;
+    Scalar.IsOverflow16bit = Line.IsOverflow16bit;
+    auto Before = Top + Count + 1; // Content before the decoding, used by contexts
+    if (Line.Used[0])
+        memcpy(Before, Current, Count * sizeof(int32_t));
+    Line.Coders[Lane]->Line(Scalar);
+    if (Line.Used[0])
+        for (size_t i = 0; i < Count; i++)
+        {
+            auto Context = Line.Is5
+                ? Context_Top<false>(Line.QuantTables, Current + i, Top + i) + Line.QuantTables[4][(Before[i] - Top[i]) & 0xFF] + Context_Left<true>(Line.QuantTables, Current + i, Top + i)
+                : Context_Top<false>(Line.QuantTables, Current + i, Top + i) + Context_Left<false>(Line.QuantTables, Current + i, Top + i);
+            Line.Used[Lane][(size_t)(Context < 0 ? -Context : Context) * sizeof(states_struct) / range_coder_lanes_line::Used_BlockSize] = 1;
+        }
+
+    for (size_t i = 0; i < Count; i++)
+        Line.Current[(x + i) * Lanes + Lane] = Current[i];
+}
+
+//---------------------------------------------------------------------------
+// State of lanes between 2 parts with SIMD, and the parts without SIMD
+struct rangecoder::lanes_state
+{
+    static const size_t         Lanes_Max = range_coder_lanes_line::Lanes_Max;
+
+    alignas(64) uint32_t        R[Lanes_Max];
+    alignas(64) uint32_t        D[Lanes_Max];
+    alignas(64) const uint8_t*  P[Lanes_Max];
+    alignas(64) const uint8_t*  PMax[Lanes_Max];
+    states_struct*              Contexts[Lanes_Max];
+    uint8_t*                    Used[Lanes_Max];
+    const range_coder_lanes_line& Line;
+    const uint8_t*              Transitions = nullptr;
+    uint32_t                    Active = 0;
+    size_t                      Width_Next; // Next end of line of a lane
+    uint8_t                     States_Begin[Lanes_Max][sizeof(states_struct)];
+
+    lanes_state(const range_coder_lanes_line& Line_) : Line(Line_)
+    {
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+        {
+            auto Coder = Line.Coders[Lane];
+            if (!Line.Width[Lane])
+            {
+                Unused(Lane);
+                continue;
+            }
+            Transitions = Coder->Transitions;
+            if (Coder->Current >= Coder->Mask || Coder->Buffer_End - Coder->Buffer_Cur < Sample_BytesMax)
+            {
+                Unused(Lane);
+                Lanes_Line_End(Line, Lane, 0);
+                continue;
+            }
+            coder_state C;
+            C.Range = Coder->Mask;
+            C.Distance = Coder->Mask - 1 - Coder->Current;
+            C.Buffer = Coder->Buffer_Cur;
+            C.Renorm();
+            Active |= 1u << Lane;
+            R[Lane] = C.Range << 16;
+            D[Lane] = C.Distance << 16;
+            P[Lane] = C.Buffer;
+            PMax[Lane] = Coder->Buffer_End - Sample_BytesMax;
+            Contexts[Lane] = Line.Contexts[Lane];
+            Used[Lane] = Line.Used[Lane];
+        }
+        Width_Next_Compute();
+    }
+
+    LINE_INLINE uint8_t* States(size_t Lane, uint32_t Offset)
+    {
+        return (uint8_t*)Contexts[Lane] + Offset;
+    }
+
+    void Unused(size_t Lane)
+    {
+        Active &= ~(1u << Lane);
+        R[Lane] = 0xFF000000;
+        D[Lane] = 0;
+        P[Lane] = Lanes_Buffer_Unused;
+        PMax[Lane] = Lanes_Buffer_Unused;
+        Contexts[Lane] = Line.Contexts_Unused;
+        Used[Lane] = Line.Used_Unused;
+    }
+
+    void Width_Next_Compute()
+    {
+        Width_Next = (size_t)-1;
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+            if (((Active >> Lane) & 1) && Line.Width[Lane] < Width_Next)
+                Width_Next = Line.Width[Lane];
+    }
+
+    // Lanes at the end of the line or of the buffer
+    void Ends(size_t x, uint32_t Buffer_Ends)
+    {
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+            if (((Active >> Lane) & 1) && (x == Line.Width[Lane] || ((Buffer_Ends >> Lane) & 1)))
+            {
+                auto Coder = Line.Coders[Lane];
+                Coder->Mask = R[Lane] >> 16;
+                Coder->Current = Coder->Mask - 1 - (D[Lane] >> 16);
+                Coder->Buffer_Cur = P[Lane];
+                Unused(Lane);
+                Lanes_Line_End(Line, Lane, x);
+            }
+        Width_Next_Compute();
+    }
+
+    // Lanes with a rare case, before the update of the states in memory
+    void Rare_Begin(uint32_t Bads, const uint32_t* Offsets)
+    {
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+            if ((Bads >> Lane) & 1)
+                memcpy(States_Begin[Lane], States(Lane, Offsets[Lane]), sizeof(states_struct));
+    }
+
+    // Lanes with a rare case, sample decoded again from its beginning. Return the lanes with a buggy or unsupported stream
+    uint32_t Rare_End(uint32_t Bads, const uint32_t* Offsets, const uint32_t* Begin_R, const uint32_t* Begin_D, const uint8_t* const* Begin_P, uint32_t Negatives, int32_t* Values)
+    {
+        uint32_t Errors = 0;
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+        {
+            if (!((Bads >> Lane) & 1))
+                continue;
+            memcpy(States(Lane, Offsets[Lane]), States_Begin[Lane], sizeof(states_struct));
+            coder_state C;
+            C.Range = Begin_R[Lane] >> 16;
+            C.Distance = Begin_D[Lane] >> 16;
+            C.Buffer = Begin_P[Lane];
+            int32_t Result = 0;
+            if (Sample(C, States(Lane, Offsets[Lane]), Transitions, Result))
+            {
+                Errors |= 1u << Lane;
+                Result = 0;
+            }
+            Values[Lane] = ((Negatives >> Lane) & 1) ? -Result : Result;
+            R[Lane] = C.Range << 16;
+            D[Lane] = C.Distance << 16;
+            P[Lane] = C.Buffer;
+        }
+        return Errors;
+    }
+
+    // Lanes with a buggy or unsupported stream at sample x
+    void Errors(uint32_t Lanes_Errors, size_t x)
+    {
+        for (size_t Lane = 0; Lane < Line.Lanes; Lane++)
+            if ((Lanes_Errors >> Lane) & 1)
+            {
+                Line.Coders[Lane]->ForceUnderrun();
+                Unused(Lane);
+                Lanes_Line_End(Line, Lane, x + 1);
+            }
+        Width_Next_Compute();
+    }
+};
+
+//---------------------------------------------------------------------------
+// AVX-512, 16 lanes
+//---------------------------------------------------------------------------
+#define ROW(INDEX) _mm512_and_si512(((INDEX) & 3) == 3 ? Y[(INDEX) >> 2] : _mm512_slli_epi32(Y[(INDEX) >> 2], 24 - 8 * ((INDEX) & 3)), C_FF000000)
+
+// K1: lanes with a bit set to 1, K0: lanes with a bit set to 0, only for lanes in ACTIVE
+#define STEP(ACTIVE, STATE) \
+    { \
+        auto Range1 = _mm512_mulhi_epu16(R, STATE); \
+        K0 = _mm512_mask_cmpge_epu32_mask(ACTIVE, D, Range1); \
+        K1 = _kandn_mask16(K0, ACTIVE); \
+        R = _mm512_mask_sub_epi32(R, K0, R, Range1); \
+        D = _mm512_mask_sub_epi32(D, K0, D, Range1); \
+        R = _mm512_mask_mov_epi32(R, K1, Range1); \
+        auto Renorm = _mm512_cmplt_epu32_mask(R, C_01000000); \
+        R = _mm512_mask_slli_epi32(R, Renorm, R, 8); \
+        D = _mm512_mask_slli_epi32(D, Renorm, D, 8); \
+        N = _mm512_mask_add_epi32(N, Renorm, N, C_8); \
+    }
+
+// At least every 4 steps, more than 2 bytes in 4 steps is a rare case
+#define REFILL() \
+    { \
+        Bad = _kor_mask16(Bad, _mm512_cmpgt_epu32_mask(N, C_16)); \
+        D = _mm512_or_si512(D, _mm512_srlv_epi32(W, _mm512_sub_epi32(C_32, N))); \
+        W = _mm512_sllv_epi32(W, N); \
+        Total = _mm512_add_epi32(Total, N); \
+        N = _mm512_setzero_si512(); \
+    }
+
+#define MARK(INDEX, READ, ONE) \
+    { \
+        Reads[(INDEX) >> 2] = _mm512_mask_or_epi32(Reads[(INDEX) >> 2], READ, Reads[(INDEX) >> 2], C_Byte[(INDEX) & 3]); \
+        Ones[(INDEX) >> 2] = _mm512_mask_or_epi32(Ones[(INDEX) >> 2], ONE, Ones[(INDEX) >> 2], C_Byte[(INDEX) & 3]); \
+    }
+
+#define EXPONENT(E) \
+    { \
+        auto State = ROW(1 + (E)); \
+        auto Mask_Active = K1; \
+        STEP(Mask_Active, State) \
+        MARK(1 + (E), Mask_Active, K1) \
+        Stops[E] = K0; \
+        Continues[E] = K1; \
+        State_Sign = _mm512_mask_mov_epi32(State_Sign, K0, ROW(11 + (E))); \
+        Value = _mm512_mask_mov_epi32(Value, K0, _mm512_set1_epi32(1 << (E))); \
+        Exponent_Last = E; \
+        if (!K1) \
+            goto Exponent_End; \
+    }
+
+#define MANTISSA(I) \
+    { \
+        auto State = ROW(22 + (I)); \
+        auto Mask_Active = Continues[I]; \
+        STEP(Mask_Active, State) \
+        MARK(22 + (I), Mask_Active, K1) \
+        Value = _mm512_mask_or_epi32(Value, K1, Value, _mm512_set1_epi32(1 << (I))); \
+    }
+
+// Table: 16-bit items, State & 0x7F, 1st byte if State < 0x80 else 2nd byte
+#define LOOKUP(RESULT, INDEX) \
+    { \
+        auto A = _mm512_permutex2var_epi16(T0, INDEX, T1); \
+        auto B = _mm512_permutex2var_epi16(T2, INDEX, T3); \
+        A = _mm512_mask_blend_epi16(_mm512_test_epi16_mask(INDEX, C_0040), A, B); \
+        RESULT = _mm512_mask_srli_epi16(A, _mm512_test_epi16_mask(INDEX, C_0080), A, 8); \
+    }
+
+// If 0: -Table[-State]
+#define UPDATE(I) \
+    { \
+        auto Zeros = _mm512_xor_si512(Ones[I], C_FFFFFFFF); \
+        auto Index = _mm512_sub_epi8(_mm512_xor_si512(Y[I], Zeros), Zeros); \
+        auto Index_Even = _mm512_and_si512(Index, C_00FF); \
+        auto Index_Odd = _mm512_srli_epi16(Index, 8); \
+        __m512i Even, Odd; \
+        LOOKUP(Even, Index_Even) \
+        LOOKUP(Odd, Index_Odd) \
+        auto Next = _mm512_ternarylogic_epi32(Even, _mm512_slli_epi16(Odd, 8), C_00FF, 0xE4 /* C ? A : B */); \
+        Next = _mm512_sub_epi8(_mm512_xor_si512(Next, Zeros), Zeros); \
+        Y[I] = _mm512_ternarylogic_epi32(Next, Y[I], Reads[I], 0xE4 /* C ? A : B */); \
+    }
+
+// Transposition of 4 registers
+#define TRANSPOSE4(A, B, C, D) \
+    { \
+        auto T_0 = _mm512_unpacklo_epi32(A, B); \
+        auto T_1 = _mm512_unpackhi_epi32(A, B); \
+        auto T_2 = _mm512_unpacklo_epi32(C, D); \
+        auto T_3 = _mm512_unpackhi_epi32(C, D); \
+        A = _mm512_unpacklo_epi64(T_0, T_2); \
+        B = _mm512_unpackhi_epi64(T_0, T_2); \
+        C = _mm512_unpacklo_epi64(T_1, T_3); \
+        D = _mm512_unpackhi_epi64(T_1, T_3); \
+    }
+
+//---------------------------------------------------------------------------
+template<bool Is5, bool IsOverflow16bit, bool HasUsed>
+TARGET_AVX512 void rangecoder::Lanes_Line_AVX512(const range_coder_lanes_line& Line)
+{
+    static const size_t Lanes = 16;
+    lanes_state S(Line);
+    if (!S.Active)
+        return;
+
+    // Constants
+    const auto C_FF000000 = _mm512_set1_epi32((int)0xFF000000);
+    const auto C_01000000 = _mm512_set1_epi32(0x01000000);
+    const auto C_FFFF0000 = _mm512_set1_epi32((int)0xFFFF0000);
+    const auto C_FFFFFFFF = _mm512_set1_epi32(-1);
+    const auto C_FF = _mm512_set1_epi32(0xFF);
+    const auto C_00FF = _mm512_set1_epi16(0x00FF);
+    const auto C_0040 = _mm512_set1_epi16(0x0040);
+    const auto C_0080 = _mm512_set1_epi16(0x0080);
+    const auto C_8 = _mm512_set1_epi32(8);
+    const auto C_16 = _mm512_set1_epi32(16);
+    const auto C_32 = _mm512_set1_epi32(32);
+    const auto C_48 = _mm512_set1_epi32(48);
+    const auto Samples_Mask = _mm512_set1_epi32(Line.Mask);
+    const __m512i C_Byte[4] = { _mm512_set1_epi32(0xFF), _mm512_set1_epi32(0xFF00), _mm512_set1_epi32(0xFF0000), _mm512_set1_epi32((int)0xFF000000) };
+    const auto Bytes_Order = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, -1, -1, 5, 4, 3, 2, 9, 8, -1, -1, 13, 12, 11, 10)); // 2 bytes, then 4 bytes, in big endian
+    const auto Items_Even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+    const auto Items_Odd = _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31);
+    const auto Blocks_Low = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
+    const auto Blocks_High = _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15);
+    const auto T0 = _mm512_loadu_si512(S.Transitions + 512);
+    const auto T1 = _mm512_loadu_si512(S.Transitions + 512 + 64);
+    const auto T2 = _mm512_loadu_si512(S.Transitions + 512 + 128);
+    const auto T3 = _mm512_loadu_si512(S.Transitions + 512 + 192);
+    const auto QuantTables = Line.QuantTables;
+
+    // State
+    __m512i R, D, P_0, P_1, PMax_0, PMax_1;
+    #define LANES_STORE() \
+        { _mm512_store_si512(S.R, R); _mm512_store_si512(S.D, D); _mm512_store_si512(S.P, P_0); _mm512_store_si512(S.P + 8, P_1); }
+    #define LANES_LOAD() \
+        { R = _mm512_load_si512(S.R); D = _mm512_load_si512(S.D); P_0 = _mm512_load_si512(S.P); P_1 = _mm512_load_si512(S.P + 8); PMax_0 = _mm512_load_si512(S.PMax); PMax_1 = _mm512_load_si512(S.PMax + 8); }
+    LANES_LOAD()
+
+    for (size_t x = 0;; x++)
+    {
+        // Lanes at the end of the line or of the buffer
+        auto Buffer_Ends = (uint32_t)_mm512_cmpgt_epu64_mask(P_0, PMax_0) | ((uint32_t)_mm512_cmpgt_epu64_mask(P_1, PMax_1) << 8);
+        if (x == S.Width_Next || Buffer_Ends)
+        {
+            LANES_STORE()
+            S.Ends(x, Buffer_Ends);
+            if (!S.Active)
+                return;
+            LANES_LOAD()
+        }
+
+        // Samples around
+        auto Current = Line.Current + x * Lanes;
+        auto Top = Line.Top + x * Lanes;
+        auto L = _mm512_load_si512(Current - Lanes);
+        auto LT = _mm512_load_si512(Top - Lanes);
+        auto T = _mm512_load_si512(Top);
+        auto RT = _mm512_load_si512(Top + Lanes);
+
+        // Context
+        auto Context = _mm512_add_epi32(_mm512_add_epi32(
+            _mm512_i32gather_epi32(_mm512_and_si512(_mm512_sub_epi32(LT, T), C_FF), QuantTables[1], 4),
+            _mm512_i32gather_epi32(_mm512_and_si512(_mm512_sub_epi32(T, RT), C_FF), QuantTables[2], 4)),
+            _mm512_i32gather_epi32(_mm512_and_si512(_mm512_sub_epi32(L, LT), C_FF), QuantTables[0], 4));
+        if (Is5)
+            Context = _mm512_add_epi32(Context, _mm512_add_epi32(
+                _mm512_i32gather_epi32(_mm512_and_si512(_mm512_sub_epi32(_mm512_load_si512(Current - 2 * Lanes), L), C_FF), QuantTables[3], 4),
+                _mm512_i32gather_epi32(_mm512_and_si512(_mm512_sub_epi32(_mm512_load_si512(Current), T), C_FF), QuantTables[4], 4)));
+        auto Context_Negative = _mm512_cmplt_epi32_mask(Context, _mm512_setzero_si512());
+        alignas(64) uint32_t Contexts_Offset[Lanes];
+        _mm512_store_si512(Contexts_Offset, _mm512_slli_epi32(_mm512_abs_epi32(Context), 5));
+        if (HasUsed)
+        {
+            alignas(64) uint32_t Blocks[Lanes];
+            _mm512_store_si512(Blocks, _mm512_srli_epi32(_mm512_abs_epi32(Context), 3));
+            #define USED4(LANE) S.Used[LANE][Blocks[LANE]] = 1; S.Used[LANE + 1][Blocks[LANE + 1]] = 1; S.Used[LANE + 2][Blocks[LANE + 2]] = 1; S.Used[LANE + 3][Blocks[LANE + 3]] = 1;
+            USED4(0) USED4(4) USED4(8) USED4(12)
+            #undef USED4
+        }
+        #define STATES(LANE) S.States(LANE, Contexts_Offset[LANE])
+
+        // States
+        __m512i Y[8];
+        {
+            #define LOAD2(A, B) _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)STATES(A))), _mm256_loadu_si256((const __m256i*)STATES(B)), 1)
+            auto A0 = LOAD2(0, 4);
+            auto A1 = LOAD2(1, 5);
+            auto A2 = LOAD2(2, 6);
+            auto A3 = LOAD2(3, 7);
+            auto B0 = LOAD2(8, 12);
+            auto B1 = LOAD2(9, 13);
+            auto B2 = LOAD2(10, 14);
+            auto B3 = LOAD2(11, 15);
+            #undef LOAD2
+            TRANSPOSE4(A0, A1, A2, A3)
+            TRANSPOSE4(B0, B1, B2, B3)
+            Y[0] = _mm512_shuffle_i32x4(A0, B0, 0x88);
+            Y[1] = _mm512_shuffle_i32x4(A1, B1, 0x88);
+            Y[2] = _mm512_shuffle_i32x4(A2, B2, 0x88);
+            Y[3] = _mm512_shuffle_i32x4(A3, B3, 0x88);
+            Y[4] = _mm512_shuffle_i32x4(A0, B0, 0xDD);
+            Y[5] = _mm512_shuffle_i32x4(A1, B1, 0xDD);
+            Y[6] = _mm512_shuffle_i32x4(A2, B2, 0xDD);
+            Y[7] = _mm512_shuffle_i32x4(A3, B3, 0xDD);
+        }
+
+        // Next bytes: 2 in the low bits of D, 4 in W
+        const auto R_Begin = R;
+        const auto D_Begin = D;
+        auto Q_0 = _mm512_shuffle_epi8(_mm512_xor_si512(_mm512_i64gather_epi64(P_0, nullptr, 1), C_FFFFFFFF), Bytes_Order);
+        auto Q_1 = _mm512_shuffle_epi8(_mm512_xor_si512(_mm512_i64gather_epi64(P_1, nullptr, 1), C_FFFFFFFF), Bytes_Order);
+        D = _mm512_or_si512(D, _mm512_permutex2var_epi32(Q_0, Items_Even, Q_1));
+        auto W = _mm512_permutex2var_epi32(Q_0, Items_Odd, Q_1);
+        auto N = _mm512_setzero_si512();
+        auto Total = _mm512_setzero_si512();
+        __mmask16 Bad = 0;
+
+        // Bits
+        auto Value = _mm512_setzero_si512();
+        auto State_Sign = _mm512_setzero_si512();
+        __m512i Reads[8], Ones[8];
+        for (size_t i = 0; i < 8; i++)
+        {
+            Reads[i] = _mm512_setzero_si512();
+            Ones[i] = _mm512_setzero_si512();
+        }
+        __mmask16 K0, K1, Stops[10], Continues[10];
+        int Exponent_Last = -1;
+        {
+            auto State = ROW(0);
+            STEP((__mmask16)S.Active, State)
+        }
+        __mmask16 NotZeros = K0;
+        MARK(0, (__mmask16)S.Active, K1)
+        if (NotZeros)
+        {
+            K1 = K0;
+            EXPONENT(0)
+            EXPONENT(1)
+            EXPONENT(2)
+            REFILL()
+            EXPONENT(3)
+            EXPONENT(4)
+            EXPONENT(5)
+            EXPONENT(6)
+            REFILL()
+            EXPONENT(7)
+            EXPONENT(8)
+            EXPONENT(9)
+            Bad = _kor_mask16(Bad, K1); // Not supported here
+        Exponent_End:
+            REFILL()
+            switch (Exponent_Last)
+            {
+                case 9: MANTISSA(8) // Fall through
+                case 8: MANTISSA(7) // Fall through
+                case 7: MANTISSA(6) // Fall through
+                case 6: MANTISSA(5) // Fall through
+                        REFILL()    // Fall through
+                case 5: MANTISSA(4) // Fall through
+                case 4: MANTISSA(3) // Fall through
+                case 3: MANTISSA(2) // Fall through
+                case 2: MANTISSA(1) // Fall through
+                        REFILL()    // Fall through
+                case 1: MANTISSA(0) // Fall through
+                default:;
+            }
+            STEP(NotZeros, State_Sign)
+            for (int i = 0; i <= Exponent_Last; i++)
+                MARK(11 + i, Stops[i], _kand_mask16(Stops[i], K1))
+            Value = _mm512_mask_sub_epi32(Value, _kxor_mask16(K1, Context_Negative), _mm512_setzero_si512(), Value);
+        }
+        Total = _mm512_add_epi32(Total, N);
+        Bad = _kor_mask16(Bad, _kor_mask16(_mm512_cmpgt_epu32_mask(N, C_16), _mm512_cmpgt_epu32_mask(Total, C_48)));
+        D = _mm512_and_si512(D, C_FFFF0000);
+        Total = _mm512_srli_epi32(Total, 3);
+        const auto P_0_Begin = P_0;
+        const auto P_1_Begin = P_1;
+        P_0 = _mm512_add_epi64(P_0, _mm512_cvtepu32_epi64(_mm512_castsi512_si256(Total)));
+        P_1 = _mm512_add_epi64(P_1, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(Total, 1)));
+
+        // Update of states
+        UPDATE(0)
+        if (NotZeros)
+        {
+            if (Exponent_Last >= 3)
+                UPDATE(1)
+            UPDATE(2)
+            if (Exponent_Last >= 1)
+            {
+                UPDATE(3)
+                if (Exponent_Last >= 5)
+                    UPDATE(4)
+                UPDATE(5)
+                if (Exponent_Last >= 3)
+                    UPDATE(6)
+                if (Exponent_Last >= 7)
+                    UPDATE(7)
+            }
+        }
+        const auto Bads = (uint32_t)Bad & S.Active;
+        if (Bads)
+            S.Rare_Begin(Bads, Contexts_Offset);
+        {
+            auto A0 = _mm512_permutex2var_epi64(Y[0], Blocks_Low, Y[4]);
+            auto A1 = _mm512_permutex2var_epi64(Y[1], Blocks_Low, Y[5]);
+            auto A2 = _mm512_permutex2var_epi64(Y[2], Blocks_Low, Y[6]);
+            auto A3 = _mm512_permutex2var_epi64(Y[3], Blocks_Low, Y[7]);
+            auto B0 = _mm512_permutex2var_epi64(Y[0], Blocks_High, Y[4]);
+            auto B1 = _mm512_permutex2var_epi64(Y[1], Blocks_High, Y[5]);
+            auto B2 = _mm512_permutex2var_epi64(Y[2], Blocks_High, Y[6]);
+            auto B3 = _mm512_permutex2var_epi64(Y[3], Blocks_High, Y[7]);
+            TRANSPOSE4(A0, A1, A2, A3)
+            TRANSPOSE4(B0, B1, B2, B3)
+            #define STORE2(A, B, VALUE) \
+                _mm256_storeu_si256((__m256i*)STATES(A), _mm512_castsi512_si256(VALUE)); \
+                _mm256_storeu_si256((__m256i*)STATES(B), _mm512_extracti64x4_epi64(VALUE, 1));
+            STORE2(0, 4, A0)
+            STORE2(1, 5, A1)
+            STORE2(2, 6, A2)
+            STORE2(3, 7, A3)
+            STORE2(8, 12, B0)
+            STORE2(9, 13, B1)
+            STORE2(10, 14, B2)
+            STORE2(11, 15, B3)
+            #undef STORE2
+        }
+
+        // Rare cases
+        uint32_t Errors = 0;
+        if (Bads)
+        {
+            LANES_STORE()
+            alignas(64) uint32_t Begin_R[Lanes], Begin_D[Lanes];
+            alignas(64) int32_t Values[Lanes];
+            alignas(64) const uint8_t* Begin_P[Lanes];
+            _mm512_store_si512(Begin_R, R_Begin);
+            _mm512_store_si512(Begin_D, D_Begin);
+            _mm512_store_si512(Begin_P, P_0_Begin);
+            _mm512_store_si512(Begin_P + 8, P_1_Begin);
+            _mm512_store_si512(Values, Value);
+            Errors = S.Rare_End(Bads, Contexts_Offset, Begin_R, Begin_D, Begin_P, (uint32_t)Context_Negative, Values);
+            LANES_LOAD()
+            Value = _mm512_load_si512(Values);
+        }
+
+        // Prediction: median of Left, Top, Left + Top - LeftTop
+        if (IsOverflow16bit)
+        {
+            L = _mm512_srai_epi32(_mm512_slli_epi32(L, 16), 16);
+            LT = _mm512_srai_epi32(_mm512_slli_epi32(LT, 16), 16);
+            T = _mm512_srai_epi32(_mm512_slli_epi32(T, 16), 16);
+        }
+        auto Gradient = _mm512_sub_epi32(_mm512_add_epi32(L, T), LT);
+        auto Predicted = _mm512_min_epi32(_mm512_max_epi32(T, _mm512_min_epi32(L, Gradient)), _mm512_max_epi32(L, Gradient));
+        _mm512_mask_store_epi32(Current, (__mmask16)S.Active, _mm512_and_si512(_mm512_add_epi32(Predicted, Value), Samples_Mask));
+
+        if (Errors)
+        {
+            LANES_STORE()
+            S.Errors(Errors, x);
+            if (!S.Active)
+                return;
+            LANES_LOAD()
+        }
+    }
+
+    #undef LANES_STORE
+    #undef LANES_LOAD
+    #undef STATES
+}
+
+//---------------------------------------------------------------------------
+TARGET_AVX512 void rangecoder::Lanes_Transpose_AVX512(const int32_t* In, int32_t* const* Out, size_t Width)
+{
+    for (size_t x = 0; x < Width; x += 16)
+    {
+        __m512i V[16];
+        for (size_t i = 0; i < 16; i++)
+            V[i] = _mm512_load_si512(In + (x + i) * 16);
+        for (size_t i = 0; i < 16; i += 4)
+            TRANSPOSE4(V[i], V[i + 1], V[i + 2], V[i + 3])
+        for (size_t i = 0; i < 4; i++)
+        {
+            auto A = _mm512_shuffle_i32x4(V[i], V[i + 4], 0x88);
+            auto B = _mm512_shuffle_i32x4(V[i + 8], V[i + 12], 0x88);
+            auto C = _mm512_shuffle_i32x4(V[i], V[i + 4], 0xDD);
+            auto E = _mm512_shuffle_i32x4(V[i + 8], V[i + 12], 0xDD);
+            _mm512_storeu_si512(Out[i] + x, _mm512_shuffle_i32x4(A, B, 0x88));
+            _mm512_storeu_si512(Out[i + 8] + x, _mm512_shuffle_i32x4(A, B, 0xDD));
+            _mm512_storeu_si512(Out[i + 4] + x, _mm512_shuffle_i32x4(C, E, 0x88));
+            _mm512_storeu_si512(Out[i + 12] + x, _mm512_shuffle_i32x4(C, E, 0xDD));
+        }
+    }
+}
+
+#undef ROW
+#undef STEP
+#undef REFILL
+#undef MARK
+#undef EXPONENT
+#undef MANTISSA
+#undef LOOKUP
+#undef UPDATE
+#undef TRANSPOSE4
+
+//---------------------------------------------------------------------------
+void rangecoder::Lanes_Line(const range_coder_lanes_line& Line)
+{
+    #define LANES_LINE_2(NAME, HAS_USED) \
+        if (Line.IsOverflow16bit) \
+            Line.Is5 ? NAME<true, true, HAS_USED>(Line) : NAME<false, true, HAS_USED>(Line); \
+        else \
+            Line.Is5 ? NAME<true, false, HAS_USED>(Line) : NAME<false, false, HAS_USED>(Line);
+    #define LANES_LINE(NAME) \
+        if (Line.Used[0]) \
+        { \
+            LANES_LINE_2(NAME, true) \
+        } \
+        else \
+        { \
+            LANES_LINE_2(NAME, false) \
+        }
+
+    LANES_LINE(Lanes_Line_AVX512)
+
+    #undef LANES_LINE
+    #undef LANES_LINE_2
+}
+
+//---------------------------------------------------------------------------
+void rangecoder::Lanes_Transpose(const int32_t* In, int32_t* const* Out, size_t Width)
+{
+    Lanes_Transpose_AVX512(In, Out, Width);
+}
+
+//---------------------------------------------------------------------------
+size_t rangecoder::Lanes_Count()
+{
+    static const size_t Value = []() -> size_t
+    {
+        #if defined(_MSC_VER)
+            int Info[4];
+            __cpuid(Info, 0);
+            if (Info[0] < 7)
+                return 1;
+            __cpuid(Info, 1);
+            if (!(Info[2] & (1 << 27)) || !(Info[2] & (1 << 28))) // OSXSAVE, AVX
+                return 1;
+            const auto Xcr0 = _xgetbv(0);
+            __cpuidex(Info, 7, 0);
+            if ((Xcr0 & 0x06) != 0x06 || !(Info[1] & (1 << 5))) // XMM and YMM states, AVX2
+                return 1;
+            const bool HasAvx512 = (Xcr0 & 0xE6) == 0xE6 && (Info[1] & (1 << 16)) && (Info[1] & (1 << 30)); // ZMM states, AVX512F, AVX512BW
+        #else
+            __builtin_cpu_init();
+            if (!__builtin_cpu_supports("avx2"))
+                return 1;
+            const bool HasAvx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
+        #endif
+        return HasAvx512 ? 16 : 1;
+    }();
+    return Value;
+}
+#else //LANES_AVX512
+size_t rangecoder::Lanes_Count() { return 1; }
+void rangecoder::Lanes_Line(const range_coder_lanes_line&) {}
+void rangecoder::Lanes_Transpose(const int32_t*, int32_t* const*, size_t) {}
+#endif //LANES_AVX512

@@ -13,7 +13,9 @@
 #include "Lib/CoDec/FFV1/FFV1_Slice.h"
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <vector>
 //---------------------------------------------------------------------------
 
 //***************************************************************************
@@ -72,9 +74,13 @@ private:
     std::mutex                  Mutex;
     std::condition_variable     Condition;
 
+    // Buffers for decoding several slices at the same time, 1 per thread
+    std::vector<std::unique_ptr<slice_lanes_buffers>> Lanes_Buffers; // Not used at the moment
+    std::mutex                  Lanes_Mutex;
+
     // Helpers
     void Clear();
-    void Slice_Run(ffv1_frame_slot* Slot, slice* Slice);
+    void Slices_Run(ffv1_frame_slot* Slot, size_t Begin, size_t Count);
     void Frame_End(ffv1_frame_slot* Slot);
     size_t Slots_Busy();
 };
