@@ -497,8 +497,11 @@ private:
     QTimer*                     Queue_Timer = nullptr; // What follows the end of the queue waits
     std::vector<gui_summary_item> Summary;      // Operations ended since the queue was empty
     std::vector<gui_summary_item> Summary_Last; // Same for the previous queue
+    size_t                      Summary_LastCount = 0; // Count of the last ones of Summary_Last which are from this queue, the other ones are from the one before
+    bool                        Summary_IsAgain = false; // Operations of Summary_Last are done again in the current queue
     bool                        Summary_IsPending = false; // To be shown
     bool                        Summary_IsKept = false; // Shown again at the next start: nobody may have seen it
+    quint64                     Summary_LastNumber = 0;
     QPointer<GUI_Summary>       Summary_Window; // If it is open
     QPointer<GUI_Summary>       History_Window; // Same for the history
     QPointer<QMessageBox>       History_Box;    // The history can not be written
@@ -519,9 +522,12 @@ private:
     QPointer<QMessageBox>       After_Box;      // The question about it, during its delay
     void                        After_Ask();    // Nothing is done if the user refuses it in time
     void                        After_Run(after Action);
+    gui_summary_item            Summary_Item(const encoding& Encoding, const gui_package& Package); // What does not depend on the results
     void                        Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled); // Operation which has just ended, with its results in Done and in the package
     void                        History_Add(const gui_summary_item& Item);
     static QString              Encoding_Options(const encoding& Encoding, const gui_package& Package); // Its arguments without the files nor the license key
+
+    typedef QHash<QString, QString> path_cache; // Directories already asked to the system
 
     // The operations which are not finished are in a file: they can be done at the next start
     struct queue_item
@@ -531,6 +537,9 @@ private:
         bool                    IsMissing = false; // The files or the output directory are not found
         bool                    IsReplaced = false; // The output file exists, the user accepts that it is replaced
         bool                    IsRestoring = false; // The package is being analyzed, then it is in the queue
+        bool                    IsAgain = false; // From the summary: not kept if it can not be started
+        quint64                 Number = 0;     // Then gui_summary_item::Number
+        bool                    IsFrameMd5Replaced = false; // Then the framemd5 file exists, the user accepts that it is replaced
     };
     std::vector<queue_item>     Queue_Kept;     // For the next start, not in Encodings
     QByteArray                  Queue_Saved;    // Content of the file
@@ -543,8 +552,11 @@ private:
     static QString              Queue_Kind(const operation& Operation); // As in the file, a kind for each report
     static operation            Queue_Kind(const QJsonObject& Json); // Only its kind
     void                        Queue_Forget(const gui_package& Package, const operation& Operation); // The opposite, also if it was opened in another way
-    static QString              Queue_Key(const QStringList& Inputs, bool IsDirectory); // What identifies the content
-    void                        Queue_Restored(); // Second part of Queue_Restore(), when the packages are analyzed
+    static QString              Queue_Key(const QStringList& Inputs, bool IsDirectory, path_cache& Cache); // What identifies the content
+    static void                 Queue_Item_Check(queue_item& Item, QString& Name, QString& Replaced); // Sets IsMissing and IsReplaced; Name: for a message, with why it is missing; Replaced: output file which is replaced, empty if none
+    bool                        Queue_IsSame(const QJsonObject& Json, quint64 Id, const gui_package& Package, const QString& Kind, QString& Key, path_cache& Cache) const; // The operation of this kind of the package. Key: Queue_Key() of the package, set when it is needed
+    void                        Queue_Again(const std::vector<quint64>& Numbers); // Operations of the summary, again
+    void                        Queue_Restored(bool IsCanceled = false); // Second part of Queue_Restore() and of Queue_Again(), when the packages are analyzed. IsCanceled: the user canceled their analysis
 
     // Saves in the background: the modified fields of a package are written in its files, then read back, each operation in a process of its own (GUI_Worker)
     // as the encodings, the window stays usable. One save at a time (the first one), the other ones wait
@@ -670,11 +682,11 @@ private:
     bool                        Encode_License(operation::kind Kind, std::vector<operation>& List); // Packages with tracks which are not in the license are not encoded, false if none is left or the user cancels
     bool                        Encode_Outputs(operation::kind Kind, std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // Output files, false if the user cancels
     bool                        Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // Confirmation of the encoding of several packages, with their output files; false if the user cancels
+    QString                     FrameMd5_Output(const QStringList& Inputs) const; // framemd5 file an encoding of these files writes, empty if none
     bool                        Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // The framemd5 files which exist may be replaced, false if not
     bool                        Encode_Checks(operation::kind Kind, std::vector<operation>& List); // Checks the content needs (full check, padding bits), false if the user cancels
     bool                        Check_IsFull(const operation& Operation) const; // The encoding has the full check of reversibility after it
     static QStringList          Compressed_Files(const gui_package& Package); // All the Matroska files of a package, with their directory
-    typedef QHash<QString, QString> path_cache; // Directories already asked to the system
     QString                     Output_Refused(const gui_package& Package, const QString& Output) const; // Why a file can not be the output of an encoding of the package, empty if it can
     QString                     Report_Refused(const gui_package& Package, const QString& Output) const; // Same for a report
     QString                     Output_IsQueued(const QString& Key, path_cache& Cache) const; // Same for the files of the queue, Key: Path_Key() of the output

@@ -449,9 +449,18 @@ void GUI_Main::Encodings_CancelAll()
 void GUI_Main::Encoding_Removed(const encoding& Encoding)
 {
     const size_t Pos = Package_Find(Encoding.Id);
-    if (Pos >= Packages.size() || Encoding.IsReport()) // A report does not change what the package shows
+    if (Pos >= Packages.size())
         return;
-    Packages[Pos].Status = Operation_Canceled(Encoding.Operation.Kind);
+
+    // In the summary: it can be put again in the queue from there
+    gui_summary_item Item = Summary_Item(Encoding, Packages[Pos]);
+    Item.Result = gui_summary_item::Result_Canceled;
+    Item.Status = Operation_Canceled(Encoding.Operation.Kind);
+    Item.Start = QDateTime();
+    Summary.push_back(Item);
+    if (Encoding.IsReport())
+        return; // A report does not change what the package shows
+    Packages[Pos].Status = Item.Status;
     Packages[Pos].IsError = false;
 }
 
@@ -865,16 +874,16 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         }
         else
         {
+            const bool IsDone = !IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode);
+            if (IsDone)
+                Queue_Forget(Packages[Pos], Encoding.Operation); // Finished before its cancellation. Before its result, which may be a failure (e.g. the check after the encoding)
             Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
             Summary.back().Log_Mark = Log_Mark;
             History_Add(Summary.back());
             const auto IsFailed = [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; };
             if (!Encodings.empty() && !Close_Requested && IsFailed(Summary.back()) && std::count_if(Summary.begin(), Summary.end(), IsFailed) == 1)
                 Notify(tr("%1: %2").arg(Summary.back().Name, Summary.back().Status) + QLatin1Char('\n') + tr("The queue goes on."), true); // The first one only, then at the end of the queue
-            const bool IsEncoded = Kind == operation::Encode && Done->IsEncoded;
-            if (!IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode))
-                Queue_Forget(Packages[Pos], Encoding.Operation); // Finished before its cancellation
-            else if (IsEncoded)
+            if (!IsDone && Kind == operation::Encode && Done->IsEncoded)
                 for (queue_item& Kept : Queue_Kept)
                     if (Kept.Id == Encoding.Id)
                         Kept.Json.insert(QStringLiteral("IsEncoded"), true); // Only its check was canceled

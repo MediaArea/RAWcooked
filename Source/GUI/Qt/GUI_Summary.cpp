@@ -8,6 +8,7 @@
 #include "GUI/Qt/GUI_Summary.h"
 #include "GUI/Qt/GUI_History.h"
 #include "GUI/Qt/GUI_Main_Files.h"
+#include <QAction>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -18,6 +19,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -97,6 +99,8 @@ QJsonObject gui_summary_item::Json() const
     Object.insert(QStringLiteral("Original_Size"), QString::number(Original_Size));
     Object.insert(QStringLiteral("Encoded_Size"), QString::number(Encoded_Size));
     Object.insert(QStringLiteral("Duration"), QString::number(Duration));
+    if (!Again.isEmpty())
+        Object.insert(QStringLiteral("Again"), Again);
     Object.insert(QStringLiteral("Options"), Options);
     Object.insert(QStringLiteral("Program"), Program);
     Object.insert(QStringLiteral("Start"), Start.toString(Qt::ISODate));
@@ -119,6 +123,7 @@ gui_summary_item gui_summary_item::Json_From(const QJsonObject& Object)
     Item.Original_Size = Object.value(QStringLiteral("Original_Size")).toString().toULongLong();
     Item.Encoded_Size = Object.value(QStringLiteral("Encoded_Size")).toString().toULongLong();
     Item.Duration = Object.value(QStringLiteral("Duration")).toString().toLongLong();
+    Item.Again = Object.value(QStringLiteral("Again")).toObject();
     Item.Options = Object.value(QStringLiteral("Options")).toString();
     Item.Program = Object.value(QStringLiteral("Program")).toString();
     Item.Start = QDateTime::fromString(Object.value(QStringLiteral("Start")).toString(), Qt::ISODate);
@@ -201,6 +206,12 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Button_Log->setVisible(!IsHistory);
     Button_Directory = Button(tr("&Open the directory"), tr("Open the directory of the Matroska file, of the decoded files or of the report"));
     connect(Button_Directory, &QPushButton::clicked, this, &GUI_Summary::Directory_Open);
+    Button_Again = Button(tr("&Queue again"), tr("Put the failed or canceled operations again in the queue, with the preferences as they are now"));
+    QMenu* Again = new QMenu(Button_Again);
+    Again_Selected = Again->addAction(tr("The &selected operation"), this, [this]() { if (const gui_summary_item* Item = Current()) Q_EMIT Queue_Again(std::vector<quint64>(1, Item->Number)); });
+    Again_Failed = Again->addAction(QString(), this, [this]() { Q_EMIT Queue_Again(Again_List(false)); });
+    Again_All = Again->addAction(QString(), this, [this]() { Q_EMIT Queue_Again(Again_List(true)); });
+    Button_Again->setMenu(Again);
     Buttons->addStretch(1);
     if (IsHistory)
         connect(Button(tr("C&lear the history..."), tr("Remove all the operations from the history")), &QPushButton::clicked, this, &GUI_Summary::History_Clear);
@@ -479,6 +490,7 @@ void GUI_Summary::Current_Changed()
     Button_Package->setEnabled(Item && Item->Id);
     Button_Log->setEnabled(Item && Item->Log_Mark);
     Button_Directory->setEnabled(Item && !Item->Directory().isEmpty());
+    Again_Update();
     QStringList Lines;
     if (Item)
     {
@@ -504,10 +516,49 @@ void GUI_Summary::Current_Changed()
             Lines << tr("Options: %1").arg(Item->Options);
         if (!Item->Program.isEmpty())
             Lines << tr("RAWcooked %1").arg(Item->Program);
-        if (Item->Start.isValid() && Item->End.isValid())
+        if (!Item->Start.isValid())
+            Lines << tr("Not started");
+        else if (Item->End.isValid())
             Lines << tr("From %1 to %2").arg(Item->Start.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")), Item->End.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     }
     Details->setPlainText(Lines.join(QLatin1Char('\n')));
+}
+
+//---------------------------------------------------------------------------
+std::vector<quint64> GUI_Summary::Again_List(bool WithCanceled) const
+{
+    std::vector<quint64> Numbers;
+    for (const gui_summary_item& Item : Items)
+        if (!Item.Again.isEmpty() && (WithCanceled || Item.Result == gui_summary_item::Result_Failed))
+            Numbers.push_back(Item.Number);
+    return Numbers;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Summary::Again_Update()
+{
+    // Nothing failed nor was canceled: no button
+    const bool HasAgain = std::any_of(Items.begin(), Items.end(), [](const gui_summary_item& Item) { return Item.Result != gui_summary_item::Result_Ok; });
+    Button_Again->setVisible(!IsHistory && HasAgain);
+    const gui_summary_item* Item = Current();
+    const size_t Failed = Again_List(false).size();
+    const size_t All = Again_List(true).size();
+    Again_Selected->setEnabled(Item && !Item->Again.isEmpty());
+    Again_Failed->setText(Failed == 1 ? tr("The &failed operation") : tr("All the &failed operations (%1)").arg(Failed));
+    Again_Failed->setEnabled(Failed);
+    Again_All->setText(tr("All the failed and &canceled operations (%1)").arg(All));
+    Again_All->setEnabled(All);
+    Again_All->setVisible(All > Failed);
+    Button_Again->setEnabled(All);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Summary::Again_Remove(quint64 Number)
+{
+    for (gui_summary_item& Item : Items)
+        if (Item.Number == Number)
+            Item.Again = QJsonObject();
+    Again_Update();
 }
 
 //---------------------------------------------------------------------------

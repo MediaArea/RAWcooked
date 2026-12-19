@@ -136,6 +136,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<i>Actions &gt; Check</i> checks that the Matroska file can be decoded to the original files.</p>"
         "<p><b>Queue</b>: the encodings, the decodings, the checks and the reports run in the background, several at the same time if the preferences allow it: the line of the package in <i>Files</i> shows the progress, with buttons for pausing and canceling, and for changing the order of the waiting ones. "
         "The progress of all of them is in the status bar and in the title of the window; the menu <i>Actions</i> pauses or cancels all of them, shows their summary (results, sizes, durations) and the history of all the operations, also the ones of the previous sessions, "
+        "the failed and canceled ones can be put again in the queue from the summary, "
         "and, with <i>When the queue has finished</i>, quits or stops the computer at their end. If the window is closed before, what is not finished can be proposed at the next start. "
         "A question is asked before the start if a disk may not have enough free space; the queue is paused if a disk is nearly full, and goes on when there is space again. "
         "When another program is used, a notification of the system says that the queue has finished, is paused or needs an answer (it can be disabled in the preferences).</p>"

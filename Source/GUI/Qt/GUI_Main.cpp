@@ -2719,7 +2719,7 @@ void GUI_Main::Operations_End()
         Message = Message.isEmpty() ? Note : (Message + QStringLiteral(" - ") + Note);
     Status_Set(Message, Message_Package);
     Status_Note = Note;
-    Queue_Restored(); // Packages which were opened for this, they do not wait for the end of the dialogs
+    Queue_Restored(Canceled); // Packages which were opened for this, they do not wait for the end of the dialogs
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())

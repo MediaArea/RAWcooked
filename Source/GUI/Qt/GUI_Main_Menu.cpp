@@ -1090,6 +1090,23 @@ bool GUI_Main::Encode_Outputs(operation::kind Kind, std::vector<operation>& List
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Main::FrameMd5_Output(const QStringList& Inputs) const
+{
+    if (!Options.FrameMd5_IsSet())
+        return QString();
+    QString FileName = Options.FrameMd5_FileName();
+    if (FileName.isEmpty())
+    {
+        // As the library names it: after the first input
+        FileName = QDir::toNativeSeparators(Inputs.value(0));
+        while (FileName.size() > 1 && FileName.endsWith(QDir::separator()))
+            FileName.chop(1);
+        FileName += QStringLiteral(".framemd5");
+    }
+    return QDir::toNativeSeparators(FileName);
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo)
 {
     // The encoder replaces its outputs without asking: the user accepted the Matroska file, not this file
@@ -1099,16 +1116,7 @@ bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYe
     QStringList Existing;
     for (const operation& Operation : List)
     {
-        QString FileName = Name;
-        if (FileName.isEmpty())
-        {
-            // As the library names it: after the first input
-            FileName = QDir::toNativeSeparators(Packages[Operation.Package].Inputs.value(0));
-            while (FileName.size() > 1 && FileName.endsWith(QDir::separator()))
-                FileName.chop(1);
-            FileName += QStringLiteral(".framemd5");
-        }
-        FileName = QDir::toNativeSeparators(FileName);
+        const QString FileName = FrameMd5_Output(Packages[Operation.Package].Inputs);
         if (QFileInfo::exists(FileName) && !Existing.contains(FileName))
             Existing += FileName;
     }

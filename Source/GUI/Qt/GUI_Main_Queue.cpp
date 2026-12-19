@@ -207,6 +207,8 @@ void GUI_Main::Queue_Update()
     bool IsFailed = false;
     for (const gui_summary_item& Item : Summary)
     {
+        if (!Item.Start.isValid())
+            continue; // Canceled before its start
         if (Item.Result == gui_summary_item::Result_Canceled)
             continue;
         Total += Weight(Item.Work_Size);
@@ -747,21 +749,38 @@ void GUI_Main::Queue_End(bool IsCanceled)
         return;
     }
     if (Summary.empty())
-        return; // Only waiting ones, removed by the user
+        return;
 
-    Summary_Last = Summary;
-    Summary_IsPending = true;
+    // If operations of the previous queue were or are going to be done again, or if the window which proposes it is shown, the other ones of this queue stay: the failed ones can still be done again
+    if (Summary_IsAgain
+     || std::any_of(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; })
+     || (Summary_Window && std::any_of(Summary_Last.begin(), Summary_Last.end(), [](const gui_summary_item& Item) { return !Item.Again.isEmpty(); })))
+        Summary_Last.erase(std::remove_if(Summary_Last.begin(), Summary_Last.end(), [](const gui_summary_item& Item) { return Item.Result != gui_summary_item::Result_Ok && Item.Again.isEmpty(); }), Summary_Last.end());
+    else
+        Summary_Last.clear();
+    Summary_IsAgain = false;
+    const std::vector<gui_summary_item> Ended = Summary;
     Summary.clear(); // The next ones are another series
-    const QString Total = GUI_Summary::Total_Text(Summary_Last);
-    if (Summary_Last.size() > 1)
+    Summary_Last.insert(Summary_Last.end(), Ended.begin(), Ended.end());
+    Summary_LastCount = Ended.size();
+    Summary_IsPending = true;
+    if (std::none_of(Ended.begin(), Ended.end(), [](const gui_summary_item& Item) { return Item.Start.isValid(); }))
+    {
+        // Only waiting ones, removed by the user
+        Menu_Update();
+        QMetaObject::invokeMethod(this, [this]() { Queue_End_Show(); }, Qt::QueuedConnection);
+        return;
+    }
+    const QString Total = GUI_Summary::Total_Text(Ended);
+    if (Ended.size() > 1)
         Status_Set(Total);
     if (After != After_Nothing && !IsCanceled)
         After_IsPending = true; // It has its own notification
     else if (!IsCanceled) // Else the user is there
     {
-        const gui_summary_item& Item = Summary_Last.front();
-        Notify(Summary_Last.size() > 1 ? tr("The queue has finished. %1").arg(Total) : tr("%1: %2").arg(Item.Name, Item.Status),
-               std::any_of(Summary_Last.begin(), Summary_Last.end(), [](const gui_summary_item& Other) { return Other.Result == gui_summary_item::Result_Failed; }));
+        const gui_summary_item& Item = Ended.front();
+        Notify(Ended.size() > 1 ? tr("The queue has finished. %1").arg(Total) : tr("%1: %2").arg(Item.Name, Item.Status),
+               std::any_of(Ended.begin(), Ended.end(), [](const gui_summary_item& Other) { return Other.Result == gui_summary_item::Result_Failed; }));
     }
     QMetaObject::invokeMethod(this, [this]() { Queue_End_Show(); }, Qt::QueuedConnection); // Not from the end of a process
 }
@@ -785,12 +804,14 @@ void GUI_Main::Queue_End_Show()
     if (Summary_IsPending)
     {
         Summary_IsPending = false;
-        const bool HasErrors = std::any_of(Summary_Last.begin(), Summary_Last.end(), [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; });
-        if (Summary_Last.size() > 1 || (HasErrors && After_IsPending))
+        const std::vector<gui_summary_item> Ended(Summary_Last.end() - (std::vector<gui_summary_item>::difference_type)qMin(Summary_LastCount, Summary_Last.size()), Summary_Last.end());
+        const bool HasErrors = std::any_of(Ended.begin(), Ended.end(), [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; });
+        const auto IsRun = [](const gui_summary_item& Item) { return Item.Start.isValid(); };
+        if (std::count_if(Ended.begin(), Ended.end(), IsRun) > 1 || (HasErrors && After_IsPending) || Summary_Window) // Else the window would show the previous results
             OnMenu_Actions_Summary();
         else if (HasErrors)
         {
-            const gui_summary_item Item = Summary_Last.front();
+            const gui_summary_item Item = *std::find_if(Ended.begin(), Ended.end(), IsRun);
             Errors_Show(Item.Kind == gui_summary_item::Kind_Encode ? tr("encoding") : (Item.Kind == gui_summary_item::Kind_Decode ? tr("decoding") : (Item.Kind == gui_summary_item::Kind_Check ? tr("checking") : tr("writing the report"))), Item.Details, Item.Hints);
         }
     }
@@ -916,28 +937,42 @@ void GUI_Main::After_Run(after Action)
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-void GUI_Main::Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled)
+gui_summary_item GUI_Main::Summary_Item(const encoding& Encoding, const gui_package& Package)
 {
-    const bool IsEncode = Encoding.Operation.Kind == operation::Encode;
-    const bool IsReport = Encoding.IsReport();
     gui_summary_item Item;
-    Item.Kind = IsEncode ? gui_summary_item::Kind_Encode : (Encoding.Operation.Kind == operation::Decode ? gui_summary_item::Kind_Decode : (IsReport ? gui_summary_item::Kind_Report : gui_summary_item::Kind_Check));
+    Item.Number = ++Summary_LastNumber;
+    Item.Kind = Encoding.Operation.Kind == operation::Encode ? gui_summary_item::Kind_Encode : (Encoding.Operation.Kind == operation::Decode ? gui_summary_item::Kind_Decode : (Encoding.IsReport() ? gui_summary_item::Kind_Report : gui_summary_item::Kind_Check));
     Item.Id = Package.Id;
     Item.Name = Package.Name();
     Item.Input = Package.Inputs.value(0);
     Item.Output = Encoding.Operation.Output;
-    Item.Status = IsReport ? Report_Status : Package.Status;
     Item.Options = Encoding_Options(Encoding, Package);
     Item.Program = GUI_Job::Library_Version();
     Item.IsQuick = Report_IsQuick(Encoding.Operation);
     Item.Work_Size = Encoding.Size;
     if (Encoding.IsFromFiles())
-    {
         Item.Original_Size = Encoding.Size;
-        if (IsEncode && Done->IsEncoded)
-            Item.Encoded_Size = Package.Encoded_Size;
-    }
-    else
+    Item.Duration = Encoding.Active;
+    Item.Start = Encoding.Start;
+    Item.End = QDateTime::currentDateTime();
+
+    // The arguments come from the preferences when it is done again
+    Item.Again = Queue_Json(Encoding, Package);
+    Item.Again.remove(QStringLiteral("Arguments"));
+    Item.Again.remove(QStringLiteral("IsStarted"));
+    return Item;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled)
+{
+    const bool IsEncode = Encoding.Operation.Kind == operation::Encode;
+    const bool IsReport = Encoding.IsReport();
+    gui_summary_item Item = Summary_Item(Encoding, Package);
+    Item.Status = IsReport ? Report_Status : Package.Status;
+    if (IsEncode && Done->IsEncoded)
+        Item.Encoded_Size = Package.Encoded_Size;
+    if (!Encoding.IsFromFiles())
     {
         // Only of the files created by RAWcooked, the other ones are not read
         bool IsKnown = true;
@@ -961,9 +996,6 @@ void GUI_Main::Summary_Add(const encoding& Encoding, const gui_package& Package,
                 Item.Output = Directory;
         }
     }
-    Item.Duration = Encoding.Active;
-    Item.Start = Encoding.Start;
-    Item.End = QDateTime::currentDateTime();
     if (!Encodings_ErrorText.isEmpty())
     {
         Item.Result = gui_summary_item::Result_Failed;
@@ -979,6 +1011,8 @@ void GUI_Main::Summary_Add(const encoding& Encoding, const gui_package& Package,
     }
     if (Item.Result != gui_summary_item::Result_Failed && (IsReport ? !Done->Messages_Warning.isEmpty() : Package.HasWarnings))
         Item.Details = IsReport ? Done->Messages_Warning.join(QLatin1Char('\n')) : Package.Messages;
+    if (Item.Result == gui_summary_item::Result_Ok)
+        Item.Again = QJsonObject();
     Summary.push_back(Item);
 }
 
@@ -1014,6 +1048,7 @@ void GUI_Main::OnMenu_Actions_Summary()
         Log->Mark_Show(Mark);
         activateWindow();
     });
+    connect(Summary_Window, &GUI_Summary::Queue_Again, this, &GUI_Main::Queue_Again, Qt::QueuedConnection); // Not from the menu: the window may be replaced meanwhile
     Summary_Window->show();
 }
 
@@ -1047,6 +1082,7 @@ void GUI_Main::History_Add(const gui_summary_item& Item)
     if (Options.Value(QStringLiteral("History")) != QLatin1String("1"))
         return;
     gui_summary_item Added = Item;
+    Added.Again = QJsonObject(); // Only for the summary
     if (Added.Program.isEmpty())
         Added.Program = GUI_Job::Library_Version();
     QString Error;
@@ -1200,11 +1236,12 @@ void GUI_Main::Queue_Save()
     // What was kept, then the queue as it is now
     QJsonArray Array;
     for (const queue_item& Item : Queue_Kept)
-        Array.append(Item.Json);
+        if (!Item.IsAgain) // Not started yet, the summary has it
+            Array.append(Item.Json);
     for (const encoding& Encoding : Encodings)
     {
         const size_t Pos = Package_Find(Encoding.Id);
-        if (Pos < Packages.size() && std::none_of(Queue_Kept.begin(), Queue_Kept.end(), [&Encoding](const queue_item& Item) { return Item.Id == Encoding.Id && Item.Json.value(QStringLiteral("Kind")).toString() == Queue_Kind(Encoding.Operation); }))
+        if (Pos < Packages.size() && std::none_of(Queue_Kept.begin(), Queue_Kept.end(), [&Encoding](const queue_item& Item) { return !Item.IsAgain && Item.Id == Encoding.Id && Item.Json.value(QStringLiteral("Kind")).toString() == Queue_Kind(Encoding.Operation); }))
             Array.append(Queue_Json(Encoding, Packages[Pos]));
     }
     QJsonObject Object;
@@ -1241,7 +1278,7 @@ void GUI_Main::Queue_Keep()
     for (const encoding& Encoding : Encodings)
     {
         const size_t Pos = Package_Find(Encoding.Id);
-        if (Pos >= Packages.size() || std::any_of(Queue_Kept.begin(), Queue_Kept.end(), [&Encoding](const queue_item& Item) { return Item.Id == Encoding.Id && Item.Json.value(QStringLiteral("Kind")).toString() == Queue_Kind(Encoding.Operation); }))
+        if (Pos >= Packages.size() || std::any_of(Queue_Kept.begin(), Queue_Kept.end(), [&Encoding](const queue_item& Item) { return !Item.IsAgain && Item.Id == Encoding.Id && Item.Json.value(QStringLiteral("Kind")).toString() == Queue_Kind(Encoding.Operation); }))
             continue;
         queue_item Item;
         Item.Id = Encoding.Id;
@@ -1252,9 +1289,8 @@ void GUI_Main::Queue_Keep()
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Main::Queue_Key(const QStringList& Inputs, bool IsDirectory)
+QString GUI_Main::Queue_Key(const QStringList& Inputs, bool IsDirectory, path_cache& Cache)
 {
-    path_cache Cache;
     QStringList Keys;
     for (const QString& Input : Inputs)
         Keys << Path_Key(Input, IsDirectory, &Cache);
@@ -1263,21 +1299,183 @@ QString GUI_Main::Queue_Key(const QStringList& Inputs, bool IsDirectory)
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Main::Queue_IsSame(const QJsonObject& Json, quint64 Id, const gui_package& Package, const QString& Kind, QString& Key, path_cache& Cache) const
+{
+    if (Json.value(QStringLiteral("Kind")).toString() != Kind)
+        return false;
+    if (Id == Package.Id)
+        return true;
+    if (Id && Package_Find(Id) < Packages.size())
+        return false; // Another package which is open: the same content is not opened twice
+    const bool IsDirectory = Json.value(QStringLiteral("IsDirectory")).toBool();
+    if (IsDirectory != Package.IsDirectory)
+        return false;
+    if (Key.isEmpty())
+        Key = Queue_Key(Package.Inputs, Package.IsDirectory, Cache);
+    return Queue_Key(Json_Texts(Json, QStringLiteral("Inputs")), IsDirectory, Cache) == Key;
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::Queue_Forget(const gui_package& Package, const operation& Operation)
 {
-    if (Queue_Kept.empty())
+    const auto IsAgain = [](const gui_summary_item& Item) { return !Item.Again.isEmpty(); };
+    const bool HasAgain = std::any_of(Summary.begin(), Summary.end(), IsAgain) || std::any_of(Summary_Last.begin(), Summary_Last.end(), IsAgain);
+    if (Queue_Kept.empty() && !HasAgain)
         return;
     const QString Kind = Queue_Kind(Operation);
-    const QString Key = Queue_Key(Package.Inputs, Package.IsDirectory);
-    Queue_Kept.erase(std::remove_if(Queue_Kept.begin(), Queue_Kept.end(), [&Package, &Key, &Kind](const queue_item& Item)
+    QString Key;
+    path_cache Cache;
+    Queue_Kept.erase(std::remove_if(Queue_Kept.begin(), Queue_Kept.end(), [&](const queue_item& Item) { return Queue_IsSame(Item.Json, Item.Id, Package, Kind, Key, Cache); }), Queue_Kept.end());
+
+    // Also from the summary: it is done again
+    for (std::vector<gui_summary_item>* Items : { &Summary, &Summary_Last })
+        for (gui_summary_item& Item : *Items)
+            if (IsAgain(Item) && Queue_IsSame(Item.Again, Item.Id, Package, Kind, Key, Cache))
+            {
+                Item.Again = QJsonObject();
+                if (Items == &Summary_Last)
+                    Summary_IsAgain = true;
+                if (Summary_Window)
+                    Summary_Window->Again_Remove(Item.Number);
+            }
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Queue_Item_Check(queue_item& Item, QString& Name, QString& Replaced)
+{
+    const QStringList Inputs = Json_Texts(Item.Json, QStringLiteral("Inputs"));
+    const QString Output = Item.Json.value(QStringLiteral("Output")).toString();
+    const operation::kind Kind = Queue_Kind(Item.Json).Kind;
+    const bool IsFile = Kind == operation::Encode || Kind == operation::Report; // The output is a file
+    const bool IsInput = !Inputs.isEmpty() && std::all_of(Inputs.begin(), Inputs.end(), [](const QString& Input) { return QFileInfo::exists(Input); });
+    const QString Directory = IsFile ? QFileInfo(Output).absolutePath() : Output; // Empty: next to the Matroska file
+    Item.IsMissing = !IsInput || (!Directory.isEmpty() && !QFileInfo(Directory).isDir());
+    Item.IsReplaced = IsFile && !Item.IsMissing && QFileInfo::exists(Output);
+    Name = QFileInfo(Inputs.value(0)).fileName();
+    if (Name.isEmpty())
+        Name = Inputs.value(0);
+    Name = (Kind == operation::Encode ? tr("Encoding of %1") : (Kind == operation::Decode ? tr("Decoding of %1") : (Kind == operation::Check ? tr("Check of %1") : tr("Report about %1")))).arg(Name);
+    if (Item.Json.value(QStringLiteral("IsEncoded")).toBool())
+        Name = tr("%1 (encoded, its check was interrupted)").arg(Name);
+    else if (Item.Json.value(QStringLiteral("IsStarted")).toBool())
+        Name = tr("%1 (interrupted)").arg(Name);
+    if (Item.IsMissing)
+        Name = IsInput ? tr("%1 (directory not found: %2)").arg(Name, QDir::toNativeSeparators(Directory)) : tr("%1 (not found)").arg(Name);
+    Replaced = Item.IsReplaced ? tr("%1, %2 of %3").arg(QDir::toNativeSeparators(Output), GUI_Summary::Size_Text((quint64)QFileInfo(Output).size()), QLocale().toString(QFileInfo(Output).lastModified(), QLocale::ShortFormat)) : QString();
+}
+
+//---------------------------------------------------------------------------
+static QString Names_List(const QStringList& Lines)
+{
+    if (Lines.size() <= Names_Max)
+        return Lines.join(QLatin1Char('\n'));
+    return QStringList(Lines.mid(0, Names_Max)).join(QLatin1Char('\n')) + QLatin1Char('\n') + QCoreApplication::translate("GUI_Main", "and %1 more").arg(Lines.size() - Names_Max);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Queue_Again(const std::vector<quint64>& Numbers)
+{
+    if (!Action_Begin() || Close_Requested)
+        return;
+
+    // What can be done now
+    std::vector<queue_item> List;
+    QStringList Missing, Replaced;
+    for (const std::vector<gui_summary_item>* Items : { &Summary_Last, &Summary })
+        for (const gui_summary_item& Summary_Item : *Items)
+        {
+            if (Summary_Item.Again.isEmpty() || std::find(Numbers.begin(), Numbers.end(), Summary_Item.Number) == Numbers.end())
+                continue;
+            queue_item Item;
+            Item.Id = Summary_Item.Id;
+            Item.Json = Summary_Item.Again;
+            Item.IsAgain = true;
+            Item.Number = Summary_Item.Number;
+            QString Name, Replaced_Name;
+            Queue_Item_Check(Item, Name, Replaced_Name);
+            if (Item.IsMissing)
+            {
+                Missing << Name;
+                continue;
+            }
+            if (Item.IsReplaced)
+                Replaced << Replaced_Name;
+            if (Summary_Item.Kind == gui_summary_item::Kind_Encode)
+            {
+                // Written by the encoder too, it does not ask
+                const QString FrameMd5 = FrameMd5_Output(Json_Texts(Item.Json, QStringLiteral("Inputs")));
+                if (!FrameMd5.isEmpty() && QFileInfo::exists(FrameMd5))
+                {
+                    Item.IsFrameMd5Replaced = true;
+                    if (!Replaced.contains(FrameMd5))
+                        Replaced << FrameMd5;
+                }
+            }
+            List.push_back(Item);
+        }
+    if (List.empty())
     {
-        if (Item.Json.value(QStringLiteral("Kind")).toString() != Kind)
-            return false;
-        if (Item.Id == Package.Id)
-            return true;
-        const bool IsDirectory = Item.Json.value(QStringLiteral("IsDirectory")).toBool();
-        return IsDirectory == Package.IsDirectory && Queue_Key(Json_Texts(Item.Json, QStringLiteral("Inputs")), IsDirectory) == Key;
-    }), Queue_Kept.end());
+        if (!Missing.isEmpty())
+            Message_Ask(QMessageBox::Warning, Missing.size() == 1 ? tr("This operation can not be done now.") : tr("These operations can not be done now."), Names_List(Missing), QMessageBox::Ok, QMessageBox::Ok);
+        else
+            Status_Set(tr("This operation is not in the summary of the last queue any more"));
+        return;
+    }
+
+    //User interaction: what the first run left
+    if (!Replaced.isEmpty() || !Missing.isEmpty())
+    {
+        QStringList Texts;
+        if (!Replaced.isEmpty())
+            Texts << (Replaced.size() == 1 ? tr("This file exists and is replaced:") : tr("These files exist and are replaced:")) + QLatin1Char('\n') + Names_List(Replaced);
+        if (!Missing.isEmpty())
+            Texts << (Missing.size() == 1 ? tr("This operation can not be done now:") : tr("These operations can not be done now:")) + QLatin1Char('\n') + Names_List(Missing);
+        if (Message_Ask(QMessageBox::Question, List.size() == 1 ? tr("Put 1 operation again in the queue?") : tr("Put %1 operations again in the queue?").arg(List.size()), Texts.join(QStringLiteral("\n\n")),
+                        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel, { { QMessageBox::Yes, tr("&Queue again") } }) != QMessageBox::Yes || IsBusy())
+            return;
+    }
+
+    // The packages which are closed are opened again, then their operation is in the queue
+    path_cache Cache;
+    QHash<QString, quint64> Opened; // Content of the open packages, if needed
+    const auto Key = [&Cache](const QStringList& Inputs, bool IsDirectory) -> QString { return (IsDirectory ? QLatin1Char('/') : QLatin1Char('.')) + Queue_Key(Inputs, IsDirectory, Cache); };
+    for (queue_item& Item : List)
+    {
+        size_t Pos = Item.Id ? Package_Find(Item.Id) : Packages.size();
+        if (Pos >= Packages.size())
+        {
+            if (Opened.isEmpty())
+                for (const gui_package& Package : Packages)
+                    Opened.insert(Key(Package.Inputs, Package.IsDirectory), Package.Id);
+            const QStringList Inputs = Json_Texts(Item.Json, QStringLiteral("Inputs"));
+            const QString Item_Key = Key(Inputs, Item.Json.value(QStringLiteral("IsDirectory")).toBool());
+            const auto Found = Opened.constFind(Item_Key);
+            if (Found != Opened.constEnd())
+                Pos = Package_Find(Found.value());
+            else
+            {
+                const size_t Before = Packages.size();
+                Open(Inputs);
+                if (Packages.size() <= Before)
+                {
+                    Queue_NotRestored << QFileInfo(Inputs.value(0)).fileName();
+                    Queue_Kept.push_back(Item); // For the message
+                    continue;
+                }
+                Pos = Packages.size() - 1;
+                Opened.insert(Item_Key, Packages[Pos].Id);
+            }
+        }
+        Item.Id = Packages[Pos].Id;
+        Item.IsRestoring = true;
+        Queue_Kept.push_back(Item);
+        for (std::vector<gui_summary_item>* Items : { &Summary_Last, &Summary })
+            for (gui_summary_item& Other : *Items)
+                if (Other.Number == Item.Number)
+                    Other.Id = Item.Id;
+    }
+    if (!IsBusy())
+        Queue_Restored();
 }
 
 //---------------------------------------------------------------------------
@@ -1296,7 +1494,10 @@ void GUI_Main::Queue_Restore()
     // Results of the previous session, which ended by itself
     const QJsonArray Items = Object.value(QStringLiteral("Summary")).toArray();
     for (const QJsonValue& Item : Items)
+    {
         Summary_Last.push_back(gui_summary_item::Json_From(Item.toObject()));
+        Summary_Last.back().Number = ++Summary_LastNumber;
+    }
 
     // Operations
     QStringList Names, Replaced;
@@ -1313,42 +1514,25 @@ void GUI_Main::Queue_Restore()
         const bool IsFile = Kind == operation::Encode || Kind == operation::Report; // The output is a file
         if (Inputs.isEmpty() || (Output.isEmpty() && IsFile))
             continue;
-        const bool IsInput = std::all_of(Inputs.begin(), Inputs.end(), [](const QString& Input) { return QFileInfo::exists(Input); });
-        const QString Directory = IsFile ? QFileInfo(Output).absolutePath() : Output; // Empty: next to the Matroska file
-        Item.IsMissing = !IsInput || (!Directory.isEmpty() && !QFileInfo(Directory).isDir());
-        Item.IsReplaced = IsFile && !Item.IsMissing && QFileInfo::exists(Output);
+        QString Name, Replaced_Name;
+        Queue_Item_Check(Item, Name, Replaced_Name);
         Queue_Kept.push_back(Item);
         Count.Add(Kind);
-        QString Name = QFileInfo(Inputs.front()).fileName();
-        if (Name.isEmpty())
-            Name = Inputs.front();
-        Name = (Kind == operation::Encode ? tr("Encoding of %1") : (Kind == operation::Decode ? tr("Decoding of %1") : (Kind == operation::Check ? tr("Check of %1") : tr("Report about %1")))).arg(Name);
-        if (Item.Json.value(QStringLiteral("IsEncoded")).toBool())
-            Name = tr("%1 (encoded, its check was interrupted)").arg(Name);
-        else if (Item.Json.value(QStringLiteral("IsStarted")).toBool())
-            Name = tr("%1 (interrupted)").arg(Name);
-        if (Item.IsMissing)
-        {
-            Name = IsInput ? tr("%1 (directory not found: %2)").arg(Name, QDir::toNativeSeparators(Directory)) : tr("%1 (not found)").arg(Name);
-            Missing++;
-        }
         Names << Name;
+        if (Item.IsMissing)
+            Missing++;
         if (Item.IsReplaced)
-            Replaced << tr("%1, %2 of %3").arg(QDir::toNativeSeparators(Output), GUI_Summary::Size_Text((quint64)QFileInfo(Output).size()), QLocale().toString(QFileInfo(Output).lastModified(), QLocale::ShortFormat));
+            Replaced << Replaced_Name;
     }
     Queue_Save(); // Without the summary
 
     if (!Queue_Kept.empty())
     {
-        const auto List = [](const QStringList& Lines)
-        {
-            return Lines.size() <= Names_Max ? Lines.join(QLatin1Char('\n')) : QStringList(Lines.mid(0, Names_Max)).join(QLatin1Char('\n')) + QLatin1Char('\n') + tr("and %1 more").arg(Lines.size() - Names_Max);
-        };
         const bool IsOne = Queue_Kept.size() == 1;
         const bool CanStart = Missing < Queue_Kept.size();
-        QString Informative = List(Names);
+        QString Informative = Names_List(Names);
         if (!Replaced.isEmpty())
-            Informative += QStringLiteral("\n\n") + (Replaced.size() == 1 ? tr("This output file exists (e.g. incomplete after an interrupted encoding) and is replaced:") : tr("These output files exist (e.g. incomplete after an interrupted encoding) and are replaced:")) + QLatin1Char('\n') + List(Replaced);
+            Informative += QStringLiteral("\n\n") + (Replaced.size() == 1 ? tr("This output file exists (e.g. incomplete after an interrupted encoding) and is replaced:") : tr("These output files exist (e.g. incomplete after an interrupted encoding) and are replaced:")) + QLatin1Char('\n') + Names_List(Replaced);
         Informative += QStringLiteral("\n\n") + (CanStart ? (IsOne ? tr("Do you want to do it now, from its start?") : tr("Do you want to do them now, from their start?"))
                                                           : (IsOne ? tr("It can not be done now (e.g. disk which is not connected).") : tr("They can not be done now (e.g. disk which is not connected).")));
         const QMessageBox::StandardButton Answer = Message_Ask(QMessageBox::Question, (IsOne ? tr("%1 was not finished when RAWcooked was closed.") : tr("%1 were not finished when RAWcooked was closed.")).arg(Count.Text()),
@@ -1388,13 +1572,16 @@ void GUI_Main::Queue_Restore()
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Queue_Restored()
+void GUI_Main::Queue_Restored(bool IsCanceled)
 {
     // The packages are analyzed
+    path_cache Cache;
+    QSet<QString> Outputs;
     std::vector<encoding> List;
     volume_cache Volumes;
     QStringList Failed = Queue_NotRestored, NotLicensed;
     Queue_NotRestored.clear();
+    const bool IsAgain = std::any_of(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; });
     for (queue_item& Item : Queue_Kept)
     {
         if (!Item.IsRestoring)
@@ -1413,7 +1600,11 @@ void GUI_Main::Queue_Restored()
             IsPossible = Packages[Pos].Kind == gui_package::Kind_Uncompressed;
         else
             IsPossible = IsDecodable(Packages[Pos]);
+        if (Item.IsAgain && IsCanceled && Packages[Pos].Kind == gui_package::Kind_Unknown)
+            continue; // The user knows why
+        const quint64 Id = Item.Id;
         if (!IsPossible || IsEncoding(Pos) || IsSaving(Pos) || IsAnalyzing(Pos)
+         || (Item.IsAgain && (Packages[Pos].IsModified() || std::any_of(List.begin(), List.end(), [Id](const encoding& Other) { return Other.Id == Id; }))) // One operation at a time
          || !std::all_of(Files_Json.begin(), Files_Json.end(), [](const QString& File) { return QFileInfo::exists(File); }))
         {
             Failed << Packages[Pos].Name(); // It stays for the next start
@@ -1429,6 +1620,16 @@ void GUI_Main::Queue_Restored()
             Failed << Packages[Pos].Name(); // This file was not there when the question was asked
             continue;
         }
+        if (Kind == operation::Encode || Kind == operation::Report)
+        {
+            const QString Key = Path_Key(Item.Json.value(QStringLiteral("Output")).toString(), false, &Cache);
+            if (Outputs.contains(Key) || !Output_IsQueued(Key, Cache).isEmpty())
+            {
+                Failed << Packages[Pos].Name(); // It would replace the result of another operation
+                continue;
+            }
+            Outputs.insert(Key);
+        }
         encoding Encoding;
         Encoding.Id = Item.Id;
         Encoding.Operation = Operation;
@@ -1437,22 +1638,37 @@ void GUI_Main::Queue_Restored()
         Encoding.Operation.Output = Item.Json.value(QStringLiteral("Output")).toString();
         Encoding.Operation.Output_IsReplaced = Item.IsReplaced;
         Encoding.Operation.MoreArguments = Json_Texts(Item.Json, QStringLiteral("MoreArguments"));
-        Encoding.Arguments = Json_Texts(Item.Json, QStringLiteral("Arguments"));
-        if (Kind == operation::Encode && (Item.IsReplaced || Item.Json.value(QStringLiteral("IsStarted")).toBool()))
+        if (Item.IsAgain)
+            Encoding.Arguments = Operation_Arguments(Encoding.Operation); // As for a new one, with the license key if any
+        else
+            Encoding.Arguments = Json_Texts(Item.Json, QStringLiteral("Arguments"));
+        if (Kind == operation::Encode && (Item.IsReplaced || Item.IsFrameMd5Replaced || Item.Json.value(QStringLiteral("IsStarted")).toBool()))
             Encoding.Arguments.removeAll(QStringLiteral("-n")); // What the interrupted encoding left is replaced, the user accepted it
-        if (!Options.LicenseKey.isEmpty())
+        if (!Item.IsAgain && !Options.LicenseKey.isEmpty())
             Encoding.Arguments = QStringList { QStringLiteral("--license"), Options.LicenseKey } + Encoding.Arguments;
         Space_Set(Encoding, Volumes);
         List.push_back(Encoding);
     }
+    const auto Again_Forget = [this]() { Queue_Kept.erase(std::remove_if(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; }), Queue_Kept.end()); }; // The summary still has them
     if (!List.empty())
     {
         if (!Space_Ask(List, Volumes))
         {
-            Status_Set(tr("Not started, the queue is proposed again at the next start"));
+            Again_Forget();
+            Status_Set(IsAgain ? tr("Not started") : tr("Not started, the queue is proposed again at the next start"));
             return;
         }
         Encodings_Add(List);
+    }
+    if (IsAgain)
+    {
+        Again_Forget();
+        Queue_Save();
+        Failed += NotLicensed;
+        if (!Failed.isEmpty())
+            Message_Ask(QMessageBox::Warning, Failed.size() == 1 ? tr("This operation can not be put again in the queue now.") : tr("%1 operations can not be put again in the queue now.").arg(Failed.size()),
+                        Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue or being saved, has modified metadata or is not in the license, its files were changed, or its output file is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
+        return;
     }
     if (!NotLicensed.isEmpty())
         Status_Set(NotLicensed.size() == 1 ? tr("%1 is not in the license (Options > License), it is not encoded").arg(NotLicensed.front()) : tr("%1 packages are not in the license (Options > License), they are not encoded").arg(NotLicensed.size()));

@@ -16,6 +16,7 @@
 #include <QString>
 #include <QStringList>
 #include <vector>
+class QAction;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -62,8 +63,10 @@ struct gui_summary_item
     bool                        IsQuick = false;    // Report which does not read all the content: its speed says nothing about the other ones. For this session only
     quint64                     Work_Size = 0;      // Its part in the progress of the queue, 0 if unknown. For this session only
     qint64                      Duration = 0;       // In milliseconds, without the pauses
-    QDateTime                   Start;
+    QDateTime                   Start;              // Not valid if it was canceled before its start
     QDateTime                   End;
+    QJsonObject                 Again;              // What puts it again in the queue, if it failed or was canceled and if it was not done again since
+    quint64                     Number = 0;         // Identifies it, in this session
     int                         Log_Mark = 0;       // Place in the log (GUI_Main_Output_Log::Add), 0 if none
 
     bool                        IsFromFiles() const { return Kind == Kind_Encode || Kind == Kind_Report || Kind == Kind_Save; } // Input is the original files, else the Matroska file
@@ -85,6 +88,7 @@ class GUI_Summary : public QDialog
 public:
     GUI_Summary(const std::vector<gui_summary_item>& Items, QWidget* Parent, bool IsHistory = false); // IsHistory: the last one first
     void                        Item_Add(const gui_summary_item& Item); // History: an operation has ended
+    void                        Again_Remove(quint64 Number); // This operation is in the queue again
 
     // Texts which the views share
     bool                        IsAsking() const { return Asking; } // A dialog of this window is open: it must not be deleted
@@ -97,6 +101,7 @@ public:
 Q_SIGNALS:
     void                        Package_Show(quint64 Id);
     void                        Log_Show(int Mark);
+    void                        Queue_Again(const std::vector<quint64>& Numbers); // gui_summary_item::Number
 
 private:
     std::vector<gui_summary_item> Items;
@@ -108,12 +113,18 @@ private:
     QPushButton*                Button_Package;
     QPushButton*                Button_Log;
     QPushButton*                Button_Directory;
+    QPushButton*                Button_Again;
+    QAction*                    Again_Selected;
+    QAction*                    Again_Failed;
+    QAction*                    Again_All;
     bool                        Asking = false;
 
     static QString              Kind_Text(gui_summary_item::kind Kind);
     static QString              Result_Text(const gui_summary_item& Item);
     const gui_summary_item*     Current() const;    // Selected line, nullptr if none
     void                        Current_Changed();
+    void                        Again_Update();
+    std::vector<quint64>        Again_List(bool WithCanceled) const;
     void                        Line_Set(QTreeWidgetItem* Line, const gui_summary_item& Item) const;
     void                        Filter_Set();       // Lines which have the text of the filter
     std::vector<gui_summary_item> Shown() const;
