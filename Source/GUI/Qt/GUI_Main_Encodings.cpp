@@ -648,13 +648,11 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         const GUI_Worker* Worker = Encoding.Worker;
         quint64 Current, Total;
         Worker->Progress(Current, Total, View.Details);
-        const double Part = Encoding_Phase_Part(Encoding);
-        if (Part >= 0)
-            View.Percent = (int)((IsReport ? Encoding_Part(Encoding) : Part) * 100); // A report may have 2 parts, shown as one
+        if (Encoding.Operation.Parts > 1 || Encoding_Phase_Part(Encoding) >= 0)
+            View.Percent = qBound(0, (int)(Encoding_Part(Encoding) * 100), 99); // Of the whole operation, as in the status bar. The text says which phase runs
         if (Encoding.Operation.Parts > 1)
         {
             // All the files of the check
-            View.Percent = (int)(Encoding_Part(Encoding) * 100);
             const QString File = tr("File %1 of %2: %3").arg(Encoding.Operation.Part + 1).arg(Encoding.Operation.Parts).arg(QFileInfo(Encoding.Operation.Inputs.value(0)).fileName());
             View.Details = View.Details.isEmpty() ? File : File + QLatin1Char('\n') + View.Details;
         }

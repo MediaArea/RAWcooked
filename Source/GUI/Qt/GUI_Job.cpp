@@ -1312,6 +1312,15 @@ int GUI_Job::private_data::Run_Callback(const std::string& Command, std::string*
         Data->Console.Encoder_IsRunning = true;
         Data->Console.Progress.clear();
     }
+    {
+        // The counters of the analysis are not the ones of the check after the encoder, not known until it reads the Matroska file. Nothing is read after the encoder for the framemd5 file only
+        std::lock_guard<std::mutex> Lock(Data->Core_Mutex);
+        if (Data->Core && !Data->Core->Global.FrameMd5Only())
+        {
+            Data->Core->Global.Progress.Current = 0;
+            Data->Core->Global.Progress.Total = 0;
+        }
+    }
     const int Status = Data->Run(Command, nullptr);
     {
         std::lock_guard<std::mutex> Lock(Console->Mutex);
