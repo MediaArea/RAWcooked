@@ -2409,12 +2409,19 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
 }
 
 //---------------------------------------------------------------------------
+// State of an operation which is complete
+static QString Status_Warnings(const QString& Result, bool HasWarnings)
+{
+    return HasWarnings ? GUI_Main::tr("%1, with warnings").arg(Result) : Result;
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::Report_Finish(const operation& Operation, gui_package&, result Result)
 {
     if (Result == Result_Ok)
     {
         // What the package shows is not changed: the result is the file
-        Report_Status = Status_File(tr("Report written"), Operation.Output);
+        Report_Status = Status_File(Status_Warnings(tr("Report written"), !Done->Messages_Warning.isEmpty()), Operation.Output);
         return;
     }
 
@@ -2448,6 +2455,8 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
             case Result_Canceled    : Text = tr("Encoded, the check was canceled"); break;
             case Result_Failed      : Text = Checked == gui_compressed::Checked_No && Check_IsFull(Operation) ? tr("Encoded, the check failed") : tr("Encoded, with errors after the encoding"); break;
         }
+        if (Result == Result_Ok)
+            Text = Status_Warnings(Text, Package.HasWarnings);
         Package.Encoded_FileName = Operation.Output;
         Package.Encoded_Size = (quint64)QFileInfo(Operation.Output).size();
         Package.Status = Status_File(Text, Operation.Output);
@@ -2550,6 +2559,8 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
     }
     else
         return;
+    if (Result == Result_Ok)
+        Text = Status_Warnings(Text, Package.HasWarnings);
     if (Directories.size() > 1)
         Text = tr("%1 (%2 directories)").arg(Text, QString::number(Directories.size()));
     Package.Status = Directories.isEmpty() ? Text : Status_File(Text, Directories.first());
