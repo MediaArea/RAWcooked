@@ -104,6 +104,8 @@ public:
     // Arguments for the library, for an operation (options only; actions and inputs are added by the caller)
     QStringList                 Arguments(gui_operation Operation) const;
 
+    static QStringList          Arguments_Storable(const QStringList& Arguments); // Without the license key, which is never stored with an operation
+
     // What the arguments of an encoding ask for, free options included
     bool                        Check_IsFull() const;           // Full check after the encoding
     static bool                 Check_IsFull(const QStringList& Arguments); // Same, with the arguments of an encoding

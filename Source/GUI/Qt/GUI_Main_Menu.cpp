@@ -275,11 +275,11 @@ void GUI_Main::Menu_Create()
     connect(Menu_Actions_Command, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Command);
 
     Menu_Actions_Queue_Pause = new QAction(tr("&Pause the queue"), this);
-    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, decodings and checks, the waiting ones do not start meanwhile"));
+    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, decodings, checks and reports, the waiting ones do not start meanwhile"));
     connect(Menu_Actions_Queue_Pause, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Pause);
 
     Menu_Actions_Queue_Cancel = new QAction(tr("Cance&l the queue..."), this);
-    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings, decodings and checks which run and the ones which wait"));
+    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings, decodings, checks and reports which run and the ones which wait"));
     connect(Menu_Actions_Queue_Cancel, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Cancel);
 
     static const struct
@@ -309,8 +309,12 @@ void GUI_Main::Menu_Create()
     }
 
     Menu_Actions_Summary = new QAction(tr("S&ummary of the queue..."), this);
-    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings and checks of the last queue"));
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports of the last queue"));
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
+
+    Menu_Actions_History = new QAction(tr("&History..."), this);
+    Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of all the operations, also the ones of the previous sessions"));
+    connect(Menu_Actions_History, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_History);
 
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
     Menu_Actions->addAction(Menu_Actions_Encode);
@@ -326,6 +330,7 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addAction(Menu_Actions_Queue_Cancel);
     Menu_Actions->addMenu(Menu_Actions_Queue_After);
     Menu_Actions->addAction(Menu_Actions_Summary);
+    Menu_Actions->addAction(Menu_Actions_History);
 
     //Menu Reports, in the order of operation::report
     static const struct
@@ -700,9 +705,7 @@ void GUI_Main::OnMenu_Actions_Analyze()
         return;
 
     //Running
-    Operations_Begin(tr("analyzing"), tr("Analysis finished"));
-    Operations_Add(operation::Analyze, List);
-    Operations_Start();
+    Analyses_Add(List, false);
 }
 
 //---------------------------------------------------------------------------
@@ -734,7 +737,7 @@ void GUI_Main::OnMenu_Reports(int Report)
     const std::vector<size_t> List = Report == operation::Report_FrameMd5 ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed); // FFmpeg computes the checksums: it must be able to read the package
     if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
         return; // A report is about the files of a package
-    const gui_package& Package = Packages[List.front()];
+    const gui_package Package = Packages[List.front()]; // The results of other operations may come while the name is asked
 
     //User interaction: the modified metadata is not in the files, then the file to write (by default next to the package, with the name the library gives it)
     if (!Modified_Lose(List, tr("The report is about the files as they are on the disk, without these modifications."), tr("&Continue")))
@@ -763,9 +766,18 @@ void GUI_Main::OnMenu_Reports(int Report)
     if (FileName.isEmpty() || IsBusy())
         return;
     FileName = QDir::toNativeSeparators(FileName);
+    const size_t Pos = Package_Find(Package.Id);
+    if (Pos >= Packages.size())
+        return;
 
-    // The user accepted that a file having this name is replaced: the library does not ask again
-    if (QFileInfo::exists(FileName) && !QFile::remove(FileName))
+    // The user accepted that a file having this name is replaced: it is when the report starts
+    const QString Refused = Report_Refused(Package, FileName);
+    if (!Refused.isEmpty())
+    {
+        Message_Ask(QMessageBox::Warning, Refused, QString(), QMessageBox::Ok, QMessageBox::Ok);
+        return;
+    }
+    if (QFileInfo::exists(FileName) && !QFile(FileName).open(QIODevice::ReadWrite))
     {
         Message_Ask(QMessageBox::Warning, tr("The file %1 can not be replaced.").arg(FileName), QString(), QMessageBox::Ok, QMessageBox::Ok);
         return;
@@ -775,11 +787,10 @@ void GUI_Main::OnMenu_Reports(int Report)
     operation Operation;
     Operation.Kind = operation::Report;
     Operation.Which = (operation::report)Report;
-    Operation.Package = List.front();
+    Operation.Package = Pos;
     Operation.Output = FileName;
-    Operations_Begin(tr("writing the report"), QString());
-    Operations_Add(Operation);
-    Operations_Start();
+    Operation.Output_IsReplaced = QFileInfo::exists(FileName);
+    Encodings_Add(std::vector<operation>(1, Operation));
 }
 
 //---------------------------------------------------------------------------
@@ -1079,6 +1090,23 @@ bool GUI_Main::Encode_Outputs(operation::kind Kind, std::vector<operation>& List
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Main::FrameMd5_Output(const QStringList& Inputs) const
+{
+    if (!Options.FrameMd5_IsSet())
+        return QString();
+    QString FileName = Options.FrameMd5_FileName();
+    if (FileName.isEmpty())
+    {
+        // As the library names it: after the first input
+        FileName = QDir::toNativeSeparators(Inputs.value(0));
+        while (FileName.size() > 1 && FileName.endsWith(QDir::separator()))
+            FileName.chop(1);
+        FileName += QStringLiteral(".framemd5");
+    }
+    return QDir::toNativeSeparators(FileName);
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo)
 {
     // The encoder replaces its outputs without asking: the user accepted the Matroska file, not this file
@@ -1088,16 +1116,7 @@ bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYe
     QStringList Existing;
     for (const operation& Operation : List)
     {
-        QString FileName = Name;
-        if (FileName.isEmpty())
-        {
-            // As the library names it: after the first input
-            FileName = QDir::toNativeSeparators(Packages[Operation.Package].Inputs.value(0));
-            while (FileName.size() > 1 && FileName.endsWith(QDir::separator()))
-                FileName.chop(1);
-            FileName += QStringLiteral(".framemd5");
-        }
-        FileName = QDir::toNativeSeparators(FileName);
+        const QString FileName = FrameMd5_Output(Packages[Operation.Package].Inputs);
         if (QFileInfo::exists(FileName) && !Existing.contains(FileName))
             Existing += FileName;
     }
@@ -1313,13 +1332,36 @@ QString GUI_Main::Output_Refused(const gui_package& Package, const QString& Outp
                 return tr("The output file can not have the name of a file of the track %1.").arg(Track.Name);
         }
 
-    // The output of an encoding in the background, or a file which is decoded or checked
+    return Output_IsQueued(Key, Cache);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main::Report_Refused(const gui_package& Package, const QString& Output) const
+{
+    // It may be in the directory of the package, but it does not replace one of its files
+    path_cache Cache;
+    const QString Key = Path_Key(Output, false, &Cache);
+    if (!Package.IsDirectory && std::any_of(Package.Inputs.begin(), Package.Inputs.end(), [&](const QString& Input) { return Path_Key(Input, false, &Cache) == Key; }))
+        return tr("The report can not replace a file of the package.");
+    for (const gui_track& Track : Package.Tracks)
+    {
+        const QString First_Key = Path_Key(Track.FileName, false, &Cache);
+        if (Key == First_Key || (Path_Key_Parent(Key) == Path_Key_Parent(First_Key) && Template_Match(QFileInfo(Track.Name).fileName(), QFileInfo(Output).fileName())))
+            return tr("The report can not have the name of a file of the track %1.").arg(Track.Name);
+    }
+    return Output_IsQueued(Key, Cache);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main::Output_IsQueued(const QString& Key, path_cache& Cache) const
+{
+    // The output of an encoding or of a report in the background, or a file which is decoded or checked
     for (const encoding& Encoding : Encodings)
     {
-        if (Encoding.Operation.Kind == operation::Encode)
+        if (Encoding.IsFromFiles())
         {
             if (Path_Key(Encoding.Operation.Output, false, &Cache) == Key)
-                return tr("The output file is the one of an encoding which is not finished.");
+                return Encoding.IsReport() ? tr("The output file is the one of a report which is not finished.") : tr("The output file is the one of an encoding which is not finished.");
             continue;
         }
         const size_t Pos = Package_Find(Encoding.Id);

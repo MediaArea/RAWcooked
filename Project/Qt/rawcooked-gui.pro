@@ -106,6 +106,7 @@ INCLUDEPATH += \
 HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_About.h \
     $$PWD/../../Source/GUI/Qt/GUI_Help.h \
+    $$PWD/../../Source/GUI/Qt/GUI_History.h \
     $$PWD/../../Source/GUI/Qt/GUI_Job.h \
     $$PWD/../../Source/GUI/Qt/GUI_License.h \
     $$PWD/../../Source/GUI/Qt/GUI_Main.h \
@@ -212,9 +213,11 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/App.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_About.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Help.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_History.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Job.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_License.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Main_Analyses.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Files.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Encodings.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Menu.cpp \

@@ -131,7 +131,7 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Up->setEnabled(View.CanUp);
     Down->setVisible(CanMove);
     Down->setEnabled(View.CanDown);
-    Pause->setVisible(!View.IsQueued && !View.IsSave); // A save is not paused: it has files open
+    Pause->setVisible(!View.IsQueued && !View.IsSave && !View.IsAnalysis); // A save is not paused: it has files open
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
     Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume") : GUI_Main_Files::tr("Pause"));
@@ -765,7 +765,7 @@ bool GUI_Main_Files::Filter_Match(size_t Pos) const
     switch (Filter_State->currentIndex())
     {
         case State_ToEncode     : if (IsRunning || !GUI_Main::IsEncodable(Package) || !Package.Encoded_FileName.isEmpty()) return false; break;
-        case State_Queue        : if (!IsRunning) return false; break;
+        case State_Queue        : if (!IsRunning && !Main->IsAnalyzing(Pos)) return false; break;
         case State_Encoded      : if (IsRunning || Package.Encoded_FileName.isEmpty()) return false; break;
         case State_Errors       : if (!Package.IsError && !Package.IsNotEncodable) return false; break;
         case State_Warnings     : if (!Package.HasWarnings) return false; break;
@@ -865,7 +865,7 @@ void GUI_Main_Files::Sort(std::vector<size_t>& List) const
                                       Key.IsKnown = Key.Number > 0;
                                       break;
             default                 : // What needs the user first
-                                      Key.Number = Package.IsError || Package.IsNotEncodable ? 0 : (Package.HasWarnings ? 1 : (Package.IsModified() ? 2 : (Main->IsEncoding(Pos) || Main->IsSaving(Pos) ? 3 : 4)));
+                                      Key.Number = Package.IsError || Package.IsNotEncodable ? 0 : (Package.HasWarnings ? 1 : (Package.IsModified() ? 2 : (Main->IsEncoding(Pos) || Main->IsSaving(Pos) || Main->IsAnalyzing(Pos) ? 3 : 4)));
                                       Key.Text = Package.Status;
         }
         Keys.push_back(Key);

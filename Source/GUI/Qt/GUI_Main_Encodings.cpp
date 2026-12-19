@@ -10,6 +10,7 @@
 #include "GUI/Qt/GUI_Worker.h"
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
+#include "GUI/Qt/GUI_Main_Output_Log.h"
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -68,7 +69,7 @@ bool GUI_Main::IsSaving(size_t Package) const
 //---------------------------------------------------------------------------
 std::vector<size_t> GUI_Main::Idle(std::vector<size_t> List) const
 {
-    List.erase(std::remove_if(List.begin(), List.end(), [this](size_t Pos) { return IsEncoding(Pos) || IsSaving(Pos); }), List.end());
+    List.erase(std::remove_if(List.begin(), List.end(), [this](size_t Pos) { return IsEncoding(Pos) || IsSaving(Pos) || IsAnalyzing(Pos); }), List.end());
     return List;
 }
 
@@ -76,7 +77,8 @@ std::vector<size_t> GUI_Main::Idle(std::vector<size_t> List) const
 void GUI_Main::Workers_Timer()
 {
     const bool IsRunning = std::any_of(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return Encoding.Worker != nullptr; })
-                        || std::any_of(Saves.begin(), Saves.end(), [](const save& Save) { return Save.Worker != nullptr; });
+                        || std::any_of(Saves.begin(), Saves.end(), [](const save& Save) { return Save.Worker != nullptr; })
+                        || std::any_of(Analyses.begin(), Analyses.end(), [](const analysis& Analysis) { return Analysis.Worker != nullptr; });
     if (!IsRunning && !Space_IsHeld) // Held: the free space is read
         Encodings_Timer->stop();
     else if (!Encodings_Timer->isActive())
@@ -123,6 +125,7 @@ bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileNam
 
     const QString Question = tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText);
     const QPointer<QMessageBox> Box = Worker_Overwrite_Box(About, Question, CanApplyToAll);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + About);
     const QMessageBox::StandardButton Answer = (QMessageBox::StandardButton)Box->exec();
     const QAbstractButton* Button = Box ? Box->button(Answer) : nullptr;
     Log_Text = Question + QLatin1Char(' ') + (Button ? Button_Text(Button) : tr("No"));
@@ -162,6 +165,7 @@ QMessageBox* GUI_Main::Worker_Question_Box(const QString& About, const QString& 
 bool GUI_Main::Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text, QString& Log_Text)
 {
     const QPointer<QMessageBox> Box = Worker_Question_Box(About, Text, Warnings_Text);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + About);
     Box->exec();
     const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes);
     const QAbstractButton* Button = Box ? Box->button(IsYes ? QMessageBox::Yes : QMessageBox::No) : nullptr;
@@ -189,7 +193,7 @@ void GUI_Main::Encodings_Add(const std::vector<operation>& List)
     volume_cache Volumes;
     for (const operation& Operation : List)
     {
-        if (Operation.Package >= Packages.size() || IsEncoding(Operation.Package))
+        if (Operation.Package >= Packages.size() || IsEncoding(Operation.Package) || IsAnalyzing(Operation.Package))
             continue;
         encoding Encoding;
         Encoding.Operation = Operation;
@@ -236,7 +240,7 @@ void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
         Encoding.Size = Package.FileSize();
         Encoding.Directories.clear();
         path_cache Cache;
-        if (Encoding.Operation.Kind == operation::Encode)
+        if (Encoding.IsFromFiles())
         {
             for (const QString& Input : Package.Inputs)
                 for (QString Key = Package.IsDirectory ? Path_Key(Input, true, &Cache) : Path_Key_Parent(Path_Key(Input, false, &Cache)); !Key.isEmpty() && !Encoding.Directories.contains(Key); Key = Path_Key_Parent(Key))
@@ -264,11 +268,12 @@ void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
             for (const QString& Directory : Directories)
                 Encoding.Directories << Path_Key(Directory, true, &Cache);
         }
-        Queue_Forget(Package, Encoding.Operation.Kind); // Not twice
+        Queue_Forget(Package, Encoding.Operation); // Not twice
         Encodings.push_back(Encoding);
         Added.Add(Encoding.Operation.Kind);
     }
 
+    Analyses_Start(); // Without the ones of these packages
     Encodings_Start();
     for (const encoding& Encoding : Encodings)
         if (!Encoding.Worker)
@@ -289,19 +294,21 @@ void GUI_Main::Encodings_Start()
     if (Close_Requested)
         return; // Nothing new while the window waits for the end of the queue
 
-    size_t Running = (size_t)std::count_if(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return Encoding.Worker != nullptr; });
-    const size_t Max = Queue_IsHeld ? 0 : Encodings_Max();
-    if (!Running)
+    // The reports are beside the other operations, one at a time
+    size_t Running[2] = {};
+    for (const encoding& Encoding : Encodings)
+        if (Encoding.Worker)
+            Running[Encoding.IsReport()]++;
+    const size_t Max[2] = { Queue_IsHeld ? 0 : Encodings_Max(), (size_t)(Queue_IsHeld ? 0 : 1) };
+    if (!Running[0] && !Running[1])
         Queue_Clock.start();
     for (encoding& Encoding : Encodings)
     {
-        if (Running >= Max)
-            break;
-        if (Encoding.Worker || Encoding_IsBlocked(Encoding))
+        if (Encoding.Worker || Running[Encoding.IsReport()] >= Max[Encoding.IsReport()] || Encoding_IsBlocked(Encoding))
             continue;
         Encoding_Start(Encoding);
         if (Encoding.Worker)
-            Running++;
+            Running[Encoding.IsReport()]++;
     }
 
     Workers_Timer();
@@ -313,7 +320,7 @@ void GUI_Main::Encodings_Start()
 //---------------------------------------------------------------------------
 bool GUI_Main::Encoding_IsBlocked(const encoding& Encoding) const
 {
-    // 2 decodings may have files with the same names for the same directory, and the files of a decoding in progress can not be encoded nor be the original files of a check
+    // 2 decodings may have files with the same names for the same directory, and the files of a decoding in progress can not be encoded, be in a report nor be the original files of a check
     const auto IsDecode = [](const encoding& Item) { return Item.Operation.Kind == operation::Decode; };
     return std::any_of(Encodings.begin(), Encodings.end(), [&](const encoding& Other)
     {
@@ -332,7 +339,9 @@ void GUI_Main::Encoding_Start(encoding& Encoding)
     operation& Operation = Encoding.Operation;
     Operation.Package = Pos;
     QStringList Arguments = Encoding.Arguments;
-    if (Operation.Kind == operation::Encode)
+    if (Encoding.IsReport() && Operation.Output_IsReplaced)
+        QFile::remove(Operation.Output); // If it can not be, the operation asks
+    if (Encoding.IsFromFiles())
     {
         // What the run changes in a file which has the name of the output
         const QFileInfo Info(Operation.Output);
@@ -352,7 +361,8 @@ void GUI_Main::Encoding_Start(encoding& Encoding)
     // Process
     GUI_Worker* Worker = new GUI_Worker(this);
     Worker->Arguments = Arguments;
-    Worker->Overwrite = Operation.Kind == operation::Encode; // Accepted by the user when the output file was chosen, or when the encoding was proposed again
+    Worker->AnalyzeOnly = Encoding.IsReport() && Operation.Which != operation::Report_FrameMd5; // Nothing but the report is written; the checksums are computed by FFmpeg after the analysis
+    Worker->Overwrite = Operation.Kind == operation::Encode || (Encoding.IsReport() && !Worker->AnalyzeOnly && Operation.Output_IsReplaced); // Accepted by the user when the output file was chosen, or when the operation was proposed again
     const quint64 Id = Encoding.Id;
     const auto About = [this, Id](bool IsFile) -> QString
     {
@@ -419,12 +429,7 @@ void GUI_Main::Encodings_CancelAll()
             ++Encoding;
             continue;
         }
-        const size_t Pos = Package_Find(Encoding->Id);
-        if (Pos < Packages.size())
-        {
-            Packages[Pos].Status = Operation_Canceled(Encoding->Operation.Kind);
-            Packages[Pos].IsError = false;
-        }
+        Encoding_Removed(*Encoding);
         Encoding = Encodings.erase(Encoding);
     }
     for (encoding& Encoding : Encodings)
@@ -438,6 +443,25 @@ void GUI_Main::Encodings_CancelAll()
     Queue_Update();
     Files->Refresh();
     Menu_Update();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Encoding_Removed(const encoding& Encoding)
+{
+    const size_t Pos = Package_Find(Encoding.Id);
+    if (Pos >= Packages.size())
+        return;
+
+    // In the summary: it can be put again in the queue from there
+    gui_summary_item Item = Summary_Item(Encoding, Packages[Pos]);
+    Item.Result = gui_summary_item::Result_Canceled;
+    Item.Status = Operation_Canceled(Encoding.Operation.Kind);
+    Item.Start = QDateTime();
+    Summary.push_back(Item);
+    if (Encoding.IsReport())
+        return; // A report does not change what the package shows
+    Packages[Pos].Status = Item.Status;
+    Packages[Pos].IsError = false;
 }
 
 //---------------------------------------------------------------------------
@@ -478,7 +502,10 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     auto Encoding = Find();
     if (Encoding == Encodings.end())
     {
-        Save_Cancel(Id);
+        if (std::any_of(Saves.begin(), Saves.end(), [Id](const save& Save) { return Save.Id == Id; }))
+            Save_Cancel(Id);
+        else
+            Analysis_Cancel(Id);
         return;
     }
     const size_t Pos = Package_Find(Id);
@@ -487,13 +514,10 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     const operation::kind Kind = Encoding->Operation.Kind;
     if (!Encoding->Worker)
     {
+        Encoding_Removed(*Encoding);
         Encodings.erase(Encoding);
         if (Pos < Packages.size())
-        {
-            Packages[Pos].Status = Operation_Canceled(Kind);
-            Packages[Pos].IsError = false;
-            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
-        }
+            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Operation_Canceled(Kind)));
         if (Encodings.empty())
             Queue_End(true);
         Queue_Save();
@@ -511,6 +535,7 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     {
         case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Informative = tr("The files already decoded stay."); Accept = tr("&Cancel the decoding"); break;
         case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
+        case operation::Report  : Text = tr("Cancel the report about %1?"); Accept = tr("&Cancel the report"); break;
         default                 : Text = tr("Cancel the encoding of %1?"); Accept = tr("&Cancel the encoding"); break;
     }
     if (Message_Ask(QMessageBox::Question, Text.arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), Informative,
@@ -578,20 +603,22 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         }
         return true;
     }
-    size_t Queued_Pos = 0;
+    size_t Queued[2] = {}; // The reports have their own order
     for (const encoding& Encoding : Encodings)
     {
+        const bool IsReport = Encoding.IsReport();
         if (!Encoding.Worker)
-            Queued_Pos++;
+            Queued[IsReport]++;
         if (Encoding.Id != Id)
             continue;
 
         View = encoding_view();
+        const size_t Queued_Pos = Queued[IsReport];
         if (!Encoding.Worker)
         {
             View.IsQueued = true;
             View.CanUp = Queued_Pos > 1;
-            View.CanDown = std::any_of(&Encoding + 1, Encodings.data() + Encodings.size(), [](const encoding& Next) { return !Next.Worker; });
+            View.CanDown = std::any_of(&Encoding + 1, Encodings.data() + Encodings.size(), [IsReport](const encoding& Next) { return !Next.Worker && Next.IsReport() == IsReport; });
             View.Text = Queue_IsHeld ? tr("Paused (%1 in the queue)").arg(Queued_Pos) : tr("Waiting (%1 in the queue)").arg(Queued_Pos);
             return true;
         }
@@ -600,7 +627,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         Worker->Progress(Current, Total, View.Details);
         const double Part = Encoding_Phase_Part(Encoding);
         if (Part >= 0)
-            View.Percent = (int)(Part * 100);
+            View.Percent = (int)((IsReport ? Encoding_Part(Encoding) : Part) * 100); // A report may have 2 parts, shown as one
         if (Encoding.Operation.Parts > 1)
         {
             // All the files of the check
@@ -622,11 +649,35 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
             }
             if (Encoding.Operation.Parts > 1)
                 View.Text = tr("Checking");
+            if (IsReport)
+                View.Text = tr("Report");
             if (View.Percent >= 0)
                 View.Text = tr("%1 %2%").arg(View.Text).arg(View.Percent);
             if (View.IsPaused)
                 View.Text = tr("Paused, %1").arg(View.Text.at(0).toLower() + View.Text.mid(1));
         }
+        return true;
+    }
+    for (const analysis& Analysis : Analyses)
+    {
+        if (Analysis.Id != Id)
+            continue;
+        if (!Analysis.Worker && Analysis.Operation.IsAutomatic)
+            return false; // Any other action comes first
+        View = encoding_view();
+        View.IsAnalysis = true;
+        if (!Analysis.Worker)
+        {
+            View.IsQueued = true;
+            View.Text = tr("Waiting");
+            return true;
+        }
+        quint64 Current, Total;
+        Analysis.Worker->Progress(Current, Total, View.Details);
+        if (Total)
+            View.Percent = Current >= Total ? 100 : (int)((double)Current / (double)Total * 100);
+        View.IsCanceling = Analysis.IsCanceled;
+        View.Text = View.IsCanceling ? tr("Canceling...") : (View.Percent >= 0 ? tr("%1 %2%").arg(tr("Analyzing")).arg(View.Percent) : tr("Analyzing"));
         return true;
     }
     return false;
@@ -642,6 +693,9 @@ void GUI_Main::OnEncodings_Timer()
     for (save& Save : Saves)
         if (Save.Worker)
             Save.Log += Save.Worker->Log_Take();
+    for (analysis& Analysis : Analyses)
+        if (Analysis.Worker)
+            Analysis.Log += Analysis.Worker->Log_Take();
 
     // A canceled save which does not end: the window says what it waits for and, when it is closing, offers what can be done
     if (!Saves.empty() && Saves.front().Worker)
@@ -668,6 +722,8 @@ void GUI_Main::OnEncodings_Timer()
     }
     Space_Check();
     Files->Encodings_Update();
+    if (!Analyses.empty() && Views->currentWidget() == Metadata)
+        Metadata->Help_Update(); // Progress of the analysis for this view
     if (!Encodings.empty())
         Queue_Update();
 }
@@ -758,7 +814,7 @@ void GUI_Main::Save_Stop_Ask(quint64 Id, bool IsAuto)
 }
 
 //***************************************************************************
-// End of an encoding, of a decoding or of a check
+// End of an encoding, of a decoding, of a check or of a report
 //***************************************************************************
 
 //---------------------------------------------------------------------------
@@ -780,7 +836,7 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
     QString Text = Encoding.Log + Worker->Log_Take();
     if (IsCanceled)
         Text += tr("Canceled by the user") + QLatin1Char('\n');
-    const int Log_Mark = Log_Block(Text);
+    const int Log_Mark = Log_Block(Text); // Before what the results say
 
     // Results in the package, as for an operation of the window, and in the summary
     const size_t Pos = Package_Find(Encoding.Id);
@@ -818,16 +874,22 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         }
         else
         {
+            const bool IsDone = !IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode);
+            if (IsDone)
+                Queue_Forget(Packages[Pos], Encoding.Operation); // Finished before its cancellation. Before its result, which may be a failure (e.g. the check after the encoding)
             Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
             Summary.back().Log_Mark = Log_Mark;
-            const bool IsEncoded = Kind == operation::Encode && Done->IsEncoded;
-            if (!IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode))
-                Queue_Forget(Packages[Pos], Kind); // Finished before its cancellation
-            else if (IsEncoded)
+            History_Add(Summary.back());
+            const auto IsFailed = [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; };
+            if (!Encodings.empty() && !Close_Requested && IsFailed(Summary.back()) && std::count_if(Summary.begin(), Summary.end(), IsFailed) == 1)
+                Notify(tr("%1: %2").arg(Summary.back().Name, Summary.back().Status) + QLatin1Char('\n') + tr("The queue goes on."), true); // The first one only, then at the end of the queue
+            if (!IsDone && Kind == operation::Encode && Done->IsEncoded)
                 for (queue_item& Kept : Queue_Kept)
                     if (Kept.Id == Encoding.Id)
                         Kept.Json.insert(QStringLiteral("IsEncoded"), true); // Only its check was canceled
-            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
+            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Encoding.IsReport() ? Report_Status : Packages[Pos].Status));
+            if (Encoding.IsReport())
+                Log->Add(Report_Status + QLatin1Char('\n'));
         }
         Done = nullptr;
     }
@@ -896,6 +958,8 @@ void GUI_Main::Saves_Start()
             Worker->Ask_Later = [this, Id](bool IsOverwrite, const QString& Text, const QString& ExtraText, bool CanApplyToAll, const GUI_Worker::answer& Answer) { Save_Ask(Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer); }; // No question of a save is modal
             connect(Worker, &GUI_Worker::Finished, this, [this, Worker]() { Save_Finished(Worker); });
             Save.Worker = Worker;
+            if (!Save.Start.isValid())
+                Save.Start = QDateTime::currentDateTime();
             Save.Refused = false;
             Save.Messages = 0;
             Save.Silent = 0;
@@ -1063,6 +1127,7 @@ void GUI_Main::Save_End()
         Saves_Failed++;
 
     // Result: it stays in the status bar. The warnings of the edits are with the messages of the analysis which followed
+    QString Saved_Text;
     const size_t Pos = Package_Find(Save.Id);
     if (Pos < Packages.size())
     {
@@ -1097,7 +1162,21 @@ void GUI_Main::Save_End()
         }
         else
             Result = Save.Warnings.isEmpty() ? tr("Metadata saved") : tr("Metadata saved, with warnings");
-        Status_Set(tr("%1: %2").arg(Package.Name(), Result));
+        Saved_Text = tr("%1: %2").arg(Package.Name(), Result);
+        Status_Set(Saved_Text);
+
+        gui_summary_item Item;
+        Item.Kind = gui_summary_item::Kind_Save;
+        Item.Name = Package.Name();
+        Item.Input = Package.Inputs.value(0);
+        Item.Result = Save.IsCanceled || (Save.Edits_Canceled && !Save.Edits_Failed) ? gui_summary_item::Result_Canceled : (Save.IsFailed ? gui_summary_item::Result_Failed : gui_summary_item::Result_Ok);
+        Item.Status = Result;
+        Item.Details = (Save.Changes + (Save.Error.isEmpty() ? QString() : Save.Error + QLatin1Char('\n')) + Save.Warnings.join(QLatin1Char('\n'))).trimmed();
+        Item.Original_Size = Package.FileSize();
+        Item.Start = Save.Start;
+        Item.End = QDateTime::currentDateTime();
+        Item.Duration = Item.Start.msecsTo(Item.End);
+        History_Add(Item);
     }
     Files->Refresh();
     Metadata_IsOutdated = true; // Not filled again from here: a value may be being typed
@@ -1116,7 +1195,10 @@ void GUI_Main::Save_End()
             }
             return;
         }
-        QApplication::alert(this); // The user may be in another window
+        if (Saves_Count > 1)
+            Notify(Saves_Failed ? tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count) : tr("%1 saves of metadata finished").arg(Saves_Count), Saves_Failed != 0);
+        else
+            Notify(Saved_Text, Saves_Failed != 0);
         Saves_Pending = true;
     }
     QMetaObject::invokeMethod(this, [this]() { Saves_After(); }, Qt::QueuedConnection); // Not from the end of a process
@@ -1203,7 +1285,9 @@ void GUI_Main::Saves_After()
             if (Pos < Packages.size())
                 Saved.push_back(Pos);
         }
-        if ((Saved_Window || !Saved.empty()) && !Errors && !Canceled && !Modified_Count(Saved) && !IsBusy())
+        std::vector<size_t> Asked = Saved;
+        Asked.erase(std::remove_if(Asked.begin(), Asked.end(), [this](size_t Pos) { return IsDiscarded(Pos); }), Asked.end()); // Their modified fields are not kept
+        if ((Saved_Window || !Saved.empty()) && !Errors && !Canceled && !Modified_Count(Asked) && !IsBusy())
         {
             if (Saved_Window)
             {

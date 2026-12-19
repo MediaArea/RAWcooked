@@ -139,10 +139,29 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "Count of encodings, decodings and checks which run at the same time, in the background: the other ones wait in a queue. "
         "Each one runs in a process of its own, and uses all the threads of the processor by default. "
-        "By default they run one after the other."),
+        "By default they run one after the other. "
+        "The reports and the analyses do not wait for them, they run one at a time beside them."),
         gui_option::Type_Number,
         "%1",
         "", 0, Empty_Default, // Not an option of the library
+    },
+    {
+        "Notifications", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Notifications of the system"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "When another program is used, a notification of the system says that the queue has finished, that an operation failed, "
+        "that the queue is paused because a disk is nearly full or that an operation waits for an answer."),
+        gui_option::Type_Bool,
+        "|",
+        "1", 0, nullptr, // Not an option of the library
+    },
+    {
+        "History", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "History of the operations"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the settings. "
+        "Actions > History shows them."),
+        gui_option::Type_Bool,
+        "|",
+        "1", 0, nullptr, // Not an option of the library
     },
     {
         "Quiet", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Less information (--quiet)"),
@@ -1100,6 +1119,30 @@ QStringList GUI_Options::Arguments(gui_operation Operation) const
 //***************************************************************************
 // What the arguments of an encoding ask for
 //***************************************************************************
+
+//---------------------------------------------------------------------------
+QStringList GUI_Options::Arguments_Storable(const QStringList& Arguments)
+{
+    static const QStringList Names = { QStringLiteral("license"), QStringLiteral("licence"), QStringLiteral("store-license"), QStringLiteral("store-licence") };
+    QStringList Result;
+    for (int i = 0; i < Arguments.size(); i++)
+    {
+        QString Name = Arguments[i];
+        if (Name.startsWith(QLatin1Char('-')))
+        {
+            while (Name.startsWith(QLatin1Char('-')))
+                Name.remove(0, 1);
+            if (Names.contains(Name.section(QLatin1Char('='), 0, 0), Qt::CaseInsensitive))
+            {
+                if (!Name.contains(QLatin1Char('=')))
+                    i++; // The key
+                continue;
+            }
+        }
+        Result << Arguments[i];
+    }
+    return Result;
+}
 
 //---------------------------------------------------------------------------
 bool GUI_Options::Check_IsFull() const

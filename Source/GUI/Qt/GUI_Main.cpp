@@ -382,6 +382,9 @@ GUI_Main::GUI_Main()
     Saves_Timer = new QTimer(this);
     Saves_Timer->setSingleShot(true);
     connect(Saves_Timer, &QTimer::timeout, this, [this]() { Saves_After(); });
+    Analyses_Timer = new QTimer(this);
+    Analyses_Timer->setSingleShot(true);
+    connect(Analyses_Timer, &QTimer::timeout, this, [this]() { Analyses_After(); Analyses_End(); });
     Queue_Timer = new QTimer(this);
     Queue_Timer->setSingleShot(true);
     connect(Queue_Timer, &QTimer::timeout, this, [this]() { Queue_End_Show(); });
@@ -463,7 +466,12 @@ void GUI_Main::View_Refresh(view View_New)
                                   Menu_View_Files->setChecked(true);
         }
         if (View_New != View_Metadata)
-            Metadata_Analyzed.clear(); // Shown again later: a package which is still not read in full is analyzed again
+        {
+            // Shown again later: a package which is still not read in full is analyzed again. The analysis which runs goes on, the waiting ones are not needed now
+            Metadata_Analyzed.clear();
+            Analyses.erase(std::remove_if(Analyses.begin(), Analyses.end(), [](const analysis& Analysis) { return Analysis.Operation.IsAutomatic && !Analysis.Worker; }), Analyses.end());
+            QMetaObject::invokeMethod(this, [this]() { Analyses_End(); }, Qt::QueuedConnection);
+        }
         else if (!IsMetadata)
             Metadata_Analyze();
         return;
@@ -484,9 +492,11 @@ void GUI_Main::Metadata_Analyze()
 {
     // The rule violations need all the files: once per package while the view is shown, no new run after a failure or a cancellation.
     // Not the packages being encoded or saved nor the ones with modified fields, which Analyze again skips or asks about: the view says it
-    Metadata->Help_Update();
-    if (IsBusy() || Views->currentWidget() != Metadata || After_Box) // The progress would be over the countdown of the end of the queue
+    if (Views->currentWidget() != Metadata || Close_Requested)
+    {
+        Metadata->Help_Update();
         return;
+    }
     std::vector<size_t> List;
     for (const size_t Pos : Idle(All()))
     {
@@ -497,19 +507,9 @@ void GUI_Main::Metadata_Analyze()
         Metadata_Analyzed.insert(Package.Id);
         List.push_back(Pos);
     }
-    if (List.empty())
-        return;
-    Operations_Begin(tr("analyzing all the files"), tr("Analysis of all the files finished"));
-    operation Operation;
-    Operation.Kind = operation::Analyze;
-    Operation.IsAutomatic = true;
-    for (const size_t Pos : List)
-    {
-        Operation.Package = Pos;
-        Operations_Add(Operation);
-    }
-    Operations_Status_Keep = true; // Not an action of the user: what the status bar says (e.g. the result of a save) stays
-    Operations_Start();
+    if (!List.empty())
+        Analyses_Add(List, true);
+    Metadata->Help_Update();
 }
 
 //---------------------------------------------------------------------------
@@ -521,7 +521,9 @@ void GUI_Main::OnMetadata_Modified()
     else
         Files_IsOutdated = true;
 
+    Analyses_Start(); // Without the one of this package: the new values come first
     Menu_Update();
+    QMetaObject::invokeMethod(this, [this]() { Metadata_Analyze(); }, Qt::QueuedConnection); // If the modification was reverted
 }
 
 //***************************************************************************
@@ -532,6 +534,7 @@ void GUI_Main::OnMetadata_Modified()
 void GUI_Main::Status_Set(const QString& Text, quint64 Package)
 {
     Status_Package = Package;
+    Status_Note.clear();
     Status_Result->setText(Text);
     Status_Result->setToolTip(Text.isEmpty() ? QString() : QStringLiteral("<span>") + Text.toHtmlEscaped() + QStringLiteral("</span>")); // The whole text, on several lines if it is long
     Status_Update();
@@ -603,6 +606,7 @@ void GUI_Main::OnCommitDataRequest(QSessionManager& Manager)
     {
         Close_Requested = true;
         Operations_Cancel();
+        Analyses_Drop();
         Queue_Keep();
         Encodings_CancelAll();
         Saves_CancelAll();
@@ -755,6 +759,7 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         {
             Close_Requested = true;
             Operations_Cancel();
+            Analyses_Drop();
             if (IsKept)
                 Queue_Keep();
             Encodings_CancelAll();
@@ -767,8 +772,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         return;
     }
 
-    // The summary asks for the name of a file: its window is not removed under this question
-    if (Summary_Window && Summary_Window->IsAsking())
+    // The summary or the history asks something (e.g. the name of a file): its window is not removed under this question
+    if ((Summary_Window && Summary_Window->IsAsking()) || (History_Window && History_Window->IsAsking()))
     {
         Event->ignore();
         QTimer::singleShot(500, this, &QWidget::close);
@@ -779,11 +784,17 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
     if (!Action_Begin() || !Close(All(), true))
     {
         Event->ignore();
+        QMetaObject::invokeMethod(this, [this]() { Analyses_End(); Metadata_Analyze(); }, Qt::QueuedConnection); // The analyses may have been stopped for this close
         return;
     }
+    Analyses_Drop(); // Nothing is lost
+    Analyses_Count = 0; // No message after the end of the window
+    Analyses_Errors = 0;
     View_Refresh();
     if (Summary_Window)
         delete Summary_Window; // The program ends with the last window
+    if (History_Window)
+        delete History_Window;
     Event->accept();
 }
 
@@ -1063,39 +1074,42 @@ void GUI_Main::Menu_Update()
         Modified += Package.Modified_Count();
     const size_t Saveable = Modified_Count(Idle(All())); // Not the fields of the packages being saved or encoded
     Menu_File_Save_All->setText(Saveable ? tr("&Save modified metadata (%1)").arg(Saveable) : tr("&Save modified metadata"));
-    Menu_Enable(Menu_File_Save_All, !Busy && Saveable != 0, Busy ? Running : (Modified ? (Saves.empty() ? tr("The packages with modified metadata are being encoded") : tr("The modified metadata is being saved"))
+    Menu_Enable(Menu_File_Save_All, !Busy && Saveable != 0, Busy ? Running : (Modified ? (Saves.empty() ? tr("The packages with modified metadata are in the queue") : tr("The modified metadata is being saved"))
                                                                                        : tr("No modified metadata to save (values are edited in the Metadata view)")));
 
     // Actions
     const std::vector<size_t> Uncompressed = Selection_Encode();
     const bool HasCompressed = !Selection_Decode().empty();
     const std::vector<size_t> Concerned = Selected(true);
-    const bool IsQueued = !HasCompressed && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return IsDecodable(Packages[Pos]) && (IsEncoding(Pos) || IsSaving(Pos)); });
-    const QString NoEncode = Busy || Packages.empty() ? Nothing : (List.empty() ? tr("No package to encode") : tr("No package to encode in the selection"));
-    const QString NoMatroska = Busy || Packages.empty() ? Nothing : IsQueued ? tr("The Matroska file is in the queue or is being saved") : (List.empty() ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked in the selection"));
+    const bool CanAnalyze = !Idle(Concerned).empty();
+    const bool IsTaken = !Concerned.empty() && !CanAnalyze;
+    const QString Taken = Concerned.size() == 1 ? tr("The package is in the queue, or it is being saved or analyzed") : tr("The packages are in the queue, or they are being saved or analyzed");
+    const bool IsQueued = !HasCompressed && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return IsDecodable(Packages[Pos]) && IsBusy(Pos); });
+    const QString NoEncode = Busy || Packages.empty() ? Nothing : IsTaken ? Taken : (List.empty() ? tr("No package to encode") : tr("No package to encode in the selection"));
+    const QString NoMatroska = Busy || Packages.empty() ? Nothing : IsTaken ? Taken : IsQueued ? tr("The Matroska file is in the queue, or it is being saved or analyzed") : (List.empty() ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked in the selection"));
     Menu_Enable(Menu_Actions_Encode, !Busy && !Uncompressed.empty(), NoEncode);
     Menu_Enable(Menu_Actions_Decode, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Decode_To, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Check, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Check_Originals, !Busy && HasCompressed, NoMatroska);
-    Menu_Enable(Menu_Actions_Analyze, !Busy && !Packages.empty(), Nothing);
+    Menu_Enable(Menu_Actions_Analyze, !Busy && CanAnalyze, Busy || Packages.empty() ? Nothing : IsTaken ? Taken : tr("The filter hides all the packages"));
     Menu_Enable(Menu_Actions_Command, !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? tr("Select one package: the FFmpeg command is the one of a package") : NoEncode);
 
     // Queue
-    const QString NoQueue = tr("The queue is empty: no encoding, decoding or check runs or waits");
+    const QString NoQueue = tr("The queue is empty: no encoding, decoding, check or report runs or waits");
     Menu_Actions_Queue_Pause->setText(Queue_IsPaused() ? tr("&Resume the queue") : tr("&Pause the queue"));
     Menu_Enable(Menu_Actions_Queue_Pause, !Encodings.empty(), NoQueue);
     Menu_Enable(Menu_Actions_Queue_Cancel, !Encodings.empty(), NoQueue);
     for (size_t i = 0; i < Menu_Actions_Queue_After_List.size(); i++)
         Menu_Actions_Queue_After_List[i]->setChecked(i == (size_t)After);
-    Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding, decoding or check has ended"));
+    Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding, decoding, check or report has ended"));
 
     // View
     Menu_Enable(Menu_View_Filter, !Packages.empty(), Nothing);
 
     // Reports: a file about the files of a package
     const std::vector<size_t> Analyzable = Selection(gui_package::Kind_Uncompressed);
-    const QString NoReport = Busy || Packages.empty() ? Nothing : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
+    const QString NoReport = Busy || Packages.empty() ? Nothing : IsTaken ? Taken : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
     for (size_t i = 0; i < Menu_Reports_List.size(); i++)
     {
         if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && Uncompressed.empty())
@@ -1276,8 +1290,9 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
     if (IsBusy())
         return false;
 
-    // Not the packages in the queue or being saved: they stay until the end of their operation
-    const std::vector<size_t> List = Idle(List_All);
+    // Not the packages in the queue or being saved: they stay until the end of their operation. An analysis is stopped
+    std::vector<size_t> List = List_All;
+    List.erase(std::remove_if(List.begin(), List.end(), [this](size_t Pos) { return IsEncoding(Pos) || IsSaving(Pos); }), List.end());
     if (List.size() != List_All.size())
     {
         const bool HasSaves = std::any_of(List_All.begin(), List_All.end(), [this](size_t Pos) { return IsSaving(Pos); });
@@ -1296,7 +1311,7 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
     size_t Modified = 0;
     QString Name;
     for (const size_t Pos : List)
-        if (Pos < Packages.size() && Packages[Pos].IsModified())
+        if (Pos < Packages.size() && Packages[Pos].IsModified() && !IsDiscarded(Pos)) // Else the user already accepted to lose them
         {
             Modified++;
             Name = Packages[Pos].Name();
@@ -1323,6 +1338,8 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
                                                   Status_Set(List.size() == 1 ? tr("Save started, %1 is closed when its metadata is saved").arg(Name) : tr("Save started, the packages are closed when their metadata is saved"));
                                               Title_Update();
                                           }
+                                          else if (std::any_of(List.begin(), List.end(), [this](size_t Pos) { return Pos < Packages.size() && Packages[Pos].IsModified() && IsAnalyzing(Pos); }))
+                                              Status_Set(tr("Not saved, the analysis is still being canceled: try again"));
                                           return false;
             case QMessageBox::Discard   : break;
             default                     : return false;
@@ -1344,6 +1361,7 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
     for (auto Pos = Sorted.rbegin(); Pos != Sorted.rend(); ++Pos)
         if (*Pos < Packages.size())
             Packages.erase(Packages.begin() + (std::vector<gui_package>::difference_type)*Pos);
+    Analyses_Start(); // Without the ones of these packages
     return true;
 }
 
@@ -1384,7 +1402,16 @@ void GUI_Main::Save(const std::vector<size_t>& List)
             if (Packages[Pos].Tracks[Operation.Track].IsModified())
             {
                 Item.Next.push_back(Operation);
-                Item.Files_Total += Packages[Pos].Tracks[Operation.Track].FileCount;
+                const gui_track& Track = Packages[Pos].Tracks[Operation.Track];
+                Item.Files_Total += Track.FileCount;
+                Item.Changes += tr("%1 (%2 files):").arg(Track.Name, QString::number(Track.FileCount)) + QLatin1Char('\n');
+                for (const gui_field& Field : Track.Fields)
+                    if (Field.IsModified)
+                    {
+                        gui_field Before = Field;
+                        Before.IsModified = false;
+                        Item.Changes += QStringLiteral("- %1: %2 => %3\n").arg(Field.Name, Before.Display(), Field.Display());
+                    }
             }
 
         // Then the values are read back from the files
@@ -1399,6 +1426,7 @@ void GUI_Main::Save(const std::vector<size_t>& List)
     if (!Added)
         return;
 
+    Analyses_Start(); // Without the ones of these packages
     Saves_Start();
     const size_t Queued = (size_t)std::count_if(Saves.begin(), Saves.end(), [](const save& Item) { return !Item.Worker; });
     if (Queued)
@@ -1633,9 +1661,6 @@ void GUI_Main::Operations_Start()
                 Operation_Current.Output_Time = Info.lastModified();
                 break;
             }
-            case operation::Report  : Job->AnalyzeOnly = Operation_Current.Which != operation::Report_FrameMd5; // Nothing but the report is written; the checksums are computed by FFmpeg after the analysis
-                                      Job->Overwrite = !Job->AnalyzeOnly; // Accepted by the user when the file of the report was chosen
-                                      break;
             default                 : ;
         }
         Job->Ask_Overwrite = [this](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll) { return Job_Ask_Overwrite(FileName, ExtraText, CanApplyToAll, ApplyToAll); };
@@ -1651,8 +1676,7 @@ void GUI_Main::Operations_Start()
         {
             // First job of the batch
             Timer->start(Progress_Period);
-            if (!Operations_Status_Keep)
-                Status_Set(QString()); // The result of the previous batch
+            Status_Set(QString()); // The result of the previous batch
             Menu_Update();
         }
 
@@ -1735,7 +1759,7 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
         case operation::Report :
         {
             // Not as a command line, as an analysis: the same command would encode
-            QStringList Arguments = Job->Arguments;
+            QStringList Arguments = Source.Arguments;
             const qsizetype Options_End = Arguments.indexOf(Operation.Which == operation::Report_FrameMd5 ? QStringLiteral("--no-decode") : QStringLiteral("--info"));
             if (Options_End >= 0)
                 Arguments.erase(Arguments.begin() + Options_End, Arguments.end());
@@ -1862,8 +1886,6 @@ void GUI_Main::Progress_Text(const QString& Text)
 QString GUI_Main::Progress_Phase() const
 {
     // An encoding has parts with their own progress; the other operations have one
-    if (Job && Operation_Current.Kind == operation::Report && Operation_Current.Which == operation::Report_FrameMd5)
-        return Job->Phase() == GUI_Job::Phase_Encoder ? tr("computing the checksums with FFmpeg") : tr("reading the files"); // Also 2 parts
     if (!Job || (Operation_Current.Kind != operation::Encode && Operation_Current.Kind != operation::Command))
         return QString();
     switch (Job->Phase())
@@ -1978,6 +2000,7 @@ QString GUI_Main::Operation_Canceled(operation::kind Kind)
     {
         case operation::Decode  : return tr("Decoding canceled");
         case operation::Check   : return tr("Check canceled");
+        case operation::Report  : return tr("Report canceled");
         default                 : return tr("Encoding canceled");
     }
 }
@@ -2054,7 +2077,7 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     {
         if (!Package.Messages.contains(Hint))
             Package.Messages += (Package.Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Hint;
-        QStringList& Hints_All = Done == Job ? Operations_Hints : (Done_Save ? Saves_Hints : Encodings_Hints);
+        QStringList& Hints_All = Done == Job ? Operations_Hints : (Done_Save ? Saves_Hints : (Done_Analysis ? Analyses_Hints : Encodings_Hints));
         if (!Hints_All.contains(Hint))
             Hints_All += Hint;
     }
@@ -2145,12 +2168,12 @@ void GUI_Main::Operation_Finish(const operation& Operation)
     if (Operation.Kind == operation::Analyze && !IsKept && !Operation.Status_Keep)
         Package.Status_Analysis = Package.Status;
 
-    // For the message at the end of the batch, or when the queue or the one of the saves is empty
+    // For the message at the end of the batch, or when the queue, the one of the saves or the one of the analyses is empty
     if (Result == Result_Failed && !IsHandled)
     {
         const bool IsBatch = Done == Job;
-        QString& ErrorText = IsBatch ? Operations_ErrorText : (Done_Save ? Saves_ErrorText : Encodings_ErrorText);
-        (IsBatch ? Operations_Errors : (Done_Save ? Saves_Errors : Encodings_Errors))++;
+        QString& ErrorText = IsBatch ? Operations_ErrorText : (Done_Save ? Saves_ErrorText : (Done_Analysis ? Analyses_ErrorText : Encodings_ErrorText));
+        (IsBatch ? Operations_Errors : (Done_Save ? Saves_Errors : (Done_Analysis ? Analyses_Errors : Encodings_Errors)))++;
         if (!ErrorText.isEmpty())
             ErrorText += QStringLiteral("\n\n");
         if (!IsBatch || Operations_Count > 1)
@@ -2182,7 +2205,7 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
 {
     // After an edit which was started: the files may have the new values
     const bool IsEdited = Operation.Modified_Keep && Done_Save && Done_Save->IsEdited;
-    const bool IsCanceled = Done_Save ? Done_Save->IsCanceled : Operations_Canceled; // The save or the batch
+    const bool IsCanceled = Done_Save ? Done_Save->IsCanceled : (Done_Analysis ? Done_Analysis->IsCanceled : Operations_Canceled); // The save, the analysis or the batch
     if (Operation.FirstLast)
         Metadata_Analyzed.remove(Package.Id); // Opened or saved by the user: the Metadata view reads all the files again
 
@@ -2213,6 +2236,12 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
             if (Done_Save)
             {
                 Done_Save->Next.push_front(Next);
+                return true;
+            }
+            if (Done_Analysis)
+            {
+                Done_Analysis->Operation = Next;
+                Done_Analysis->IsAgain = true;
                 return true;
             }
             Operations.push_front(Next);
@@ -2400,15 +2429,19 @@ void GUI_Main::Report_Finish(const operation& Operation, gui_package&, result Re
     if (Result == Result_Ok)
     {
         // What the package shows is not changed: the result is the file
-        Operations_Message = tr("Report written: %1").arg(Operation.Output);
-        Log->Add(Operations_Message + QLatin1Char('\n'));
+        Report_Status = tr("Report written: %1").arg(Operation.Output);
         return;
     }
 
-    // A report which is not complete would be read as the one of all the files (a file which had this name was removed before the run)
-    const bool IsRemoved = !QFileInfo::exists(Operation.Output) || QFile::remove(Operation.Output);
-    Operations_Message = Result == Result_Canceled ? tr("Report canceled") : tr("Report not written");
-    Log->Add((IsRemoved ? tr("Report not written: %1") : tr("Report not complete, and it can not be removed: %1")).arg(Operation.Output) + QLatin1Char('\n'));
+    // A report which is not complete would be read as the one of all the files
+    const QString Failed = Operation_Failed(Operation.Kind);
+    const QString Error = Job_Error();
+    if (Output_Remove(Operation) < 0)
+        Report_Status = tr("Report not complete, and it can not be removed: %1").arg(Operation.Output);
+    else if (Result == Result_Canceled)
+        Report_Status = Operation_Canceled(Operation.Kind);
+    else
+        Report_Status = Error.startsWith(Failed) ? Error : tr("%1: %2").arg(Failed, Error);
 }
 
 //---------------------------------------------------------------------------
@@ -2647,16 +2680,13 @@ void GUI_Main::Operations_End()
     const QString Note = Operations_Note;
     QString Message = Operations_Message;
     quint64 Message_Package = 0;
-    if (Operations_Count == 1 && Operation_Current.Kind != operation::Command && (Operation_Current.Kind != operation::Report || Errors) && Operation_Current.Package < Packages.size())
+    if (Operations_Count == 1 && Operation_Current.Kind != operation::Command && Operation_Current.Package < Packages.size())
     {
-        // The command and a report do not change the status, unless they fail
         const gui_package& Package = Packages[Operation_Current.Package];
         Message = tr("%1: %2").arg(Package.Name(), Package.Status);
         if (Operation_Current.Kind == operation::Analyze)
             Message_Package = Package.Id;
     }
-    const bool Status_Keep = Operations_Status_Keep && !Errors;
-    Operations_Status_Keep = false;
     Operations_Count = 0;
     Operations_Pos = 0;
     Operations_Errors = 0;
@@ -2687,16 +2717,9 @@ void GUI_Main::Operations_End()
         Message = Errors == 1 ? tr("1 of %1 operations failed").arg(Count) : tr("%1 of %2 operations failed").arg(Errors).arg(Count);
     if (!Note.isEmpty())
         Message = Message.isEmpty() ? Note : (Message + QStringLiteral(" - ") + Note);
-    if (!Status_Keep)
-        Status_Set(Message, Message_Package);
-    else
-    {
-        // The result of the operation before this analysis stays; if it is the status of a package, the analysis may have changed it
-        const size_t Pos = Status_Package ? Package_Find(Status_Package) : Packages.size();
-        if (Pos < Packages.size())
-            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status) + (Note.isEmpty() ? QString() : QStringLiteral(" - ") + Note), Status_Package);
-    }
-    Queue_Restored(); // Packages which were opened for this, they do not wait for the end of the dialogs
+    Status_Set(Message, Message_Package);
+    Status_Note = Note;
+    Queue_Restored(Canceled); // Packages which were opened for this, they do not wait for the end of the dialogs
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
@@ -2706,9 +2729,7 @@ void GUI_Main::Operations_End()
     // The Metadata view, if shown, needs all the files of the packages which were just read quickly; not after a cancellation
     if (!Canceled)
         Metadata_Analyze();
-    if (Operations_Count)
-        Operations_Note = Note; // Said again with the result of this analysis
-    Queue_End_Show(); // The end of the queue was waiting too, also for this analysis
+    Queue_End_Show(); // The end of the queue was waiting too
 }
 
 //---------------------------------------------------------------------------
@@ -2849,7 +2870,8 @@ void GUI_Main::Save_Question_Show(quint64 Id, QMessageBox* Box, const QString& T
     Box->raise();
     if (!IsTyping)
         Box->activateWindow();
-    QApplication::alert(this); // The user may be in another window
+    const size_t Pos = Package_Find(Id);
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + (Pos < Packages.size() ? tr("Save of the metadata of %1").arg(Packages[Pos].Name()) : Text));
     Files->Encodings_Update();
 }
 
