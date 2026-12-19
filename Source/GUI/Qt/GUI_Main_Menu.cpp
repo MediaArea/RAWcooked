@@ -272,6 +272,44 @@ void GUI_Main::Menu_Create()
     Menu_Actions_Command->setStatusTip(tr("FFmpeg command which would be used for the encoding (--display-command)"));
     connect(Menu_Actions_Command, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Command);
 
+    Menu_Actions_Queue_Pause = new QAction(tr("&Pause all the encodings"), this);
+    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, the waiting ones do not start meanwhile"));
+    connect(Menu_Actions_Queue_Pause, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Pause);
+
+    Menu_Actions_Queue_Cancel = new QAction(tr("Cance&l all the encodings..."), this);
+    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings which run and the ones which wait"));
+    connect(Menu_Actions_Queue_Cancel, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Cancel);
+
+    static const struct
+    {
+        const char*             Text;
+        const char*             StatusTip;
+    }
+    After_Texts[After_Max] =
+    {
+        { QT_TR_NOOP("Do &nothing"), QT_TR_NOOP("The window stays open when the encodings have finished") },
+        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the application when the encodings have finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("&Sleep"), QT_TR_NOOP("Put the computer to sleep when the encodings have finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the encodings have finished, with a delay for refusing it. For this time only") },
+    };
+    Menu_Actions_Queue_After = new QMenu(tr("&When the encodings have finished"), this);
+    QActionGroup* After_Group = new QActionGroup(this);
+    for (int i = 0; i < After_Max; i++)
+    {
+        QAction* Action = new QAction(tr(After_Texts[i].Text), this);
+        Action->setStatusTip(tr(After_Texts[i].StatusTip));
+        Action->setCheckable(true);
+        Action->setMenuRole(QAction::NoRole); // Not the Quit of the application
+        After_Group->addAction(Action);
+        connect(Action, &QAction::triggered, this, [this, i]() { OnMenu_Actions_Queue_After(i); });
+        Menu_Actions_Queue_After->addAction(Action);
+        Menu_Actions_Queue_After_List.push_back(Action);
+    }
+
+    Menu_Actions_Summary = new QAction(tr("S&ummary of the encodings..."), this);
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings of the last queue"));
+    connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
+
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
     Menu_Actions->addAction(Menu_Actions_Encode);
     Menu_Actions->addAction(Menu_Actions_Decode);
@@ -281,6 +319,11 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addSeparator();
     Menu_Actions->addAction(Menu_Actions_Analyze);
     Menu_Actions->addAction(Menu_Actions_Command);
+    Menu_Actions->addSeparator();
+    Menu_Actions->addAction(Menu_Actions_Queue_Pause);
+    Menu_Actions->addAction(Menu_Actions_Queue_Cancel);
+    Menu_Actions->addMenu(Menu_Actions_Queue_After);
+    Menu_Actions->addAction(Menu_Actions_Summary);
 
     //Menu Reports, in the order of operation::report
     static const struct
@@ -407,7 +450,7 @@ void GUI_Main::Menu_Create()
 
     //Status tips of the disabled items
     QObject* Tips = new menu_tips(this);
-    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
+    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Actions_Queue_After, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
         Menu->installEventFilter(Tips);
 }
 

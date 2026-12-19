@@ -39,6 +39,8 @@ private:
     GUI_Main*                   Main;
     quint64                     Id;                     // gui_package::Id
     QProgressBar*               Bar;
+    QToolButton*                Up;
+    QToolButton*                Down;
     QToolButton*                Pause;
     QToolButton*                Stop;
     bool                        IsPaused = false;
@@ -67,6 +69,16 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
         Layout->addWidget(Result);
         return Result;
     };
+    Up = Button();
+    Up->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
+    Up->setToolTip(GUI_Main_Files::tr("Encode it earlier"));
+    Up->setAccessibleName(Up->toolTip());
+    connect(Up, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, true); });
+    Down = Button();
+    Down->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
+    Down->setToolTip(GUI_Main_Files::tr("Encode it later"));
+    Down->setAccessibleName(Down->toolTip());
+    connect(Down, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, false); });
     Pause = Button();
     Stop = Button();
     connect(Pause, &QToolButton::clicked, this, [this]()
@@ -105,6 +117,11 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Bar->setAccessibleName(View.Text);
     Bar->setToolTip(View.Details.isEmpty() ? View.Text : (View.Text + QLatin1Char('\n') + View.Details));
 
+    const bool CanMove = View.IsQueued && (View.CanUp || View.CanDown);
+    Up->setVisible(CanMove);
+    Up->setEnabled(View.CanUp);
+    Down->setVisible(CanMove);
+    Down->setEnabled(View.CanDown);
     Pause->setVisible(!View.IsQueued && !View.IsSave); // A save is not paused: it has files open
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
@@ -585,6 +602,18 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
 //***************************************************************************
 // Selection
 //***************************************************************************
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Package_Show(quint64 Id)
+{
+    for (size_t i = 0; i < Main->Packages.size() && i < (size_t)topLevelItemCount(); i++)
+        if (Main->Packages[i].Id == Id)
+        {
+            setCurrentItem(topLevelItem((int)i), Column_Name, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            scrollToItem(topLevelItem((int)i));
+            setFocus();
+        }
+}
 
 //---------------------------------------------------------------------------
 std::vector<size_t> GUI_Main_Files::Selection() const

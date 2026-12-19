@@ -79,6 +79,9 @@ int main(int argc, char** argv)
     GUI_Main Window;
     Window.show();
 
+    // Encodings which were not finished
+    Window.Queue_Restore();
+
     // Files and directories given to the program
     QStringList Paths = QCoreApplication::arguments();
     if (!Paths.isEmpty())

@@ -36,6 +36,7 @@ public:
     void                        Encodings_Update(); // Progress of the encodings in the background, in the lines of their packages
 
     // Selection
+    void                        Package_Show(quint64 Id); // The package alone is selected (gui_package::Id)
     std::vector<size_t>         Selection() const; // Indexes of the selected packages, in order (an item of a package selects its package)
 
     // Look which the views share

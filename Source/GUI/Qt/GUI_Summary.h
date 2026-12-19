@@ -1,0 +1,97 @@
+/*  Copyright (c) MediaArea.net SARL & Reto Kromer.
+ *
+ *  Use of this source code is governed by a BSD-style license that can
+ *  be found in the License.html file in the root of the source tree.
+ */
+
+//---------------------------------------------------------------------------
+#ifndef GUI_SummaryH
+#define GUI_SummaryH
+//---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+#include <QDateTime>
+#include <QDialog>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+#include <vector>
+class QPlainTextEdit;
+class QPushButton;
+class QTreeWidget;
+//---------------------------------------------------------------------------
+
+//***************************************************************************
+// An encoding which has ended
+//***************************************************************************
+
+struct gui_summary_item
+{
+    enum result
+    {
+        Result_Ok,
+        Result_Canceled,
+        Result_Failed,
+    };
+
+    quint64                     Id = 0;             // gui_package::Id, 0 if the encoding is from a previous session
+    QString                     Name;               // Of the package
+    QString                     Input;              // What was opened, the first file if there are several
+    QString                     Output;             // Matroska file
+    result                      Result = Result_Ok;
+    QString                     Status;             // As the package shows it
+    QString                     Details;            // Errors or warnings
+    QStringList                 Hints;              // What the user can do about the errors
+    quint64                     Original_Size = 0;  // In bytes, 0 if unknown
+    quint64                     Encoded_Size = 0;   // 0 if there is no complete file
+    qint64                      Duration = 0;       // In milliseconds, without the pauses
+    QDateTime                   Start;
+    QDateTime                   End;
+    int                         Log_Mark = 0;       // Place in the log (GUI_Main_Output_Log::Add), 0 if none
+
+    QJsonObject                 Json() const;       // Without what is only for this session
+    static gui_summary_item     Json_From(const QJsonObject& Object);
+};
+
+//***************************************************************************
+// GUI_Summary: the encodings of a queue, when they have ended.
+// It is not modal, the main window stays usable
+//***************************************************************************
+
+class GUI_Summary : public QDialog
+{
+    Q_OBJECT
+
+public:
+    GUI_Summary(const std::vector<gui_summary_item>& Items, QWidget* Parent);
+
+    // Texts which the views share
+    bool                        IsAsking() const { return Asking; } // A dialog of this window is open: it must not be deleted
+    static QString              Size_Text(quint64 Size); // e.g. 1.21 TiB
+    static QString              Percent_Text(quint64 Original_Size, quint64 Encoded_Size); // Encoded size in percent of the original one, empty if not known
+    static QString              Duration_Text(qint64 Milliseconds); // H:MM:SS
+    static QString              Total_Text(const std::vector<gui_summary_item>& Items); // Counts of the results and sizes, in one line
+
+Q_SIGNALS:
+    void                        Package_Show(quint64 Id);
+    void                        Log_Show(int Mark);
+
+private:
+    std::vector<gui_summary_item> Items;
+    QTreeWidget*                Table;
+    QPlainTextEdit*             Details;
+    QPushButton*                Button_Package;
+    QPushButton*                Button_Log;
+    QPushButton*                Button_Directory;
+    bool                        Asking = false;
+
+    static QString              Result_Text(gui_summary_item::result Result);
+    const gui_summary_item*     Current() const;    // Selected line, nullptr if none
+    void                        Current_Changed();
+    QString                     Text() const;       // Separated by tabulations, for a spreadsheet
+    QString                     Csv() const;
+    void                        Csv_Save();
+    void                        Directory_Open();
+};
+
+#endif

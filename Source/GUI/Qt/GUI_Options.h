@@ -106,6 +106,7 @@ public:
 
     // What the arguments of an encoding ask for, free options included
     bool                        Check_IsFull() const;           // Full check after the encoding
+    static bool                 Check_IsFull(const QStringList& Arguments); // Same, with the arguments of an encoding
     bool                        CheckPadding_IsSet() const;     // Padding bits checked in all the files or not checked, else the library decides from the first file
     bool                        FrameMd5_IsSet() const;         // A framemd5 file is written
     QString                     FrameMd5_FileName() const;      // Empty: name of the first input followed by .framemd5
@@ -117,6 +118,7 @@ public:
     // Other settings of the user interface
     QString                     Directory_Get() const; // Last directory used for opening
     void                        Directory_Set(const QString& Directory);
+    static QString              Settings_Directory(); // Where the files of the user interface are
 
 private:
     QMap<QString, QString>      Values;         // Only the values which are set

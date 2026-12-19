@@ -58,7 +58,7 @@ DEFINES += FLAC__NO_DLL FLAC__HAS_OGG=0 FLAC__NO_ASM
 
 win32 {
     DEFINES *= _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE
-    LIBS += -ladvapi32 -lshell32 -luser32
+    LIBS += -ladvapi32 -lole32 -lpowrprof -lshell32 -luser32
 }
 
 unix {
@@ -115,6 +115,8 @@ HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.h \
     $$PWD/../../Source/GUI/Qt/GUI_Package.h \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.h \
+    $$PWD/../../Source/GUI/Qt/GUI_Summary.h \
+    $$PWD/../../Source/GUI/Qt/GUI_System.h \
     $$PWD/../../Source/GUI/Qt/GUI_Templates.h \
     $$PWD/../../Source/GUI/Qt/GUI_Worker.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder.h \
@@ -217,11 +219,20 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Menu.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Metadata.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Output_Log.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Main_Queue.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Options.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Package.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Summary.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_System.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Templates.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Worker.cpp
+
+# Icon of the Dock
+macx {
+    OBJECTIVE_SOURCES += $$PWD/../../Source/GUI/Qt/GUI_System_Mac.mm
+    LIBS += -framework AppKit
+}
 
 # The library: same sources as in Project/GNU/CLI/Makefile.am, they are not compiled as the user interface (see below)
 SOURCES_LIB = \

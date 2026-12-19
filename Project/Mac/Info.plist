@@ -24,6 +24,8 @@
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>10.6</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>RAWcooked asks the system to shut down when the encodings have finished, if you chose it.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>(c) MediaArea.net</string>
 	<key>NSPrincipalClass</key>

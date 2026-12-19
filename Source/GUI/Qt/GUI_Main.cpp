@@ -24,6 +24,7 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLockFile>
 #include <QMimeData>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -364,6 +365,10 @@ GUI_Main::GUI_Main()
     Status_Result->setTextFormat(Qt::PlainText);
     Status_Result->setContentsMargins(Margin, 0, 0, 0);
     statusBar()->addPermanentWidget(Status_Result);
+    Status_Queue = new QLabel(this);
+    Status_Queue->setContentsMargins(Margin, 0, 0, 0);
+    statusBar()->addPermanentWidget(Status_Queue);
+    Status_Queue->hide();
     Status_Counts = new QLabel(this);
     Status_Counts->setContentsMargins(Margin, 0, 0, 0);
     statusBar()->addPermanentWidget(Status_Counts);
@@ -377,6 +382,9 @@ GUI_Main::GUI_Main()
     Saves_Timer = new QTimer(this);
     Saves_Timer->setSingleShot(true);
     connect(Saves_Timer, &QTimer::timeout, this, [this]() { Saves_After(); });
+    Queue_Timer = new QTimer(this);
+    Queue_Timer->setSingleShot(true);
+    connect(Queue_Timer, &QTimer::timeout, this, [this]() { Queue_End_Show(); });
 
     // End of the session of the user, end of the program
     #ifndef QT_NO_SESSIONMANAGER
@@ -477,7 +485,7 @@ void GUI_Main::Metadata_Analyze()
     // The rule violations need all the files: once per package while the view is shown, no new run after a failure or a cancellation.
     // Not the packages being encoded or saved nor the ones with modified fields, which Analyze again skips or asks about: the view says it
     Metadata->Help_Update();
-    if (IsBusy() || Views->currentWidget() != Metadata)
+    if (IsBusy() || Views->currentWidget() != Metadata || After_Box) // The progress would be over the countdown of the end of the queue
         return;
     std::vector<size_t> List;
     for (const size_t Pos : Idle(All()))
@@ -536,7 +544,7 @@ void GUI_Main::Status_Update()
     // While a tip is shown it has the place it needs, the result keeps a third of the place at least; then the tip is shortened
     QStatusBar* Bar = statusBar();
     const QFontMetrics Metrics(Bar->font());
-    const int Room = Bar->width() - Status_Counts->sizeHint().width() - Metrics.averageCharWidth() * 6;
+    const int Room = Bar->width() - Status_Counts->sizeHint().width() - (Status_Queue->text().isEmpty() ? 0 : Status_Queue->sizeHint().width()) - Metrics.averageCharWidth() * 6;
     const int Tip = Status_Tip.isEmpty() ? 0 : (Metrics.horizontalAdvance(Status_Tip) + Metrics.averageCharWidth() * 2);
     const int Result_Max = qMax(qMax(Room - Tip, Room / 3), 0);
     Status_Result->setMaximumWidth(Result_Max);
@@ -557,6 +565,8 @@ void GUI_Main::Title_Update()
         Title += QStringLiteral(" - ") + tr("quitting when the canceled operations have ended");
     else if (Close_Saved_Window && !Saves.empty())
         Title += QStringLiteral(" - ") + tr("quitting when the metadata is saved");
+    if (!Queue_Title.isEmpty() && !Close_Requested)
+        Title = Queue_Title + QStringLiteral(" - ") + Title; // First: it is what a narrow button of the task bar shows
     if (Title != windowTitle())
         setWindowTitle(Title);
     if (Saves.empty())
@@ -593,6 +603,7 @@ void GUI_Main::OnCommitDataRequest(QSessionManager& Manager)
     {
         Close_Requested = true;
         Operations_Cancel();
+        Queue_Keep();
         Encodings_CancelAll();
         Saves_CancelAll();
     }
@@ -710,14 +721,22 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
             Text = IsOne ? tr("A save of the metadata is not finished.") : tr("%1 saves of the metadata are not finished.").arg(Count);
         else
             Text = tr("%1 operations are not finished.").arg(Count);
-        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, Text,
-                                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
-                                                         { { QMessageBox::Yes, IsOne ? tr("&Cancel it and quit") : tr("&Cancel them and quit") }, { QMessageBox::No, tr("C&ontinue") } });
+        const bool CanKeep = !Encodings.empty() && Queue_Own(); // The encodings can be proposed at the next start
+        QMessageBox::StandardButtons Buttons = QMessageBox::Yes | QMessageBox::No;
+        button_texts Texts = { { QMessageBox::Yes, IsOne ? tr("&Cancel it and quit") : tr("&Cancel them and quit") }, { QMessageBox::No, tr("C&ontinue") } };
+        if (CanKeep)
+        {
+            Buttons |= QMessageBox::YesToAll;
+            Texts.push_back({ QMessageBox::YesToAll, tr("Quit, &encode at the next start") });
+        }
+        const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, Text, Buttons, QMessageBox::No, Texts);
         Box->setInformativeText((IsOne ? tr("Do you want to cancel it and quit?") : tr("Do you want to cancel them and quit?"))
+                              + (CanKeep ? QLatin1Char('\n') + tr("The encodings which are not finished can be proposed at the next start, they are then done from their start.") : QString())
                               + (Saves.empty() ? QString() : QLatin1Char('\n') + tr("A file being written by a save is finished first."))); // A canceled save does not leave a file half written
         Close_Question = Box;
         Box->exec();
-        const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes); // Closed without answer when the operations end meanwhile
+        const bool IsKept = CanKeep && Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::YesToAll);
+        const bool IsYes = IsKept || (Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes)); // Closed without answer when the operations end meanwhile
         delete Box;
         if (!IsYes)
         {
@@ -733,6 +752,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         {
             Close_Requested = true;
             Operations_Cancel();
+            if (IsKept)
+                Queue_Keep();
             Encodings_CancelAll();
             Saves_CancelAll();
             Status_Set(tr("Quitting when the canceled operations have ended...")); // The window stays until then
@@ -743,6 +764,14 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         return;
     }
 
+    // The summary asks for the name of a file: its window is not removed under this question
+    if (Summary_Window && Summary_Window->IsAsking())
+    {
+        Event->ignore();
+        QTimer::singleShot(500, this, &QWidget::close);
+        return;
+    }
+
     // Unsaved modifications, also a value being typed
     if (!Action_Begin() || !Close(All(), true))
     {
@@ -750,6 +779,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         return;
     }
     View_Refresh();
+    if (Summary_Window)
+        delete Summary_Window; // The program ends with the last window
     Event->accept();
 }
 
@@ -1041,6 +1072,15 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Actions_Check_Originals, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Analyze, !Busy && !Packages.empty(), Nothing);
     Menu_Enable(Menu_Actions_Command, !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? tr("Select one package: the FFmpeg command is the one of a package") : NoEncode);
+
+    // Queue of the encodings
+    const QString NoQueue = tr("No encoding runs or waits");
+    Menu_Actions_Queue_Pause->setText(Queue_IsPaused() ? tr("&Resume all the encodings") : tr("&Pause all the encodings"));
+    Menu_Enable(Menu_Actions_Queue_Pause, !Encodings.empty(), NoQueue);
+    Menu_Enable(Menu_Actions_Queue_Cancel, !Encodings.empty(), NoQueue);
+    for (size_t i = 0; i < Menu_Actions_Queue_After_List.size(); i++)
+        Menu_Actions_Queue_After_List[i]->setChecked(i == (size_t)After);
+    Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding has ended"));
 
     // Reports: a file about the files of a package
     const std::vector<size_t> Analyzable = Selection(gui_package::Kind_Uncompressed);
@@ -1659,14 +1699,13 @@ void GUI_Main::Log_Begin(const operation& Operation)
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Log_Block(const QString& Text)
+int GUI_Main::Log_Block(const QString& Text)
 {
     // Each operation after an empty line
     const QTextDocument* Document = Log->document();
     if (!Document->isEmpty() && !Document->lastBlock().text().trimmed().isEmpty())
-        Log->Add(QStringLiteral("\n") + Text);
-    else
-        Log->Add(Text);
+        return Log->Add(QStringLiteral("\n") + Text) + 1;
+    return Log->Add(Text);
 }
 
 //---------------------------------------------------------------------------
@@ -2698,19 +2737,19 @@ void GUI_Main::Operations_End()
         if (Pos < Packages.size())
             Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status) + (Note.isEmpty() ? QString() : QStringLiteral(" - ") + Note), Status_Package);
     }
+    Queue_Restored(); // Packages which were opened for this, they do not wait for the end of the dialogs
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
         Command_Show(Command);
-    if (Encodings_ErrorsPending)
-        Encodings_Errors_Show(); // It was waiting for the end of this batch
-    Saves_After(); // Same for the saves
+    Saves_After(); // It was waiting for the end of this batch
 
     // The Metadata view, if shown, needs all the files of the packages which were just read quickly; not after a cancellation
     if (!Canceled)
         Metadata_Analyze();
     if (Operations_Count)
         Operations_Note = Note; // Said again with the result of this analysis
+    Queue_End_Show(); // The end of the queue was waiting too, also for this analysis
 }
 
 //---------------------------------------------------------------------------

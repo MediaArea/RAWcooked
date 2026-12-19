@@ -176,32 +176,49 @@ size_t GUI_Main::Encodings_Max() const
 //---------------------------------------------------------------------------
 void GUI_Main::Encodings_Add(const std::vector<operation>& List)
 {
-    // A new series: the messages about the previous one were shown
-    if (Encodings.empty())
-    {
-        Encodings_Count = 0;
-        Encodings_Errors = 0;
-        Encodings_ErrorText.clear();
-        Encodings_Hints.clear();
-    }
-
     // The arguments come from the preferences as they are now, as the choices made for the encoding
-    size_t Added = 0;
+    std::vector<encoding> New;
     for (const operation& Operation : List)
     {
-        if (Operation.Package >= Packages.size() || IsEncoding(Operation.Package))
+        if (Operation.Package >= Packages.size())
             continue;
         encoding Encoding;
         Encoding.Operation = Operation;
         Encoding.Id = Packages[Operation.Package].Id;
         Encoding.Arguments = Operation_Arguments(Operation);
+        New.push_back(Encoding);
+    }
+    Encodings_Add(New);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
+{
+    // A new series
+    if (Encodings.empty())
+    {
+        Summary.clear();
+        Queue_IsHeld = false;
+    }
+
+    size_t Added = 0;
+    for (const encoding& Item : List)
+    {
+        const size_t Pos = Package_Find(Item.Id);
+        if (Pos >= Packages.size() || IsEncoding(Pos))
+            continue;
+        encoding Encoding = Item;
+        Encoding.Size = Packages[Pos].FileSize();
+        Queue_Forget(Packages[Pos]); // Not twice
         Encodings.push_back(Encoding);
         Added++;
     }
 
     Encodings_Start();
     const size_t Queued = (size_t)std::count_if(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return !Encoding.Worker; });
-    if (Queued)
+    if (Queued && Queue_IsHeld)
+        Status_Set(tr("The encodings are paused: %1 waiting").arg(Queued));
+    else if (Queued)
         Status_Set(Queued == 1 ? tr("1 encoding waits for the end of another one") : tr("%1 encodings wait for the end of other ones").arg(Queued));
     else if (Added)
         Status_Set(Added == 1 ? tr("Encoding started") : tr("%1 encodings started").arg(Added));
@@ -216,7 +233,9 @@ void GUI_Main::Encodings_Start()
         return; // Nothing new while the window waits for the end of the encodings
 
     size_t Running = (size_t)std::count_if(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return Encoding.Worker != nullptr; });
-    const size_t Max = Encodings_Max();
+    const size_t Max = Queue_IsHeld ? 0 : Encodings_Max();
+    if (!Running)
+        Queue_Clock.start();
     for (encoding& Encoding : Encodings)
     {
         if (Running >= Max)
@@ -238,7 +257,7 @@ void GUI_Main::Encodings_Start()
         // Process
         GUI_Worker* Worker = new GUI_Worker(this);
         Worker->Arguments = Encoding.Arguments;
-        Worker->Overwrite = true; // Accepted by the user when the output file was chosen
+        Worker->Overwrite = true; // Accepted by the user when the output file was chosen, or when the encoding was proposed again
         const quint64 Id = Encoding.Id;
         const auto About = [this, Id]()
         {
@@ -269,10 +288,13 @@ void GUI_Main::Encodings_Start()
         Encoding.Worker = Worker;
         Worker->Start();
         Encoding.Log = Log_Begin_Text(Operation, *Worker->Results());
+        Encoding.Start = QDateTime::currentDateTime();
         Running++;
     }
 
     Workers_Timer();
+    Queue_Save();
+    Queue_Update();
     Files->Encodings_Update();
 }
 
@@ -297,6 +319,10 @@ void GUI_Main::Encodings_CancelAll()
     }
     for (encoding& Encoding : Encodings)
         Encoding.Worker->Cancel();
+    if (Encodings.empty())
+        Queue_End(true);
+    Queue_Save();
+    Queue_Update();
     Files->Refresh();
     Menu_Update();
 }
@@ -307,7 +333,9 @@ void GUI_Main::Encoding_Pause(quint64 Id)
     for (encoding& Encoding : Encodings)
         if (Encoding.Id == Id && Encoding.Worker)
             Encoding.Worker->Pause();
+    Queue_Update();
     Files->Encodings_Update();
+    Menu_Update();
 }
 
 //---------------------------------------------------------------------------
@@ -316,7 +344,9 @@ void GUI_Main::Encoding_Resume(quint64 Id)
     for (encoding& Encoding : Encodings)
         if (Encoding.Id == Id && Encoding.Worker)
             Encoding.Worker->Resume();
-    Files->Encodings_Update();
+    Queue_IsHeld = false; // The waiting ones follow it, as before the pause of all
+    Encodings_Start();
+    Menu_Update();
 }
 
 //---------------------------------------------------------------------------
@@ -341,6 +371,10 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
             Packages[Pos].IsError = false;
             Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
         }
+        if (Encodings.empty())
+            Queue_End(true);
+        Queue_Save();
+        Queue_Update();
         Files->Refresh();
         Menu_Update();
         return;
@@ -420,7 +454,9 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         if (!Encoding.Worker)
         {
             View.IsQueued = true;
-            View.Text = tr("Waiting (%1 in the queue)").arg(Queued_Pos);
+            View.CanUp = Queued_Pos > 1;
+            View.CanDown = std::any_of(&Encoding + 1, Encodings.data() + Encodings.size(), [](const encoding& Next) { return !Next.Worker; });
+            View.Text = Queue_IsHeld ? tr("Paused (%1 in the queue)").arg(Queued_Pos) : tr("Waiting (%1 in the queue)").arg(Queued_Pos);
             return true;
         }
         const GUI_Worker* Worker = Encoding.Worker;
@@ -453,6 +489,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
 //---------------------------------------------------------------------------
 void GUI_Main::OnEncodings_Timer()
 {
+    Queue_Tick();
     for (encoding& Encoding : Encodings)
         if (Encoding.Worker)
             Encoding.Log += Encoding.Worker->Log_Take();
@@ -484,6 +521,8 @@ void GUI_Main::OnEncodings_Timer()
         }
     }
     Files->Encodings_Update();
+    if (!Encodings.empty())
+        Queue_Update();
 }
 
 //---------------------------------------------------------------------------
@@ -581,6 +620,7 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
     const auto Item = std::find_if(Encodings.begin(), Encodings.end(), [Worker](const encoding& Encoding) { return Encoding.Worker == Worker; });
     if (Item == Encodings.end())
         return;
+    Queue_Tick();
     encoding Encoding = *Item;
     Encodings.erase(Item);
     Worker->deleteLater();
@@ -589,24 +629,36 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
     QString Text = Encoding.Log + Worker->Log_Take();
     if (Worker->IsCanceled())
         Text += tr("Canceled by the user") + QLatin1Char('\n');
-    Log_Block(Text);
+    const int Log_Mark = Log_Block(Text);
 
-    // Results in the package, as for an operation of the window
+    // Results in the package, as for an operation of the window, and in the summary
+    const bool IsCanceled = Worker->IsCanceled();
     const size_t Pos = Package_Find(Encoding.Id);
     if (Pos < Packages.size())
     {
+        Encodings_Errors = 0;
+        Encodings_ErrorText.clear();
+        Encodings_Hints.clear();
         Encoding.Operation.Package = Pos;
         Done = Worker->Results();
         Done_Kind = operation::Encode;
         Done_Refused = Encoding.Refused;
         Operation_Finish(Encoding.Operation);
+        Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
+        Summary.back().Log_Mark = Log_Mark;
+        if (Done->IsEncoded && !IsCanceled)
+            Queue_Forget(Packages[Pos]); // Finished before its cancellation
+        else if (Done->IsEncoded)
+            for (queue_item& Kept : Queue_Kept)
+                if (Kept.Id == Encoding.Id)
+                    Kept.Json.insert(QStringLiteral("IsEncoded"), true); // Only its check was canceled
         Done = nullptr;
         Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
     }
-    Encodings_Count++;
 
     // Next ones
     Encodings_Start();
+    Workers_Timer();
     Files->Refresh();
     Menu_Update();
 
@@ -616,55 +668,9 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
 
     // End of the queue
     if (Encodings.empty())
-    {
-        if (Close_Requested)
-        {
-            if (!IsBusy() && Saves.empty())
-            {
-                Close_Requested = false;
-                Title_Update();
-                QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // The window was waiting for the end of the encodings
-            }
-            return;
-        }
-        QApplication::alert(this); // The user may be in another window
-        if (Encodings_Errors)
-            Encodings_Errors_Show();
-        else if (Encodings_Count > 1)
-            Status_Set(tr("%1 encodings finished").arg(Encodings_Count));
-    }
-}
-
-//---------------------------------------------------------------------------
-void GUI_Main::Encodings_Errors_Show()
-{
-    Encodings_ErrorsPending = false;
-    if (!Encodings_Errors)
-        return;
-
-    // Not in the middle of an operation of the window or of a question
-    if (IsBusy())
-    {
-        Encodings_ErrorsPending = true; // At the end of the batch
-        return;
-    }
-    if (QApplication::activeModalWidget())
-    {
-        QTimer::singleShot(1000, this, [this]() { Encodings_Errors_Show(); });
-        return;
-    }
-
-    const size_t Count = Encodings_Count;
-    const size_t Errors = Encodings_Errors;
-    const QString ErrorText = Encodings_ErrorText;
-    const QStringList Hints = Encodings_Hints;
-    Encodings_Count = 0;
-    Encodings_Errors = 0;
-    Encodings_ErrorText.clear();
-    Encodings_Hints.clear();
-    if (Count > 1)
-        Status_Set(Errors == 1 ? tr("1 of %1 encodings failed").arg(Count) : tr("%1 of %2 encodings failed").arg(Errors).arg(Count));
-    Errors_Show(tr("encoding"), ErrorText, Hints);
+        Queue_End(IsCanceled);
+    Queue_Save();
+    Queue_Update();
 }
 
 //***************************************************************************
