@@ -2190,13 +2190,7 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
     {
         // The package can be analyzed again; content which may be the one of before an edit is not shown
         if (IsEdited || Package.Kind == gui_package::Kind_Unknown)
-        {
-            Package.Kind = gui_package::Kind_Unknown;
-            Package.Tracks.clear();
-            Package.Attachments.clear();
-            Package.Compressed.clear();
-            Package.IsNotEncodable = false;
-        }
+            Package.Content_Clear();
         if (IsEdited)
             Package.Status = tr("Not analyzed: the analysis after the save was canceled, a part of the files may have the new values (Actions > Analyze again)");
         else if (Package.Kind == gui_package::Kind_Unknown)
@@ -2227,11 +2221,7 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
         }
 
         // The content is not known
-        Package.Kind = gui_package::Kind_Unknown;
-        Package.Tracks.clear();
-        Package.Attachments.clear();
-        Package.Compressed.clear();
-        Package.IsNotEncodable = false;
+        Package.Content_Clear();
         Package.IsError = true;
         if (Operation.InfoOnly)
         {
@@ -2261,7 +2251,7 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
     // Content, the modified fields of the previous content are dropped. The Matroska files of a package with tracks are listed, not encoded
     Package.Kind = Done->IsCompressed ? gui_package::Kind_Compressed : gui_package::Kind_Uncompressed;
     Package.Compressed_Set(Done->Compressed);
-    Package.Content_Set(Done->Tracks, Done->Attachments);
+    Package.Content_Set(Done->Tracks, Done->Attachments, Done->Attachments_FileSize);
     Package.IsLicenseIgnored = Done->IsLicenseIgnored;
     Package.IsNotEncodable = Operation.InfoOnly;
     for (const modified& Modified : Kept)
@@ -2313,6 +2303,7 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
     // Status, the one of a failed edit is kept: what can be done now
     if (Operation.Status_Keep || Analyze_Keeps(Operation, Package, Result))
         return false;
+    Package.Encoded_Clear(); // The files may have changed since
     Package.IsError = false;
     if (Operation.InfoOnly)
     {
@@ -2358,6 +2349,8 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
         InUse += After.startsWith(QLatin1String(" (x")) && End > 3 ? qMax<quint64>(After.mid(3, End - 3).toULongLong(), 1) : 1;
     }
     save& Save = *Done_Save;
+    if (Done->IsEditAccepted || Done->Edits_Files_Done)
+        Package.Encoded_Clear(); // The Matroska file has the previous values
     if (Done->Edits_Files_Total)
         Save.Files_Done += Done->Edits_Files_Done;
     else if (Done->IsEditAccepted)
@@ -2437,6 +2430,8 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
             case Result_Canceled    : Text = tr("Encoded, the check was canceled"); break;
             case Result_Failed      : Text = Checked == gui_compressed::Checked_No && Check_IsFull(Operation) ? tr("Encoded, the check failed") : tr("Encoded, with errors after the encoding"); break;
         }
+        Package.Encoded_FileName = Operation.Output;
+        Package.Encoded_Size = (quint64)QFileInfo(Operation.Output).size();
         Package.Status = Status_File(Text, Operation.Output);
         if (Result == Result_Failed)
             Package.Status = tr("%1. %2").arg(Package.Status, Status_Short(Job_Error(), Package));
@@ -2448,7 +2443,10 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
     if (Done->IsEncoderStarted)
     {
         const bool IsCanceled = Result == Result_Canceled;
-        switch (Output_Remove(Operation))
+        const int Removed = Output_Remove(Operation);
+        if (Removed && !Package.Encoded_FileName.isEmpty() && Path_Key(Package.Encoded_FileName, false) == Path_Key(Operation.Output, false))
+            Package.Encoded_Clear(); // It was replaced by the incomplete one
+        switch (Removed)
         {
             case 1  : Package.Status = Status_File(Operation.Output_Existed ? (IsCanceled ? tr("Encoding canceled, the incomplete file which had replaced the previous file was removed") : tr("Encoding failed, the incomplete file which had replaced the previous file was removed"))
                                                                             : (IsCanceled ? tr("Encoding canceled, the incomplete file was removed") : tr("Encoding failed, the incomplete file was removed")), Operation.Output);

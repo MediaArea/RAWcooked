@@ -73,6 +73,7 @@ public:
     quint64                     Edits_Files_Done = 0;   // Edits (--edit): count of these files having the new values at the end of the run (edited, or they already had them), also when the run failed or was canceled
     std::vector<gui_track>      Tracks;                 // Uncompressed content found in the inputs (Name is not yet relative to the package)
     QStringList                 Attachments;            // Other files found in the inputs, as the library names them
+    quint64                     Attachments_FileSize = 0; // Their size, in bytes
     bool                        IsCompressed = false;   // Inputs are compressed content (Matroska): Compressed is not empty and there is no track, also when the run failed
     std::vector<gui_compressed> Compressed;             // Matroska files of the inputs (also with tracks), output of an encoding with the full check; also when a check found issues,
                                                         // not when the parsing was stopped (cancellation, decoders missing). Name is not yet relative

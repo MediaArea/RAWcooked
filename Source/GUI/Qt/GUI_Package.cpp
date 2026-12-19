@@ -113,7 +113,7 @@ QString gui_package::Name() const
 }
 
 //---------------------------------------------------------------------------
-void gui_package::Content_Set(const std::vector<gui_track>& Tracks_, const QStringList& Attachments_)
+void gui_package::Content_Set(const std::vector<gui_track>& Tracks_, const QStringList& Attachments_, quint64 Attachments_FileSize_)
 {
     // In copies first: the arguments may be the content of this package
     std::vector<gui_track> Tracks_New = Tracks_;
@@ -126,6 +126,7 @@ void gui_package::Content_Set(const std::vector<gui_track>& Tracks_, const QStri
 
     Tracks.swap(Tracks_New);
     Attachments.swap(Attachments_New);
+    Attachments_FileSize = Attachments_FileSize_;
     for (gui_compressed& Item : Compressed)
         Item.Name = Name_Relative(Item.FileName, *this);
 }
@@ -137,6 +138,25 @@ void gui_package::Compressed_Set(const std::vector<gui_compressed>& Compressed_)
     for (gui_compressed& Item : Compressed_New)
         Item.Name = Name_Relative(Item.FileName, *this);
     Compressed.swap(Compressed_New);
+}
+
+//---------------------------------------------------------------------------
+void gui_package::Content_Clear()
+{
+    Kind = Kind_Unknown;
+    Tracks.clear();
+    Attachments.clear();
+    Attachments_FileSize = 0;
+    Compressed.clear();
+    IsNotEncodable = false;
+    Encoded_Clear();
+}
+
+//---------------------------------------------------------------------------
+void gui_package::Encoded_Clear()
+{
+    Encoded_FileName.clear();
+    Encoded_Size = 0;
 }
 
 //---------------------------------------------------------------------------
@@ -155,6 +175,29 @@ size_t gui_package::Modified_Count() const
     for (const gui_track& Track : Tracks)
         Count += Track.Modified_Count();
     return Count;
+}
+
+//---------------------------------------------------------------------------
+quint64 gui_package::FileSize(bool* IsEstimated) const
+{
+    if (IsEstimated)
+        *IsEstimated = false;
+    quint64 Size = 0;
+    if (Kind == Kind_Compressed)
+    {
+        for (const gui_compressed& Item : Compressed)
+            Size += Item.FileSize;
+        return Size;
+    }
+    for (const gui_track& Track : Tracks)
+    {
+        if (!Track.FileSize)
+            return 0;
+        Size += Track.FileSize;
+        if (IsEstimated && Track.FileSize_IsEstimated)
+            *IsEstimated = true;
+    }
+    return Size + Attachments_FileSize;
 }
 
 //---------------------------------------------------------------------------

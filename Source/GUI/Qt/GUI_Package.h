@@ -80,6 +80,8 @@ struct gui_track
     quint32                     Width = 0;          // Video: frame size, 0 if unknown
     quint32                     Height = 0;
     quint64                     FileCount = 0;
+    quint64                     FileSize = 0;       // Of all the files, in bytes, 0 if unknown
+    bool                        FileSize_IsEstimated = false; // From the files which were read (quick analysis)
     QString                     FrameRate;          // Empty if unknown
     double                      Duration = 0;       // In seconds, 0 if unknown
     bool                        IsNotLicensed = false; // Flavor not supported by the license key
@@ -110,6 +112,7 @@ struct gui_compressed
 
     QString                     FileName;           // As the library names it
     QString                     Name;               // Relative to the package
+    quint64                     FileSize = 0;       // In bytes
     bool                        HasReversibilityData = false; // False: not created by RAWcooked, it can not be decoded to the original files
     QString                     LibraryNameVersion; // Program which created the reversibility data (e.g. RAWcooked 25.12), empty if there is none
     bool                        HasHashes = false;  // Hashes of the original files are in the reversibility data
@@ -135,6 +138,7 @@ struct gui_package
     kind                        Kind = Kind_Unknown;
     std::vector<gui_track>      Tracks;             // Uncompressed content
     QStringList                 Attachments;        // Uncompressed content: other files, relative to the package
+    quint64                     Attachments_FileSize = 0; // Their size, in bytes
     std::vector<gui_compressed> Compressed;         // Matroska files of the package; in an uncompressed package they are not encoded with it
     bool                        IsLicenseIgnored = false; // Tracks which are not in the license are encoded anyway
     bool                        IsNotEncodable = false; // Uncompressed content which is shown but refused by an encoding, Status says why
@@ -143,13 +147,18 @@ struct gui_package
     bool                        IsError = false;    // The last operation failed
     bool                        HasWarnings = false; // The last operation gave warnings, they are in Messages
     QString                     Messages;           // Messages of the last operation (errors, warnings, information), may be several lines
+    QString                     Encoded_FileName;   // Matroska file made from the package in this session, empty if none or if the files of the package were edited since
+    quint64                     Encoded_Size = 0;   // Its size, in bytes
 
     QString                     Name() const;       // Name shown for the package (the directory or the file names)
     // Content as found by the library, the names are made relative to the package
-    void                        Content_Set(const std::vector<gui_track>& Tracks_, const QStringList& Attachments_); // Also the names of Compressed
+    void                        Content_Set(const std::vector<gui_track>& Tracks_, const QStringList& Attachments_, quint64 Attachments_FileSize_); // Also the names of Compressed
     void                        Compressed_Set(const std::vector<gui_compressed>& Compressed_);
+    void                        Content_Clear();    // Not known any more
+    void                        Encoded_Clear();    // No more Matroska file made from this content
     bool                        IsModified() const; // At least a field of a track is modified
     size_t                      Modified_Count() const;
+    quint64                     FileSize(bool* IsEstimated = nullptr) const; // Of the content (to encode, or the Matroska files to decode), in bytes, 0 if unknown
 
     static Qt::CaseSensitivity  Path_Sensitivity(); // Of the names of files on this system
 };

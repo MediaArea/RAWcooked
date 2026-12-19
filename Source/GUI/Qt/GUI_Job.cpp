@@ -9,6 +9,7 @@
 #include <QByteArray>
 #include <QDataStream>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QHash>
 #include <QMetaObject>
 #include <QProcess>
@@ -1461,6 +1462,8 @@ static gui_track Track_From(const stream& Source)
     Track.Width = Source.Width;
     Track.Height = Source.Height;
     Track.FileCount = Source.FileCount;
+    Track.FileSize = Source.FileSize;
+    Track.FileSize_IsEstimated = Source.FileSize_IsEstimated;
     Track.FrameRate = FrameRate_Clean(Source.FrameRate);
     Track.Duration = Source.Duration;
     Track.IsNotLicensed = Source.Problem;
@@ -1508,6 +1511,7 @@ static gui_compressed Compressed_From(const compressed& Source)
     gui_compressed Compressed;
     Compressed.FileName = FromLocal(Source.FileName);
     Compressed.Name = Compressed.FileName;
+    Compressed.FileSize = (quint64)QFileInfo(Compressed.FileName).size();
     Compressed.HasReversibilityData = !Source.LibraryNameVersion.empty();
     Compressed.LibraryNameVersion = FromLocal(Source.LibraryNameVersion);
     Compressed.HasHashes = Source.HasHashes;
@@ -1569,6 +1573,7 @@ void GUI_Job::run()
     IsLicenseIgnored = false;
     Tracks.clear();
     Attachments.clear();
+    Attachments_FileSize = 0;
     IsCompressed = false;
     Compressed.clear();
     Out.clear();
@@ -1668,7 +1673,10 @@ void GUI_Job::run()
         for (const stream& Stream : Core->Output.Streams)
             Tracks.push_back(Track_From(Stream));
         for (const attachment& Attachment : Core->Output.Attachments)
+        {
             Attachments += FromLocal(Attachment.FileName_In);
+            Attachments_FileSize += Attachment.FileSize;
+        }
         Compressed.reserve(Core->Output.Compressed.size());
         for (const compressed& Item : Core->Output.Compressed)
             Compressed.push_back(Compressed_From(Item));
@@ -1867,7 +1875,7 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
 {
-    Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FrameRate << Track.Duration
+    Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FileSize << Track.FileSize_IsEstimated << Track.FrameRate << Track.Duration
            << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << Track.IsLeftover << (quint32)Track.Fields.size();
     for (const gui_field& Field : Track.Fields)
         Stream << Field;
@@ -1879,7 +1887,7 @@ static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
 static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 {
     quint32 Count = 0;
-    Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FrameRate >> Track.Duration
+    Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FileSize >> Track.FileSize_IsEstimated >> Track.FrameRate >> Track.Duration
            >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Track.IsLeftover >> Count;
     Track.Fields.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
@@ -1902,13 +1910,13 @@ static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_compressed& Compressed)
 {
-    return Stream << Compressed.FileName << Compressed.Name << Compressed.HasReversibilityData << Compressed.LibraryNameVersion << Compressed.HasHashes
+    return Stream << Compressed.FileName << Compressed.Name << Compressed.FileSize << Compressed.HasReversibilityData << Compressed.LibraryNameVersion << Compressed.HasHashes
                   << Compressed.HashFiles_Count << (qint32)Compressed.Checked << Compressed.OutputDirectory;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_compressed& Compressed)
 {
     qint32 Checked;
-    Stream >> Compressed.FileName >> Compressed.Name >> Compressed.HasReversibilityData >> Compressed.LibraryNameVersion >> Compressed.HasHashes
+    Stream >> Compressed.FileName >> Compressed.Name >> Compressed.FileSize >> Compressed.HasReversibilityData >> Compressed.LibraryNameVersion >> Compressed.HasHashes
            >> Compressed.HashFiles_Count >> Checked >> Compressed.OutputDirectory;
     Compressed.Checked = (gui_compressed::checked)Checked;
     return Stream;
@@ -1923,7 +1931,7 @@ QByteArray GUI_Job::Results_Save() const
     Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << IsEditAccepted << Edits_Files_Total << Edits_Files_Done << (quint32)Tracks.size();
     for (const gui_track& Track : Tracks)
         Stream << Track;
-    Stream << Attachments << IsCompressed << (quint32)Compressed.size();
+    Stream << Attachments << Attachments_FileSize << IsCompressed << (quint32)Compressed.size();
     for (const gui_compressed& Item : Compressed)
         Stream << Item;
     Stream << Out << Err << IsEncoderStarted << IsEncoded << IsEncoderMissing
@@ -1950,7 +1958,7 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
         Stream >> Track;
         Tracks.push_back(Track);
     }
-    Stream >> Attachments >> IsCompressed >> Count;
+    Stream >> Attachments >> Attachments_FileSize >> IsCompressed >> Count;
     Compressed.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {
