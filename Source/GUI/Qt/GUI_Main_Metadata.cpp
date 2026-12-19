@@ -1357,7 +1357,17 @@ void GUI_Main_Metadata::Help_Update()
             break;
         }
         if (Main->IsEncoding(i))
-            Text = tr("First and last files only: the other files are read when this view is shown after the encoding");
+            Text = tr("First and last files only: the other files are read after the operation of the queue");
+        else if (Main->IsReading(i) || Main->IsAnalyzing(i))
+        {
+            GUI_Main::encoding_view View;
+            if (Main->Encoding_View(i, View) && View.Percent >= 0)
+            {
+                Text = tr("First and last files only for the moment, the other files are being read: %1%").arg(View.Percent);
+                break;
+            }
+            Text = tr("First and last files only for the moment, the other files are being read");
+        }
     }
     Help->setToolTip(Text); // It may not have the place for the whole text
     if (Text.isEmpty() && HasEditable)

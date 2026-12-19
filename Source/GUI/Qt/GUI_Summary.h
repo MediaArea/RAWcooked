@@ -22,7 +22,7 @@ class QTreeWidget;
 //---------------------------------------------------------------------------
 
 //***************************************************************************
-// An encoding, a decoding or a check which has ended
+// An encoding, a decoding, a check or a report which has ended
 //***************************************************************************
 
 struct gui_summary_item
@@ -32,6 +32,8 @@ struct gui_summary_item
         Kind_Encode,
         Kind_Decode,
         Kind_Check,
+        Kind_Report,
+        Kind_Max
     };
     enum result
     {
@@ -44,19 +46,21 @@ struct gui_summary_item
     quint64                     Id = 0;             // gui_package::Id, 0 if it is from a previous session
     QString                     Name;               // Of the package
     QString                     Input;              // What was opened, the first file if there are several
-    QString                     Output;             // Encode: Matroska file. Decode: directory of the decoded files, the first one if there are several. Check: directory of the original files, empty if none
+    QString                     Output;             // Encode: Matroska file. Decode: directory of the decoded files, the first one if there are several. Check: directory of the original files, empty if none. Report: its file
     result                      Result = Result_Ok;
     QString                     Status;             // As the package shows it
     QString                     Details;            // Errors or warnings
     QStringList                 Hints;              // What the user can do about the errors
     quint64                     Original_Size = 0;  // Uncompressed files, in bytes, 0 if unknown
     quint64                     Encoded_Size = 0;   // Matroska files, 0 if there is no complete file
+    bool                        IsQuick = false;    // Report which does not read all the content: its speed says nothing about the other ones. For this session only
     quint64                     Work_Size = 0;      // Its part in the progress of the queue, 0 if unknown. For this session only
     qint64                      Duration = 0;       // In milliseconds, without the pauses
     QDateTime                   Start;
     QDateTime                   End;
     int                         Log_Mark = 0;       // Place in the log (GUI_Main_Output_Log::Add), 0 if none
 
+    bool                        IsFromFiles() const { return Kind == Kind_Encode || Kind == Kind_Report; } // Input is the original files, else the Matroska file
     QString                     Directory() const;  // Where its files are
     QJsonObject                 Json() const;       // Without what is only for this session
     static gui_summary_item     Json_From(const QJsonObject& Object);
@@ -79,7 +83,7 @@ public:
     static QString              Size_Text(quint64 Size); // e.g. 1.21 TiB
     static QString              Percent_Text(quint64 Original_Size, quint64 Encoded_Size); // Encoded size in percent of the original one, empty if not known
     static QString              Duration_Text(qint64 Milliseconds); // H:MM:SS
-    static QString              Count_Text(size_t Encode, size_t Decode, size_t Check); // e.g. 1 encoding, 3 checks, 5 operations if they are of several kinds
+    static QString              Count_Text(size_t Encode, size_t Decode, size_t Check, size_t Report); // e.g. 1 encoding, 3 checks, 5 operations if they are of several kinds
     static QString              Total_Text(const std::vector<gui_summary_item>& Items); // Counts of the results and sizes, in one line
 
 Q_SIGNALS:

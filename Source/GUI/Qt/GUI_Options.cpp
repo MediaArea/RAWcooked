@@ -139,7 +139,8 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "Count of encodings, decodings and checks which run at the same time, in the background: the other ones wait in a queue. "
         "Each one runs in a process of its own, and uses all the threads of the processor by default. "
-        "By default they run one after the other."),
+        "By default they run one after the other. "
+        "The reports and the analyses do not wait for them, they run one at a time beside them."),
         gui_option::Type_Number,
         "%1",
         "", 0, Empty_Default, // Not an option of the library

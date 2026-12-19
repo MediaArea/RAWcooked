@@ -215,6 +215,7 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/GUI_Job.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_License.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Main_Analyses.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Files.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Encodings.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Main_Menu.cpp \
