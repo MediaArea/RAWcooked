@@ -1,0 +1,180 @@
+/*  Copyright (c) MediaArea.net SARL & Reto Kromer.
+ *
+ *  Use of this source code is governed by a BSD-style license that can
+ *  be found in the License.html file in the root of the source tree.
+ */
+
+//---------------------------------------------------------------------------
+#include "GUI/Qt/GUI_System.h"
+#include <QProcess>
+#include <QStringList>
+#include <QWidget>
+#if defined(Q_OS_WIN)
+    #include <qt_windows.h>
+    #include <shobjidl.h>
+    #include <powrprof.h>
+#endif
+//---------------------------------------------------------------------------
+
+//***************************************************************************
+// Progress
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+#if defined(Q_OS_MACOS)
+    void GUI_System_Mac_Badge(const QString& Text); // GUI_System_Mac.mm
+#endif
+
+//---------------------------------------------------------------------------
+void GUI_System::Progress_Set(QWidget* Window, progress State, int Percent)
+{
+    #if defined(Q_OS_WIN)
+        // Created once, kept until the end of the program
+        static ITaskbarList3* List = nullptr;
+        static bool IsTried = false;
+        if (!IsTried)
+        {
+            IsTried = true;
+            if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&List))))
+                List = nullptr;
+            else if (FAILED(List->HrInit()))
+            {
+                List->Release();
+                List = nullptr;
+            }
+        }
+        if (!List)
+            return;
+        const HWND Handle = (HWND)Window->winId();
+        TBPFLAG Flag = TBPF_NOPROGRESS;
+        switch (State)
+        {
+            case Progress_Normal    : Flag = TBPF_NORMAL; break;
+            case Progress_Paused    : Flag = TBPF_PAUSED; break;
+            case Progress_Error     : Flag = TBPF_ERROR; break;
+            default                 : ;
+        }
+        List->SetProgressState(Handle, Flag);
+        if (State != Progress_None)
+            List->SetProgressValue(Handle, (ULONGLONG)qBound(1, Percent, 100), 100); // Not 0: the state would not be visible
+    #elif defined(Q_OS_MACOS)
+        Q_UNUSED(Window);
+        static QString Shown;
+        const QString Text = State == Progress_None ? QString() : QString::number(Percent) + QLatin1Char('%');
+        if (Text == Shown)
+            return;
+        Shown = Text;
+        GUI_System_Mac_Badge(Text);
+    #else
+        Q_UNUSED(Window);
+        Q_UNUSED(State);
+        Q_UNUSED(Percent);
+    #endif
+}
+
+//***************************************************************************
+// Power
+//***************************************************************************
+
+#if defined(Q_OS_WIN)
+
+//---------------------------------------------------------------------------
+static QString Error_Text(DWORD Code)
+{
+    return qt_error_string((int)Code).trimmed();
+}
+
+//---------------------------------------------------------------------------
+// The users have the right to stop the computer but it is not active by default
+static bool Privilege_Enable(QString& Error)
+{
+    HANDLE Token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Token))
+    {
+        Error = Error_Text(GetLastError());
+        return false;
+    }
+    TOKEN_PRIVILEGES Privileges = {};
+    Privileges.PrivilegeCount = 1;
+    Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    DWORD Code = ERROR_SUCCESS;
+    if (!LookupPrivilegeValueW(nullptr, L"SeShutdownPrivilege", &Privileges.Privileges[0].Luid))
+        Code = GetLastError();
+    else
+    {
+        AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, nullptr, nullptr);
+        Code = GetLastError(); // Also set when the function succeeds without giving the right
+    }
+    CloseHandle(Token);
+    if (Code == ERROR_SUCCESS)
+        return true;
+    Error = Error_Text(Code);
+    return false;
+}
+
+#else
+
+//---------------------------------------------------------------------------
+static bool Program_Run(const QString& Program, const QStringList& Arguments, QString& Error)
+{
+    QProcess Process;
+    Process.setProcessChannelMode(QProcess::MergedChannels);
+    Process.start(Program, Arguments);
+    if (!Process.waitForStarted())
+    {
+        Error = QStringLiteral("%1: %2").arg(Program, Process.errorString());
+        return false;
+    }
+    Process.waitForFinished(60000); // The system may ask the user
+    if (Process.state() == QProcess::NotRunning && Process.exitStatus() == QProcess::NormalExit && !Process.exitCode())
+        return true;
+    Error = QString::fromLocal8Bit(Process.readAll()).trimmed();
+    if (Error.isEmpty())
+        Error = GUI_System::tr("%1 failed").arg(Program);
+    return false;
+}
+
+#endif
+
+//---------------------------------------------------------------------------
+bool GUI_System::Sleep(QString& Error)
+{
+    #if defined(Q_OS_WIN)
+        if (!Privilege_Enable(Error))
+            return false;
+        if (SetSuspendState(FALSE, FALSE, FALSE))
+            return true;
+        Error = Error_Text(GetLastError());
+        return false;
+    #elif defined(Q_OS_MACOS)
+        return Program_Run(QStringLiteral("pmset"), QStringList() << QStringLiteral("sleepnow"), Error);
+    #else
+        return Program_Run(QStringLiteral("systemctl"), QStringList() << QStringLiteral("suspend"), Error);
+    #endif
+}
+
+//---------------------------------------------------------------------------
+void GUI_System::ShutDown_Prepare()
+{
+    #if defined(Q_OS_MACOS)
+        QProcess::startDetached(QStringLiteral("osascript"), QStringList() << QStringLiteral("-e") << QStringLiteral("tell application \"System Events\" to get name")); // Nothing is changed
+    #endif
+}
+
+//---------------------------------------------------------------------------
+bool GUI_System::ShutDown(QString& Error)
+{
+    #if defined(Q_OS_WIN)
+        // Not forced: another program can refuse it (e.g. a document which is not saved)
+        if (!Privilege_Enable(Error))
+            return false;
+        if (ExitWindowsEx(EWX_POWEROFF, SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED))
+            return true;
+        Error = Error_Text(GetLastError());
+        return false;
+    #elif defined(Q_OS_MACOS)
+        return Program_Run(QStringLiteral("osascript"), QStringList() << QStringLiteral("-e") << QStringLiteral("tell application \"System Events\" to shut down"), Error);
+    #else
+        return Program_Run(QStringLiteral("systemctl"), QStringList() << QStringLiteral("poweroff"), Error);
+    #endif
+}

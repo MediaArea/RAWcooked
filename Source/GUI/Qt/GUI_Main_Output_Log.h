@@ -25,11 +25,14 @@ class GUI_Main_Output_Log : public QPlainTextEdit
 public:
     explicit GUI_Main_Output_Log(QWidget* Parent = nullptr);
 
-    void                        Add(const QString& Text); // Appended, the view follows the end if it was at the end
+    int                         Add(const QString& Text); // Appended, the view follows the end if it was at the end. Place of the text: number of its first line since the start, from 1
+    void                        Mark_Show(int Mark); // Goes to a place given by Add(), to the oldest line kept if it was dropped since
 
     static QFont                Font_Fixed(); // For the texts of the library, which are made for a fixed pitch
 
 private:
+    int                         Lines_Count = 0; // Lines added since the start, the ones which were dropped included
+
     // Events
     void                        resizeEvent(QResizeEvent* Event) override;
     void                        showEvent(QShowEvent* Event) override;

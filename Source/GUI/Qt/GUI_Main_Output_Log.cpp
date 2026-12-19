@@ -9,6 +9,8 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QScrollBar>
+#include <QTextBlock>
+#include <QTextCursor>
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
@@ -35,21 +37,38 @@ GUI_Main_Output_Log::GUI_Main_Output_Log(QWidget* Parent)
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-void GUI_Main_Output_Log::Add(const QString& Text)
+int GUI_Main_Output_Log::Add(const QString& Text)
 {
     if (Text.isEmpty())
-        return;
+        return Lines_Count + 1;
 
     // Whole lines are added, each call starts a line: the line end at the end of the text would be an empty line
     QString Lines = Text;
     Lines.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     if (Lines.endsWith(QLatin1Char('\n')))
         Lines.chop(1);
+    Lines.replace(QLatin1Char('\r'), QLatin1Char('\n')); // Also an end of line for the view
 
     const bool AtEnd = IsAtEnd();
     appendPlainText(Lines);
     if (AtEnd)
         End_Show(); // Also while the view is hidden, appendPlainText() only does it for a visible view
+    const int Mark = Lines_Count + 1;
+    Lines_Count += (int)Lines.count(QLatin1Char('\n')) + 1;
+    return Mark;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Output_Log::Mark_Show(int Mark)
+{
+    const int Dropped = Lines_Count - blockCount();
+    const QTextBlock Block = document()->findBlockByNumber(qBound(0, Mark - 1 - Dropped, blockCount() - 1));
+    QTextCursor Cursor(Block);
+    Cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor); // Visible
+    setTextCursor(Cursor);
+    verticalScrollBar()->setValue(Block.blockNumber()); // At the top: the bar has a step per line, they are not wrapped
+    horizontalScrollBar()->setValue(0);
+    setFocus();
 }
 
 //---------------------------------------------------------------------------

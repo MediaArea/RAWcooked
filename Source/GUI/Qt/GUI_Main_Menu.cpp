@@ -10,6 +10,7 @@
 #include "GUI/Qt/GUI_Help.h"
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_License.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Preferences.h"
 #include <QCheckBox>
@@ -27,6 +28,7 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QStatusTipEvent>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QToolBar>
 #include <QTreeWidget>
@@ -220,7 +222,7 @@ void GUI_Main::Menu_Create()
 
     Menu_File_Save_All = new QAction(Menu_Icon("File_Save.svg"), tr("&Save modified metadata"), this);
     Menu_File_Save_All->setShortcut(QKeySequence(tr("Ctrl+S")));
-    Menu_File_Save_All->setStatusTip(tr("Write the modified metadata to the files, in place: it can not be undone"));
+    Menu_File_Save_All->setStatusTip(tr("Write the modified metadata of all the packages to the files, in place: it can not be undone"));
     Menu_File_Save_All->setIconText(tr("Save")); // The text of the menu has the count of modified fields
     connect(Menu_File_Save_All, &QAction::triggered, this, &GUI_Main::OnMenu_File_Save_All);
 
@@ -272,6 +274,44 @@ void GUI_Main::Menu_Create()
     Menu_Actions_Command->setStatusTip(tr("FFmpeg command which would be used for the encoding (--display-command)"));
     connect(Menu_Actions_Command, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Command);
 
+    Menu_Actions_Queue_Pause = new QAction(tr("&Pause all the encodings"), this);
+    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, the waiting ones do not start meanwhile"));
+    connect(Menu_Actions_Queue_Pause, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Pause);
+
+    Menu_Actions_Queue_Cancel = new QAction(tr("Cance&l all the encodings..."), this);
+    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings which run and the ones which wait"));
+    connect(Menu_Actions_Queue_Cancel, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Cancel);
+
+    static const struct
+    {
+        const char*             Text;
+        const char*             StatusTip;
+    }
+    After_Texts[After_Max] =
+    {
+        { QT_TR_NOOP("Do &nothing"), QT_TR_NOOP("The window stays open when the encodings have finished") },
+        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the application when the encodings have finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("&Sleep"), QT_TR_NOOP("Put the computer to sleep when the encodings have finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the encodings have finished, with a delay for refusing it. For this time only") },
+    };
+    Menu_Actions_Queue_After = new QMenu(tr("&When the encodings have finished"), this);
+    QActionGroup* After_Group = new QActionGroup(this);
+    for (int i = 0; i < After_Max; i++)
+    {
+        QAction* Action = new QAction(tr(After_Texts[i].Text), this);
+        Action->setStatusTip(tr(After_Texts[i].StatusTip));
+        Action->setCheckable(true);
+        Action->setMenuRole(QAction::NoRole); // Not the Quit of the application
+        After_Group->addAction(Action);
+        connect(Action, &QAction::triggered, this, [this, i]() { OnMenu_Actions_Queue_After(i); });
+        Menu_Actions_Queue_After->addAction(Action);
+        Menu_Actions_Queue_After_List.push_back(Action);
+    }
+
+    Menu_Actions_Summary = new QAction(tr("S&ummary of the encodings..."), this);
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings of the last queue"));
+    connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
+
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
     Menu_Actions->addAction(Menu_Actions_Encode);
     Menu_Actions->addAction(Menu_Actions_Decode);
@@ -281,6 +321,11 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addSeparator();
     Menu_Actions->addAction(Menu_Actions_Analyze);
     Menu_Actions->addAction(Menu_Actions_Command);
+    Menu_Actions->addSeparator();
+    Menu_Actions->addAction(Menu_Actions_Queue_Pause);
+    Menu_Actions->addAction(Menu_Actions_Queue_Cancel);
+    Menu_Actions->addMenu(Menu_Actions_Queue_After);
+    Menu_Actions->addAction(Menu_Actions_Summary);
 
     //Menu Reports, in the order of operation::report
     static const struct
@@ -326,6 +371,11 @@ void GUI_Main::Menu_Create()
     Menu_View_Log->setStatusTip(tr("Commands and their messages"));
     connect(Menu_View_Log, &QAction::triggered, this, &GUI_Main::OnMenu_View_Log);
 
+    Menu_View_Filter = new QAction(tr("F&ilter"), this);
+    Menu_View_Filter->setShortcut(QKeySequence(QKeySequence::Find));
+    Menu_View_Filter->setStatusTip(tr("Show only the packages with a given name or in a given state, or only some of the fields in the Metadata view"));
+    connect(Menu_View_Filter, &QAction::triggered, this, &GUI_Main::OnMenu_View_Filter);
+
     Menu_View_Group = new QActionGroup(this);
     Menu_View_Group->setExclusive(true);
     Menu_View_Group->addAction(Menu_View_Files);
@@ -335,6 +385,8 @@ void GUI_Main::Menu_Create()
     Menu_View->addAction(Menu_View_Files);
     Menu_View->addAction(Menu_View_Metadata);
     Menu_View->addAction(Menu_View_Log);
+    Menu_View->addSeparator();
+    Menu_View->addAction(Menu_View_Filter);
 
     //Menu Options
     Menu_Options_Preferences = new QAction(Menu_Icon("Options_Prefs.svg"), tr("&Preferences..."), this);
@@ -407,7 +459,7 @@ void GUI_Main::Menu_Create()
 
     //Status tips of the disabled items
     QObject* Tips = new menu_tips(this);
-    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
+    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Actions_Queue_After, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
         Menu->installEventFilter(Tips);
 }
 
@@ -755,6 +807,27 @@ void GUI_Main::OnMenu_View_Metadata()
 {
     //Showing
     View_Refresh(View_Metadata);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_View_Filter()
+{
+    // The filter of the view which is shown, the log has none
+    if (Views->currentWidget() == Metadata)
+    {
+        Metadata->Filter_Show();
+        return;
+    }
+
+    //A value being typed which is not valid stays in its editor
+    if (!Metadata->Editor_Close())
+    {
+        View_Refresh(View_Metadata);
+        return;
+    }
+
+    View_Refresh(View_Files);
+    Files->Filter_Show();
 }
 
 //---------------------------------------------------------------------------

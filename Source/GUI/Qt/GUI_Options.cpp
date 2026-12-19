@@ -1104,7 +1104,13 @@ QStringList GUI_Options::Arguments(gui_operation Operation) const
 //---------------------------------------------------------------------------
 bool GUI_Options::Check_IsFull() const
 {
-    return options_requests(Arguments(Operation_Encode)).Check_IsFull;
+    return Check_IsFull(Arguments(Operation_Encode));
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Options::Check_IsFull(const QStringList& Arguments)
+{
+    return options_requests(Arguments).Check_IsFull;
 }
 
 //---------------------------------------------------------------------------
@@ -1145,4 +1151,10 @@ QString GUI_Options::Directory_Get() const
 void GUI_Options::Directory_Set(const QString& Directory)
 {
     options_settings().setValue(QStringLiteral("Interface/Directory"), Directory);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Settings_Directory()
+{
+    return QFileInfo(options_settings().fileName()).absolutePath();
 }
