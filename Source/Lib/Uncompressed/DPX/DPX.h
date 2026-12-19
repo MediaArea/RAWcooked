@@ -23,6 +23,8 @@ namespace dpx_issue
     namespace invalid     { enum code : uint8_t; }
 }
 
+struct dpx_userdefined;
+
 class dpx : public input_base_uncompressed_video
 {
 public:
@@ -70,6 +72,8 @@ public:
 
     // Header (generic and industry specific)
     size_t                      HeaderSize() { return 2048; }
+    static bool                 Field_Location(const string& Name, unsigned& Offset, unsigned& Size); // Place in the header of the field having this name (as in ListMetadata()), Size is 0 for the user defined data (up to the end of the user defined header); false if not a field
+    static bool                 IsRewriteBackup(const uint8_t* Data, size_t Size, uint64_t FileSize); // The first Size bytes (8 or more) of a file of FileSize bytes may be the backup of a DPX file written again in place by an edit: a DPX file whose image data is in the file after the generic header (a condition of such an edit)
 
     // Info about flavors
     static size_t               BytesPerBlock(flavor Flavor);
@@ -90,13 +94,24 @@ private:
     void                        AddEditsParser(map<string, string>& Edits);
     string                      ListEditsParser();
     void                        Edit();
+    bool                        Edit_IsEscapedParser(const string& Name);
     map<unsigned, buffer>       Edits; // Numbers in the endianness of the first file
     map<unsigned, buffer>       Edits_OtherEndianness; // Created only if a file does not have the endianness of the first file
+    map<unsigned, string>       Edits_Variable; // Values with variables, the content of the field is created for each file
     bool                        Edits_IsBigEndian = false;
+    map<unsigned, string>       Edits_UserDefined; // User identification and user defined data (values may have variables): the size of the header may change, the file is then rewritten
+    bool                        Edit_UserDefined_Prepare(dpx_userdefined& Plan); // True if the file can not be edited (the error is set), nothing is written
+    bool                        Edit_UserDefined_Apply(const dpx_userdefined& Plan); // True if something is written in the file, in place
 
     // Metadata
     void                        ListMetadataParser(vector<metadata_field>& Fields);
     void                        GetMetadataParser(vector<string>& Values, vector<bool>* Missing);
+
+    // Rules
+    void                        ListRulesParser(vector<metadata_rule>& Rules, size_t Fields_Offset);
+    void                        CheckRulesParser(const vector<string>& Values, size_t Fields_Offset, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations);
+    bool                        CheckRuleParser(const string& Name, const string& Value, rule_sets RuleSets, size_t Fields_Offset, metadata_rule& Rule, const rule_file* File);
+    string                      ListRulesParser_Help();
 
     // Comparison
     uint8_t*                    HeaderCopy = NULL;

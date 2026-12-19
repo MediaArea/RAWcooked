@@ -15,6 +15,9 @@ typedef enum ReturnValue
     ReturnValue_ERROR,
 } ReturnValue;
 
+// Options of embARC CLI in the command line (remove the line for a build without them)
+#define EMBARC
+
 //---------------------------------------------------------------------------
 #endif
 

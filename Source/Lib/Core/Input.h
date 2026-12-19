@@ -33,6 +33,18 @@ struct DirEntry
     file_metadata Metadata;
 };
 
+// Files of a directory and of its sub-directories, in the order of the system, also the hidden ones (as ZIP archivers), without the RAWcooked reversibility data files
+// Directories in Dirs if not nullptr; true if a directory can not be read (error displayed)
+enum directory_list_flags : uint8_t
+{
+    DirectoryList_SkipHidden = 1 << 0, // Hidden files and directories not listed (POSIX: names beginning with a dot)
+    DirectoryList_AllFiles = 1 << 1, // Also the reversibility data files
+    DirectoryList_FollowLinks = 1 << 2, // POSIX: a symbolic link to a directory is a directory
+    DirectoryList_Quiet = 1 << 3, // No error displayed
+};
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0);
+bool IsDir(const char* Name);
+
 // Flavor, frame size and orientation of the first file of a sequence, the other files must have the same ones (FFmpeg would convert their frames)
 struct sequence_format
 {
@@ -64,7 +76,7 @@ public:
     static bool Tries(int& Code, const function<bool()>& Try, const atomic<bool>* Cancel = nullptr); // Try() (true on success) tried again a few times if it fails with a system error (no new try if Cancel is set), true on failure with the system error in Code (0 if none)
     static bool ReadMetadata(file_metadata& Metadata, const string& Name, errors* Errors, const atomic<bool>* Cancel = nullptr); // File system metadata, tried again a few times if it can not be read, true on failure
     static bool ReadErrors(filemap* FileMap, errors* Errors); // Read errors of the memory map of FileMap (if not null) and of the other memory maps (e.g. network storage unavailable), true if any
-    static bool OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite = false, size_t HeaderSize = 0, const directory* Dir = nullptr, const atomic<bool>* Cancel = nullptr); // Only the header is read if HeaderSize is not 0, the file is opened relative to Dir if it is directly in it, only for reading if it can not be written, tried again a few times if it can not be open (no new try if Cancel is set)
+    static bool OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite = false, size_t HeaderSize = 0, const directory* Dir = nullptr, const atomic<bool>* Cancel = nullptr, const file_inuse& InUse = {}); // Only the header is read if HeaderSize is not 0, the file is opened relative to Dir if it is directly in it, only for reading if it can not be written, tried again a few times if it can not be open (no new try if Cancel is set); InUse: called (the file is then not open, not tried again before) if it can not be written because it is used by another program, true if the opening for writing must be tried again
 };
 
 #endif

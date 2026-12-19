@@ -22,6 +22,8 @@ using namespace std;
 
 //---------------------------------------------------------------------------
 struct parse_info;
+struct track_analysis;
+class reports;
 
 //---------------------------------------------------------------------------
 class core
@@ -44,17 +46,40 @@ private:
     // Reversibility data, after Global (so destroyed before it): it has pointers to members of Global
     rawcooked                   RAWcooked;
 
+    // Reports written during the analysis of the files, if requested
+    shared_ptr<reports>         Reports;
+
     // Parsing of the inputs
     bool                        ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding = false);
-    bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, metadata* Metadata);
-    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, metadata* Metadata);
+    bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis);
+    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis);
     int                         ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos);
     int                         ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName);
     int                         ParseFile(size_t Files_Pos);
+    // File just opened in FileMap, half written by an edit whose rewrite in place was interrupted, with its backup next to it: restored if the user accepts (see global::Restore_Ask()),
+    // then opened again with Open (true if it can not be opened, the error is set); true if FileMap is not usable
+    bool                        Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open);
     friend struct parse_info;
 };
 
 //---------------------------------------------------------------------------
 int Help_Edit(); // List of the edit keys of all formats (used by the command line management)
+int Help_Rules(); // List of the rules about the metadata of all formats, per rule set (used by the command line management)
+
+//---------------------------------------------------------------------------
+// True if this value of a field (name as for an edit) of a format violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set)
+// No file is needed (e.g. value of an edit, of a template, or typed in a user interface); rules about the file (its name, its size) are checked only with what is known in File
+// Custom: rules of the user, checked if their rule set is in RuleSets; Exceptions: exceptions to the rules
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr, const shared_ptr<const custom_rules>& Custom = nullptr, rule_exceptions Exceptions = 0);
+
+//---------------------------------------------------------------------------
+// Rules of the user from a JSON text (--rules-file), in the format of the conformance input of embARC:
+// {"Rules": [{"Column": "CREATOR", "Operator": "STARTS_WITH", "Value": "US, "}]}
+// Column: column of embARC (e.g. COPYRIGHT_STATEMENT) or name of a field (as for an edit, e.g. Copyright)
+// Operator: MIN, MAX (Value is a number), EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH, NOT_EMPTY (Value is not used)
+// Value: string or number. A "Name" string next to "Rules" is the name of the rule set (not in embARC), other members are ignored
+// False if the text is not valid (JSON, column, operator, value), Error is then the message, with the line and column or the position of the rule
+bool Rules_Parse(const char* Data, size_t Size, custom_rules& Rules, string& Error);
+bool Rules_Load(const string& FileName, custom_rules& Rules, string& Error); // Same from a file, false also if the file can not be read
 
 #endif

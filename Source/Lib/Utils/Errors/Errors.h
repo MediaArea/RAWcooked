@@ -107,6 +107,7 @@ public:
     void                        Error(parser Parser, error::type Type, error::generic::code Code, const string& String);
     bool                        HasErrors() { return HasErrors_Value.load(); }
     bool                        HasWarnings() { return HasWarnings_Value.load(); }
+    size_t                      ErrorCount() { return ErrorCount_Value.load(); } // Errors set since the creation, also after ClearErrors(): a run can know whether new ones came
     void                        ClearErrors() { DeleteStrings(); }
 
 private:
@@ -124,6 +125,7 @@ private:
     void                        DeleteStrings();
     std::atomic<bool>           HasErrors_Value { false };
     std::atomic<bool>           HasWarnings_Value { false };
+    std::atomic<size_t>         ErrorCount_Value { 0 };
     std::mutex                  Mutex;
 };
 

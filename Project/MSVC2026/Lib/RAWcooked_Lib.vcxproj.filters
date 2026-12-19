@@ -183,6 +183,9 @@
     <ClInclude Include="..\..\..\Source\Lib\Utils\BitStream\BitStream.h">
       <Filter>Header Files\Utils\BitStream</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.h">
+      <Filter>Header Files\Utils\CRC32</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.h">
       <Filter>Header Files\Utils\CRC32</Filter>
     </ClInclude>
@@ -369,6 +372,9 @@
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.h">
       <Filter>Header Files\Utils\FileIO</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Utils\Json\Json.h">
+      <Filter>Header Files\Utils</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Utils\FileIO\FileChecker.h">
       <Filter>Header Files\Utils\FileIO</Filter>
     </ClInclude>
@@ -414,6 +420,12 @@
     <ClInclude Include="..\..\..\Source\Lib\Core\Core.h">
       <Filter>Header Files\Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Core\Embarc.h">
+      <Filter>Header Files\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\Source\Lib\Core\Embarc_Cli.h">
+      <Filter>Header Files\Core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\Source\Lib\Core\Global.h">
       <Filter>Header Files\Core</Filter>
     </ClInclude>
@@ -431,6 +443,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\CRC32C.cpp">
+      <Filter>Source Files\Utils\CRC32</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Utils\CRC32\ZenCRC32.cpp">
       <Filter>Source Files\Utils\CRC32</Filter>
     </ClCompile>
@@ -575,6 +590,9 @@
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\Input_Base.cpp">
       <Filter>Source Files\Utils\FileIO</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\Source\Lib\Utils\Json\Json.cpp">
+      <Filter>Source Files\Utils</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Utils\FileIO\FileWriter.cpp">
       <Filter>Source Files\Utils\FileIO</Filter>
     </ClCompile>
@@ -606,6 +624,12 @@
       <Filter>Source Files\Uncompressed\AVI</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Core\Core.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\Source\Lib\Core\Embarc.cpp">
+      <Filter>Source Files\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\Source\Lib\Core\Embarc_Cli.cpp">
       <Filter>Source Files\Core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\Source\Lib\Core\Global.cpp">

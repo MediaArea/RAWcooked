@@ -17,8 +17,10 @@
 class GUI_Main;
 class GUI_Main_Metadata_Delegate;
 class GUI_Main_Metadata_Tree;
+class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QTreeWidgetItem;
 struct gui_field;
 struct gui_track;
@@ -41,10 +43,14 @@ public:
 
     // The track is made visible (expanded, scrolled to)
     void                        Track_Show(size_t Package, size_t Track);
-    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package encoded)
+    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package encoded or saved)
 
     // Before an action: the value being typed is taken and its editor closed; false if it is not valid (the editor stays open)
     bool                        Editor_Close();
+    bool                        Editor_IsOpen() const; // A value is being typed
+
+    // Hint over the values: how to edit them, or why a package which had a quick analysis is not read in full
+    void                        Help_Update();
 
 Q_SIGNALS:
     void                        Modified(); // A value was edited or reverted
@@ -54,6 +60,8 @@ private:
 
     // Widgets
     QLineEdit*                  Filter = nullptr;
+    QCheckBox*                  Violations = nullptr;   // Only the fields violating the active rule sets are shown
+    QPushButton*                Templates = nullptr;    // Menu of the templates of edits
     QLabel*                     Help = nullptr;
     GUI_Main_Metadata_Tree*     Tree = nullptr;
     friend class GUI_Main_Metadata_Delegate;
@@ -70,6 +78,7 @@ private:
     int                         Columns_Wanted_Files = 0; // Width the last column needs for the fields and for the tracks
     int                         Columns_Wanted_Files_Fields = 0; // Width the last column needs for the fields only
     bool                        Updating = false;       // The tree is changed by the view, not by the user
+    bool                        HasEditable = false;    // A field shown can be edited
     size_t                      Generation = 0;         // Count of refreshes: the items of the tree are other ones after a refresh
 
     // Content of an item, nullptr if it is not the one of the last refresh
@@ -79,17 +88,25 @@ private:
     // Items
     QTreeWidgetItem*            Item_Find(size_t Package, size_t Track) const; // Item of a track, nullptr if it has none
     void                        Item_Field_Update(QTreeWidgetItem* Item); // Texts and look of a field
-    void                        Item_Track_Update(QTreeWidgetItem* Item); // Texts of a track and of its groups (items of fields are not changed)
+    void                        Item_Track_Update(QTreeWidgetItem* Item); // Texts and marks of a track and of its groups (items of fields are not changed)
 
     // Edition
-    bool                        Field_Edit(QTreeWidgetItem* Item, const QString& Text); // Text typed by the user in the editor
+    bool                        Field_Edit(QTreeWidgetItem* Item, const QString& Text, bool Ask = true); // Text typed by the user in the editor; Ask: what the value alone does not show is confirmed by the user
     void                        Field_Revert(QTreeWidgetItem* Item);
     void                        Track_Revert(QTreeWidgetItem* Item);
     bool                        Field_Copy(QTreeWidgetItem* Item);
     void                        Menu_Show(QTreeWidgetItem* Item, const QPoint& Position);
 
+    // Templates of edits (files of GUI_Templates), for the track of the current item, else for the first track shown
+    QTreeWidgetItem*            Templates_Track() const; // Item of this track, nullptr if no track is shown
+    void                        Templates_Menu(); // Content of the menu of the templates, when it is shown
+    void                        Template_Apply(const QString& Name); // The values of the template become modified values of the fields of the track, after a confirmation
+    void                        Template_Save(); // The modified values of the track are saved as a template, its name is asked
+    void                        Templates_Manage(); // Dialog of the templates
+
     // View
     void                        Filter_Apply();
+    bool                        Filter_IsSet() const; // Not all the fields are shown
     void                        Columns_Measure();
     void                        Columns_Fit();
     void                        Help_Color(); // Hint in the grey of the place holders of the theme

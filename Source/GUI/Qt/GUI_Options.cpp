@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Options.h"
 #include <QDir>
+#include <QFileInfo>
 #include <QMetaType>
 #include <QProcess>
 #include <QRegularExpression>
@@ -32,6 +33,7 @@ static const int C = Operation_Check;
 static const char* const Group_General = QT_TRANSLATE_NOOP("GUI_Options", "General");
 static const char* const Group_Checks = QT_TRANSLATE_NOOP("GUI_Options", "Checks");
 static const char* const Group_Encoding = QT_TRANSLATE_NOOP("GUI_Options", "Encoding");
+static const char* const Group_Rules = QT_TRANSLATE_NOOP("GUI_Options", "Rules");
 static const char* const Group_Advanced = QT_TRANSLATE_NOOP("GUI_Options", "Advanced");
 
 //---------------------------------------------------------------------------
@@ -453,6 +455,65 @@ static const gui_option Options_List[] =
     },
 
     //-----------------------------------------------------------------------
+    // Rules, in the order of the rule sets of the library: a rule set activates the ones before it
+    // Given to an edit only: an analysis collects the violations of all the rule sets, the views show the ones of the active rule sets
+    {
+        "RulesSmpteC", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "DPX (SMPTE ST 268) requirements (--rules-smpte-c)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "Values the format requires: magic number, offset to image data, version number, total image file size, image orientation, "
+        "count, size and characteristics of the image elements."),
+        gui_option::Type_Bool,
+        "--rules-smpte-c|",
+        "1", M, nullptr,
+    },
+    {
+        "RulesFadgiSr", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "FADGI strongly recommended (--rules-fadgi-sr)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "Image filename, creation date/time, creator and project name, as the FADGI guidelines for DPX files expect them. "
+        "The DPX requirements are also checked."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-sr|",
+        "0", M, nullptr,
+    },
+    // Exceptions to the rules of a rule set are after it. Also given to an analysis: the violations depend on them
+    {
+        "RulesFadgiSrAllowSmpteDate", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "Allow SMPTE date format in Creation date/time (--rules-fadgi-sr-allow-smpte-date)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "A date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted. "
+        "The open packages must be analyzed again after a change."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-sr-allow-smpte-date|",
+        "0", A | M, nullptr,
+    },
+    {
+        "RulesFadgiR", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "FADGI recommended (--rules-fadgi-r)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "Copyright, source image date/time, input device name and serial number, frame position in sequence and sequence length. "
+        "The rule sets above are also checked."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-r|",
+        "0", M, nullptr,
+    },
+    {
+        "RulesFadgiRAllowSmpteDate", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "Allow SMPTE date format in Source image date/time (--rules-fadgi-r-allow-smpte-date)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "A date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted. "
+        "The open packages must be analyzed again after a change."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-r-allow-smpte-date|",
+        "0", A | M, nullptr,
+    },
+    {
+        "RulesFadgiO", Group_Rules, QT_TRANSLATE_NOOP("GUI_Options", "FADGI optional (--rules-fadgi-o)"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "User-defined header length, film manufacturing ID code, film type, user identification and user defined data. "
+        "The rule sets above are also checked."),
+        gui_option::Type_Bool,
+        "--rules-fadgi-o|",
+        "0", M, nullptr,
+    },
+
+    //-----------------------------------------------------------------------
     // Advanced
     {
         "Io", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Reading method of Matroska files (--io)"),
@@ -518,6 +579,29 @@ Presets_List[] =
     { "Gaps",               "--accept-gaps",    "",     nullptr }, // No option asks again once --all accepts
     { "Info",               "1",                "0",    "--no-info" },
     { "ComputeOutputHash",  "1",                "1",    "--no-compute-output-hash" }, // Both presets set it
+};
+
+//---------------------------------------------------------------------------
+// Options of the rule sets, in the order of the rule sets of the library
+static const char* const RuleSets_List[] =
+{
+    "RulesSmpteC",
+    "RulesFadgiSr",
+    "RulesFadgiR",
+    "RulesFadgiO",
+};
+
+//---------------------------------------------------------------------------
+// Options of the exceptions to the rules, in the order of the exceptions of the library, with the position of their rule set
+struct rule_exception_option
+{
+    const char*                 Name;
+    int                         RuleSet;
+};
+static const rule_exception_option RuleExceptions_List[] =
+{
+    { "RulesFadgiSrAllowSmpteDate", 1 },
+    { "RulesFadgiRAllowSmpteDate",  2 },
 };
 
 //***************************************************************************
@@ -750,6 +834,49 @@ QString GUI_Options::Where(const QString& Name)
     return Option ? tr("%1 > %2").arg(tr(Option->Group), tr(Option->Label)) : QString();
 }
 
+//---------------------------------------------------------------------------
+QString GUI_Options::Label(const QString& Name)
+{
+    const gui_option* Option = Find(Name);
+    return Option ? tr(Option->Label) : QString();
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Group_Help(const char* Group)
+{
+    if (Group == Group_Rules)
+        return tr("Rule sets about the metadata of DPX files. "
+                  "The Metadata view marks the fields violating the active rule sets, with the count of files in violation, "
+                  "and a value violating them is refused when a field is edited. "
+                  "The files are checked against all the rule sets when they are opened: no new analysis is needed after a change of rule set here. "
+                  "An exception (Allow...) accepts values its rule set refuses.");
+    return QString();
+}
+
+//---------------------------------------------------------------------------
+QStringList GUI_Options::RuleSets_Names()
+{
+    QStringList List;
+    for (const char* const Name : RuleSets_List)
+        List += QLatin1String(Name);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+QStringList GUI_Options::RuleExceptions_Names()
+{
+    QStringList List;
+    for (const rule_exception_option& Exception : RuleExceptions_List)
+        List += QLatin1String(Exception.Name);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+int GUI_Options::RuleException_RuleSet(int Exception)
+{
+    return Exception >= 0 && Exception < (int)(sizeof(RuleExceptions_List) / sizeof(*RuleExceptions_List)) ? RuleExceptions_List[Exception].RuleSet : -1;
+}
+
 //***************************************************************************
 // Preset of the checks
 //***************************************************************************
@@ -792,8 +919,14 @@ QStringList GUI_Options::Preset_Values(const QString& Preset, const gui_option& 
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-QString GUI_Options::Value(const QString& Name) const
+QString GUI_Options::Value(const QString& Name, bool WithTemporary) const
 {
+    if (WithTemporary)
+    {
+        const auto Temporary = Values_Temporary.constFind(Name);
+        if (Temporary != Values_Temporary.constEnd())
+            return Temporary.value();
+    }
     const auto Stored = Values.constFind(Name);
     if (Stored != Values.constEnd())
         return Stored.value();
@@ -804,7 +937,7 @@ QString GUI_Options::Value(const QString& Name) const
     // Not set: as the preset has it, for an option the preset decides
     if (Option != Preset())
     {
-        const QStringList Decided = Preset_Values(Value(QString::fromLatin1(Preset()->Name)), *Option);
+        const QStringList Decided = Preset_Values(Value(QString::fromLatin1(Preset()->Name), WithTemporary), *Option);
         if (!Decided.isEmpty())
             return Decided.first();
     }
@@ -820,10 +953,13 @@ void GUI_Options::Value_Set(const QString& Name, const QString& Value)
         return;
     if (Option != Preset())
     {
-        const QStringList Decided = Preset_Values(this->Value(QString::fromLatin1(Preset()->Name)), *Option);
+        const QStringList Decided = Preset_Values(this->Value(QString::fromLatin1(Preset()->Name), false), *Option);
         if (!Decided.isEmpty() && !Decided.contains(Value))
             return; // No argument of the command line gives this value after the preset
     }
+
+    // The preferences are what is used from now on
+    Values_Temporary.remove(Name);
 
     // Set only if it is not the value the option has without being set
     Values.remove(Name);
@@ -839,6 +975,40 @@ void GUI_Options::Value_Set(const QString& Name, const QString& Value)
             if (!Decided.isEmpty() && Values.contains(Other_Name) && !Decided.contains(Values[Other_Name]))
                 Values.remove(Other_Name);
         }
+}
+
+//---------------------------------------------------------------------------
+void GUI_Options::Value_Temporary_Set(const QString& Name, const QString& Value)
+{
+    // Options which no preset decides only: their values do not depend on other options
+    const gui_option* Option = Find(Name);
+    if (!Option || Option == Preset() || Preset_Find(*Option) || !Value_IsValid(*Option, Value))
+        return;
+
+    Values_Temporary.remove(Name);
+    if (Value != this->Value(Name))
+        Values_Temporary[Name] = Value;
+}
+
+//---------------------------------------------------------------------------
+int GUI_Options::RuleSets() const
+{
+    // A rule set activates the ones before it, as the options of the command line do
+    int Result = 0;
+    bool IsActive = false;
+    for (int i = (int)(sizeof(RuleSets_List) / sizeof(*RuleSets_List)) - 1; i >= 0; i--)
+    {
+        if (Value(QLatin1String(RuleSets_List[i])) == QLatin1String("1"))
+            IsActive = true;
+        if (IsActive)
+            Result |= 1 << i;
+    }
+
+    // Exceptions to the rules of the active rule sets
+    for (int i = 0; i < (int)(sizeof(RuleExceptions_List) / sizeof(*RuleExceptions_List)); i++)
+        if ((Result & (1 << RuleExceptions_List[i].RuleSet)) && Value(QLatin1String(RuleExceptions_List[i].Name)) == QLatin1String("1"))
+            Result |= 1 << (RuleExceptions_Shift + i);
+    return Result;
 }
 
 //---------------------------------------------------------------------------
@@ -874,6 +1044,12 @@ bool GUI_Options::Save()
 QString GUI_Options::Settings_FileName()
 {
     return QDir::toNativeSeparators(options_settings().fileName());
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Templates_Directory()
+{
+    return QDir::toNativeSeparators(QFileInfo(options_settings().fileName()).absoluteDir().filePath(QStringLiteral("Templates")));
 }
 
 //***************************************************************************

@@ -58,7 +58,7 @@ DEFINES += FLAC__NO_DLL FLAC__HAS_OGG=0 FLAC__NO_ASM
 
 win32 {
     DEFINES *= _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE
-    LIBS += -ladvapi32 -lshell32
+    LIBS += -ladvapi32 -lshell32 -luser32
 }
 
 unix {
@@ -115,6 +115,7 @@ HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.h \
     $$PWD/../../Source/GUI/Qt/GUI_Package.h \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.h \
+    $$PWD/../../Source/GUI/Qt/GUI_Templates.h \
     $$PWD/../../Source/GUI/Qt/GUI_Worker.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder.h \
     $$PWD/../../Source/Lib/CoDec/FFV1/Coder/FFV1_Coder_GolombRice.h \
@@ -136,6 +137,8 @@ HEADERS += \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Track.h \
     $$PWD/../../Source/Lib/Core/Config.h \
     $$PWD/../../Source/Lib/Core/Core.h \
+    $$PWD/../../Source/Lib/Core/Embarc.h \
+    $$PWD/../../Source/Lib/Core/Embarc_Cli.h \
     $$PWD/../../Source/Lib/Core/Global.h \
     $$PWD/../../Source/Lib/Core/Help.h \
     $$PWD/../../Source/Lib/Core/Input.h \
@@ -189,6 +192,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Uncompressed/WAV/WAV.h \
     $$PWD/../../Source/Lib/Utils/BitStream/BitStream.h \
     $$PWD/../../Source/Lib/Utils/Buffer/Buffer.h \
+    $$PWD/../../Source/Lib/Utils/CRC32/CRC32C.h \
     $$PWD/../../Source/Lib/Utils/CRC32/ZenCRC32.h \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.h \
@@ -196,6 +200,7 @@ HEADERS += \
     $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.h \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.h \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.h \
+    $$PWD/../../Source/Lib/Utils/Json/Json.h \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.h \
     $$PWD/../../Source/Lib/Utils/RawFrame/RawFrame.h \
     $$PWD/../../Source/Lib/Utils/Trace/Trace.h
@@ -215,6 +220,7 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Package.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Templates.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Worker.cpp
 
 # The library: same sources as in Project/GNU/CLI/Makefile.am, they are not compiled as the user interface (see below)
@@ -236,6 +242,8 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Reversibility.cpp \
     $$PWD/../../Source/Lib/Compressed/RAWcooked/Track.cpp \
     $$PWD/../../Source/Lib/Core/Core.cpp \
+    $$PWD/../../Source/Lib/Core/Embarc.cpp \
+    $$PWD/../../Source/Lib/Core/Embarc_Cli.cpp \
     $$PWD/../../Source/Lib/Core/Global.cpp \
     $$PWD/../../Source/Lib/Core/Help.cpp \
     $$PWD/../../Source/Lib/Core/Input.cpp \
@@ -273,6 +281,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Uncompressed/PSD/PSD.cpp \
     $$PWD/../../Source/Lib/Uncompressed/TIFF/TIFF.cpp \
     $$PWD/../../Source/Lib/Uncompressed/WAV/WAV.cpp \
+    $$PWD/../../Source/Lib/Utils/CRC32/CRC32C.cpp \
     $$PWD/../../Source/Lib/Utils/CRC32/ZenCRC32.cpp \
     $$PWD/../../Source/Lib/Utils/Errors/Errors.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileChecker.cpp \
@@ -280,6 +289,7 @@ SOURCES_LIB = \
     $$PWD/../../Source/Lib/Utils/FileIO/FileMetadata.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/FileWriter.cpp \
     $$PWD/../../Source/Lib/Utils/FileIO/Input_Base.cpp \
+    $$PWD/../../Source/Lib/Utils/Json/Json.cpp \
     $$PWD/../../Source/Lib/Utils/MD5/MD5_Lanes.cpp \
     $$PWD/../../Source/Lib/Utils/Trace/Trace.cpp \
     $$PWD/../../Source/Lib/Utils/RawFrame/RawFrame.cpp

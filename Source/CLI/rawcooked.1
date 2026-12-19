@@ -38,6 +38,9 @@ Displays the help guide.
 .B --help-edit
 Displays the help guide for edit options.
 .TP
+.B --help-rules
+Displays the rules of the rule sets about the metadata of the files (see --rules-smpte-c).
+.TP
 .B --version
 Tells you which installed version you are using.
 .TP
@@ -217,6 +220,132 @@ Do not carry out conformance check (see above).
 .br
 This is default, but may change in the future.
 .TP
+.B --rules-smpte-c
+Checks the metadata of the files against the requirements of their format (DPX: SMPTE ST 268), during the analysis of the files. The count of files violating the rules and the fields concerned are shown as a warning, nothing else is changed.
+.br
+The rules are listed by using --help-rules option.
+.br
+This is currently implemented for DPX.
+.TP
+.B --rules-fadgi-sr
+Same with the rules strongly recommended by the FADGI guidelines for embedded metadata, and --rules-smpte-c.
+.TP
+.B --rules-fadgi-r
+Same with the rules recommended by the FADGI guidelines for embedded metadata, and --rules-fadgi-sr.
+.TP
+.B --rules-fadgi-o
+Same with the optional rules of the FADGI guidelines for embedded metadata, and --rules-fadgi-r.
+.TP
+.B --no-rules-smpte-c
+Do not check the rules of --rules-smpte-c, nor the ones of the rule sets which include them (see above).
+.br
+This is default.
+.TP
+.B --no-rules-fadgi-sr
+Same for the rules of --rules-fadgi-sr.
+.TP
+.B --no-rules-fadgi-r
+Same for the rules of --rules-fadgi-r.
+.TP
+.B --no-rules-fadgi-o
+Same for the rules of --rules-fadgi-o.
+.TP
+.B --rules-fadgi-sr-allow-smpte-date
+Exception to the rules of --rules-fadgi-sr: a date and time as in the DPX specification (yyyy:mm:dd:hh:mm:ssLTZ) is also accepted in Creation date/time. No effect without --rules-fadgi-sr.
+.TP
+.B --rules-fadgi-r-allow-smpte-date
+Exception to the rules of --rules-fadgi-r: same for Source image date/time. No effect without --rules-fadgi-r.
+.TP
+.B --no-rules-fadgi-sr-allow-smpte-date
+No exception to the rules of --rules-fadgi-sr (see above).
+.br
+This is default.
+.TP
+.B --no-rules-fadgi-r-allow-smpte-date
+No exception to the rules of --rules-fadgi-r (see above).
+.br
+This is default.
+.TP
+.B --rules-file \fIvalue\fR
+Same with the rules of the JSON file \fIvalue\fR, as their own rule set (Custom, or the "Name" of the file), without the other rule sets. Format of the file (the one of the conformance input of embARC):
+.br
+{"Rules": [{"Column": "Creator", "Operator": "STARTS_WITH", "Value": "US, "}]}
+.br
+Column is the name of a field (see --help-edit) or of a column of embARC (e.g. COPYRIGHT_STATEMENT). Operator is MIN, MAX, EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH or NOT_EMPTY (no Value).
+.TP
+.B --metadata
+Show the summary of the metadata of each track after the analysis of the files: per group and field, the value if it is the same in all files, first --> last if the values are a sequence, else (multiple values).
+.TP
+.B --no-metadata
+Do not show the summary of the metadata (see above).
+.br
+This is default.
+.TP
+.B --metadata-report
+Store the metadata of each file in a sidecar file, during the analysis of the files: a line per file with FileName, FilePath, FileSize then a column per field (CSV), or an object per file with an object per group of fields if the name of the sidecar file ends with .json (JSON).
+.TP
+.B --metadata-report-name \fIvalue\fR
+Set the name of the metadata report file to \fIvalue\fR.
+.br
+Imply --metadata-report.
+.br
+Default value is \fI${Input}.metadata.csv\fR.
+.TP
+.B --no-metadata-report
+Do not store the metadata of each file (see above).
+.br
+This is default.
+.TP
+.B --rules-report
+Store the rules violated by each file in a sidecar file (CSV), during the analysis of the files: a line per file and rule with RowNum (position of the file), FileName, Section, Subsection, Column (field), RuleSet, Error.
+.br
+The rule sets are the ones of the --rules-... options, all rule sets if there is none.
+.TP
+.B --rules-report-name \fIvalue\fR
+Set the name of the rules report file to \fIvalue\fR.
+.br
+Imply --rules-report.
+.br
+Default value is \fI${Input}.rules.csv\fR.
+.TP
+.B --no-rules-report
+Do not store the rules violated by each file (see above).
+.br
+This is default.
+.TP
+.B --sequence-report
+Store the issues in the numbering of the files of each track in a sidecar file (CSV), during the analysis of the files, with Filename, Column, Error, Error Description: Break in Sequence (not the previous number + 1) and Duplicates in Sequence for the number in the file name (Filename), in Image filename, in Source image filename and for Frame position in sequence; Truncated and Inflated if the file has not the size of Total image file size. Only the first issue per column and track.
+.TP
+.B --sequence-report-full
+Same with all issues.
+.TP
+.B --sequence-report-name \fIvalue\fR
+Set the name of the sequence report file to \fIvalue\fR.
+.br
+Imply --sequence-report if --sequence-report-full is not set.
+.br
+Default value is \fI${Input}.sequence.csv\fR.
+.TP
+.B --no-sequence-report
+Do not store the issues in the numbering of the files (see above).
+.br
+This is default.
+.TP
+.B --checksum-report
+Store the CRC-32C of the image data of each file in a sidecar file (CSV), during the analysis of the files, as embARC: a line per file with RowNum (position of the file), FileName, CRC-32C (bytes from Offset to image data to the end of the file, lower case hexadecimal).
+.TP
+.B --checksum-report-name \fIvalue\fR
+Set the name of the checksum report file to \fIvalue\fR.
+.br
+Imply --checksum-report.
+.br
+Default value is \fIImageDataChecksumReport_<yyyyMMddHHmm>.csv\fR (local time) in the directory of \fI${Input}\fR.
+.TP
+.B --no-checksum-report
+Do not store the CRC-32C of the image data of each file (see above).
+.br
+This is default.
+.TP
 .B --decode
 Decode a compressed stream into audio-visual RAW data.
 .br
@@ -243,6 +372,19 @@ Valid keys are listed by using --help-edit option.
 All other features are deactivated when using this option.
 .br
 Options which do not apply to an edit, e.g. about encoding, decoding or output, are refused.
+.br
+In the value of a text or unsigned integer field, %FileName% (name of the file, without directory), %FramePosition% (position of the file in its track, the first one is 1) and %FrameCount% (count of files of the track) are replaced for each file. A file whose value is then not valid is not edited.
+.br
+With the --rules-... options, a value violating a rule of these rule sets is refused, nothing is edited (with a variable in the value, the files whose value violates a rule are not edited).
+.br
+User identification and User defined data (DPX) are in a part of the header whose size changes: a file without room for the value is written again with its image data (in a temporary file next to it, which then replaces it), after a question (see -y and -n). A symbolic link is kept, the file it points to is written again. A file with several names (hard links) is copied next to it (.rawcooked.orig file), written again in place, then the copy is deleted: a file whose rewrite was interrupted is half written, it is refused by all commands until the content of the copy is copied over it. A run meeting such a file with its copy next to it (or to the file a symbolic link points to) asks whether the file must be restored from the copy, which is then deleted, and handles the restored file; the question is asked again after an empty or unknown answer, the 16th one in a row is no. With -y the file is restored, with -n it is not. Same for a field of a part of the header (DPX) which a file does not have, the header is then completed. A smaller value, or no value for both, does not move the image data, the freed bytes are set to zero. Bytes between the user defined header and the image data which are not declared in the header are kept: a file is not edited if such bytes which are not padding (all 0x00 or all 0xFF) would be overwritten or removed. A file is not edited if its new Creator or Input device name (DPX) would change how its image data is decoded (the 10-bit packing of some scanners is chosen from these texts by RAWcooked or FFmpeg). A file which can not be written because it is used by another program: a question offers to retry (after the file is freed), to ignore the file (it is not edited) or to abort (the files not yet edited are left as they are), for this file or for all the other files; the question is asked again after an empty or unknown answer, the 16th one in a row aborts the run. With -y such files are ignored and listed in a warning, with -n the run is aborted.
+.TP
+.B --edit-file \fIvalue\fR
+Same with the edits of the text file \fIvalue\fR: a key=value line per edit, lines beginning with # and empty lines are ignored (UTF-8).
+.br
+A JSON file of changes of embARC is also accepted, e.g. {"CREATOR": "US, Library", "PROJECT_NAME": ""} each name is the name of a column of embARC or a key.
+.br
+Can be used several times, an edit of a later file or of --edit replaces the one of a file having the same key.
 .TP
 .B --hash
 Computes the hash of audio-visual RAW data files.
@@ -258,6 +400,8 @@ This is default, but may change in the future.
 .TP
 .B --framemd5
 Compute the framemd5 of input frames and store it to a sidecar file.
+.br
+With --no-encode, only this file is written: no encoding, no Matroska file.
 .br
 See FFmpeg framemd5 documentation for more information.
 .TP
@@ -339,6 +483,40 @@ If the video encoding format is \fIffv1\fR, you can set the multithreaded encodi
 The default value is variable between \fI16\fR and \fI1024\fR (\fI384\fR with FFmpeg older than 8.0), depending on the video frame size and depth.
 .br
 If the video encoder is ffv1_vulkan, the default value is the FFmpeg default value.
+.SS EMBARC COMPATIBILITY OPTIONS
+Options of embARC CLI 1.4.2 for DPX files, with the same outputs. With one of these options and no option of RAWcooked, the command line is the one of embARC: one input (file, or directory with its subdirectories) and only these options. The program named embarc (any case) always behaves as embARC CLI, whatever the command line.
+.br
+Not as embARC: the CSV and JSON outputs have the values of each image element and of each reserved field, arrays have all their values, and the texts and arrays which are not edited keep their bytes.
+.TP
+.B -print
+Print the metadata of each file.
+.TP
+.B -csv \fIvalue
+Store the metadata of each file in the CSV file \fIvalue\fR.
+.TP
+.B -json \fIvalue
+Store the metadata of each file in the JSON file \fIvalue\fR.
+.TP
+.B -conformanceInputJSON \fIvalue
+Test the metadata of each file with the rules of the JSON file \fIvalue\fR, e.g. {"Rules": [{"Column": "CREATOR", "Operator": "NOT_EMPTY", "Value": ""}]}, and store the results in a CSV file.
+.TP
+.B -conformanceOutputCSV \fIvalue
+Set the name of the file of the results of the rules to \fIvalue\fR.
+.br
+Default value is \fIembarc_cli_conformance_report_<yyyy-MM-dd>.csv\fR (local time) in the directory of the rule file.
+.TP
+.B -applyChangesFromJSON \fIvalue
+Edit the metadata of each file with the changes of the JSON file \fIvalue\fR (see --edit-file), as --edit does it: only the edited fields are written, in the file. A file written again with its image data (see --edit) is accepted without question, and is replaced if the CRC-32C of its image data is the same after.
+.TP
+.B -mixedAsciiMode \fIvalue
+Display texts having bytes which are not printable ASCII: \fI0\fR (the other bytes as [0xNN]), \fI1\fR (the whole field in hexadecimal).
+.br
+Only for this command (embARC keeps it for next runs).
+.br
+Default value is \fI0\fR.
+.TP
+.B -help
+Print the list of the options of embARC.
 .SH EXAMPLE: Encoding using the --all action
 .B rawcooked --all /path_to_av_raw_data/
 This command comprises several commands into one '--all' (see above) that ensures safe image sequence encoding steps are taken. Please see individual flag differences to understand the differences between its use during encoding and decoding.

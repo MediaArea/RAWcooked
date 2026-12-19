@@ -5,10 +5,14 @@
  */
 
 //---------------------------------------------------------------------------
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cfloat>
 #include <climits>
+#include <chrono>
 #include <cstring>
+#include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -33,6 +37,7 @@
 #endif
 #include "Lib/Core/Global.h"
 #include "Lib/Core/Core.h"
+#include "Lib/Core/Embarc.h"
 #include "Lib/Core/Help.h"
 #include "Lib/CoDec/FFmpeg_Library.h"
 //---------------------------------------------------------------------------
@@ -257,10 +262,10 @@ bool global::CheckFFmpeg(bool IsCompressed)
         }
     }
 
-    // FFmpeg binary is needed for encoding
-    if (IsCompressed || !Actions[Action_Encode] || DisplayCommand || !FFmpeg_Version().empty())
+    // FFmpeg binary is needed for encoding, and for the framemd5 file without encoding
+    if (IsCompressed || (!Actions[Action_Encode] && !FrameMd5Only()) || DisplayCommand || !FFmpeg_Version().empty())
         return true;
-    FFmpeg_Error = "Error: FFmpeg binary " + BinName + " can not be run, it is needed for encoding";
+    FFmpeg_Error = "Error: FFmpeg binary " + BinName + " can not be run, it is needed for " + (Actions[Action_Encode] ? "encoding" : "the framemd5 file");
     if (!BinName_IsProvided)
         FFmpeg_Error += " (ffmpeg-ma or ffmpeg is searched in the directory of the executable, in its ffmpeg, ffmpeg/lib or ffmpeg/bin subdirectory or in PATH)";
     FFmpeg_Error += '.';
@@ -464,6 +469,18 @@ int global::SetDecode(bool Value)
 }
 
 //---------------------------------------------------------------------------
+// Edit having this key in a list of edits (the case of the keys is ignored), end of the list if none
+static map<string, string>::iterator Edits_Find(map<string, string>& Edits, const string& Key)
+{
+    auto Lower = [](string Text) -> string { transform(Text.begin(), Text.end(), Text.begin(), ::tolower); return Text; };
+    const auto Key_Lower = Lower(Key);
+    auto Edit = Edits.begin();
+    while (Edit != Edits.end() && Lower(Edit->first) != Key_Lower)
+        ++Edit;
+    return Edit;
+}
+
+//---------------------------------------------------------------------------
 int global::SetEdit(const char* Value)
 {
     int Result = SetAll(false);
@@ -476,9 +493,256 @@ int global::SetEdit(const char* Value)
         return 1;
     }
     auto ValueS = string(Value);
-    Edits[ValueS.substr(0, Delimiter - Value)] = ValueS.substr(Delimiter - Value + 1);
+    const auto Key = ValueS.substr(0, Delimiter - Value);
+    const auto Previous = Edits_Find(Edits, Key);
+    if (Previous != Edits.end())
+        Edits.erase(Previous); // A later edit replaces the one having the same key, whatever the case of the key
+    Edits[Key] = ValueS.substr(Delimiter - Value + 1);
     Edits_Enabled = true;
     return 0;
+}
+
+//---------------------------------------------------------------------------
+bool Edits_Load(const string& FileName, vector<pair<string, string>>& Edits, string& Error)
+{
+    Edits.clear();
+    Error.clear();
+    filemap FileMap;
+    if (FileMap.Open_ReadMode(FileName))
+    {
+        Error = "file '" + FileName + "' can not be read";
+        return false;
+    }
+    const auto Data = (const char*)FileMap.Data();
+    const auto Size = FileMap.Size();
+    if (Embarc_Edits_IsJson(Data, Size))
+    {
+        // File of changes of embARC
+        if (!Embarc_Edits_Parse(Data, Size, Edits, Error))
+        {
+            Error = "file '" + FileName + "', " + Error;
+            return false;
+        }
+        return true;
+    }
+    size_t Pos = Size >= 3 && !memcmp(Data, "\xEF\xBB\xBF", 3) ? 3 : 0; // BOM
+    for (size_t Line = 1; Pos < Size; Line++)
+    {
+        // Line without its end
+        auto End = Pos;
+        while (End < Size && Data[End] != '\n')
+            End++;
+        auto Text_End = End;
+        if (Text_End > Pos && Data[Text_End - 1] == '\r')
+            Text_End--;
+        auto Begin = Pos;
+        Pos = End + 1;
+        while (Begin < Text_End && (Data[Begin] == ' ' || Data[Begin] == '\t'))
+            Begin++;
+        if (Begin == Text_End || Data[Begin] == '#')
+            continue; // Empty line or comment
+
+        // Key without spaces around it, the value is kept as is
+        auto Delimiter = Begin;
+        while (Delimiter < Text_End && Data[Delimiter] != '=')
+            Delimiter++;
+        auto Key_End = Delimiter;
+        while (Key_End > Begin && (Data[Key_End - 1] == ' ' || Data[Key_End - 1] == '\t'))
+            Key_End--;
+        if (Delimiter == Text_End || Key_End == Begin)
+        {
+            Edits.clear();
+            Error = "line " + to_string(Line) + " of file '" + FileName + "' is not in the key=value form";
+            return false;
+        }
+        Edits.emplace_back(string(Data + Begin, Key_End - Begin), string(Data + Delimiter + 1, Text_End - Delimiter - 1));
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+string ChecksumReport_DefaultName()
+{
+    const auto Time = time(nullptr);
+    struct tm Local;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        const auto IsOk = !localtime_s(&Local, &Time);
+    #else
+        const auto IsOk = localtime_r(&Time, &Local) != nullptr;
+    #endif
+    char Text[32];
+    if (!IsOk || !strftime(Text, sizeof(Text), "%Y%m%d%H%M", &Local))
+        Text[0] = '\0';
+    return string("ImageDataChecksumReport_") + Text + ".csv";
+}
+
+//---------------------------------------------------------------------------
+bool Edits_Save(const string& FileName, const vector<pair<string, string>>& Edits, string& Error)
+{
+    Error.clear();
+    string Content;
+    for (const auto& Edit : Edits)
+    {
+        const auto& Key = Edit.first;
+        if (Key.empty() || Key.find_first_of("=\r\n") != string::npos || Key[0] == '#' || Key[0] == ' ' || Key[0] == '\t' || Key.back() == ' ' || Key.back() == '\t' || Edit.second.find_first_of("\r\n") != string::npos)
+        {
+            Error = "edit \"" + Key + "\" can not be stored in a file";
+            return false;
+        }
+        Content += Key;
+        Content += '=';
+        Content += Edit.second;
+        Content += '\n';
+    }
+    file File;
+    if (File.Open_WriteMode(FileName, string(), false, true))
+    {
+        Error = "file '" + FileName + "' can not be created";
+        return false;
+    }
+    const auto Write_Result = File.Write((const uint8_t*)Content.data(), Content.size());
+    if (File.Close() || Write_Result)
+    {
+        Error = "file '" + FileName + "' can not be written";
+        return false;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+int global::SetEditFile(const char* FileName)
+{
+    int Result = SetAll(false);
+    if (Result)
+        return Result;
+
+    vector<pair<string, string>> List;
+    string Error;
+    if (!Edits_Load(FileName, List, Error)) {
+        cerr << "Error: --edit-file, " << Error << ".\nSee --help-edit for the list of keys." << endl;
+        return 1;
+    }
+    Edits_FromFiles.insert(Edits_FromFiles.end(), List.begin(), List.end());
+    Edits_Enabled = true;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRuleSet(rule_set RuleSet, bool Value)
+{
+    RuleSets = RuleSets_Set(RuleSets, RuleSet, Value);
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRuleException(rule_exception Exception, bool Value)
+{
+    if (Exception < RuleException_Max)
+        RuleExceptions = (rule_exceptions)(Value ? RuleExceptions | (1 << Exception) : RuleExceptions & ~(1 << Exception));
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+// Exception of a --rules-...-allow-... option (Value is true) or of a --no-rules-...-allow-... option (Value is false), RuleException_Max if it is not such an option
+static rule_exception RuleException_FromOption(const char* Option, bool& Value)
+{
+    if (strncmp(Option, "--", 2))
+        return RuleException_Max;
+    Value = strncmp(Option, "--no-", 5) != 0;
+    for (uint8_t i = 0; i < RuleException_Max; i++)
+        if (!strcmp(Option + (Value ? 2 : 5), RuleException_Option((rule_exception)i) + 2))
+            return (rule_exception)i;
+    return RuleException_Max;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRulesFile(const char* FileName)
+{
+    auto Rules = make_shared<custom_rules>();
+    string Error;
+    if (!Rules_Load(FileName, *Rules, Error)) {
+        cerr << "Error: --rules-file, " << Error << '.' << endl;
+        return 1;
+    }
+    CustomRules = Rules;
+    return SetRuleSet(RuleSet_Custom, true);
+}
+
+//---------------------------------------------------------------------------
+int global::SetMetadataShow(bool Value)
+{
+    Metadata_Show = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetMetadataReport(bool Value)
+{
+    MetadataReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetMetadataReportFileName(const char* FileName)
+{
+    MetadataReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRulesReport(bool Value)
+{
+    RulesReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRulesReportFileName(const char* FileName)
+{
+    RulesReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetSequenceReport(bool Value, bool Full)
+{
+    SequenceReport = Value;
+    SequenceReport_Full = Value && Full;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetSequenceReportFileName(const char* FileName)
+{
+    SequenceReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetChecksumReport(bool Value)
+{
+    ChecksumReport = Value;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+int global::SetChecksumReportFileName(const char* FileName)
+{
+    ChecksumReport_FileName = FileName;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
+// Rule set of a --rules-... option (Value is true) or of a --no-rules-... option (Value is false), RuleSet_Max if it is not such an option
+static rule_set RuleSet_FromOption(const char* Option, bool& Value)
+{
+    if (strncmp(Option, "--", 2))
+        return RuleSet_Max;
+    Value = strncmp(Option, "--no-", 5) != 0;
+    for (uint8_t i = 0; i < RuleSet_Max; i++)
+        if (!strcmp(Option + (Value ? 2 : 5), RuleSet_Option((rule_set)i) + 2))
+            return (rule_set)i;
+    return RuleSet_Max;
 }
 
 //---------------------------------------------------------------------------
@@ -930,6 +1194,8 @@ static const char* const Options_NotWithEdit[] =
     "--bin-name", "-b",
     "--check",
     "--check-padding",
+    "--checksum-report",
+    "--checksum-report-name",
     "--compute-output-hash",
     "--decode",
     "--decoder",
@@ -941,10 +1207,18 @@ static const char* const Options_NotWithEdit[] =
     "--hash",
     "--info",
     "--io",
+    "--metadata",
+    "--metadata-report",
+    "--metadata-report-name",
     "--output-name", "-o",
     "--output-version",
     "--rawcooked-file-name", "-r",
     "--restore-owner",
+    "--rules-report",
+    "--rules-report-name",
+    "--sequence-report",
+    "--sequence-report-full",
+    "--sequence-report-name",
     "--show-stats",
     "-threads",
 };
@@ -958,6 +1232,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     AttachmentMaxSize = (size_t)-1;
     Edits_Enabled = false;
     Edits_Help = false;
+    RuleSets = 0;
     IoThreads = 0;
     IgnoreLicenseKey = !License.IsSupported_License();
     SubLicenseId = 0;
@@ -979,6 +1254,8 @@ int global::ManageCommandLine(const char* argv[], int argc)
     ProgressIndicator_Thread = NULL;
 
     const char* Edit_Refused = nullptr; // First option of the command line which can not be used with --edit, wherever --edit is
+    bool RuleSet_Value = false;
+    bool SequenceReport_FullIsRequested = false; // --sequence-report-full, before or after --sequence-report
     for (int i = 1; i < argc; i++)
     {
         if (!Edit_Refused)
@@ -1094,6 +1371,14 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (Value)
                 return Value;
         }
+        else if (strcmp(argv[i], "--edit-file") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetEditFile(argv[++i]);
+            if (Value)
+                return Value;
+        }
         else if (strcmp(argv[i], "--encode") == 0)
         {
             int Value = SetEncode(true);
@@ -1161,6 +1446,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (Value)
                 return Value;
         }
+        else if (strcmp(argv[i], "--help-rules") == 0)
+        {
+            int Value = Help_Rules();
+            if (Value)
+                return Value;
+        }
         else if (strcmp(argv[i], "--info") == 0)
         {
             int Value = SetInfo(true);
@@ -1174,6 +1465,85 @@ int global::ManageCommandLine(const char* argv[], int argc)
                 return Error_Missing(argv[i]);
             int Value = SetLicenseKey(argv[++i], false);
             LogFile_IgnorePos.insert(i);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata") == 0 || strcmp(argv[i], "--no-metadata") == 0)
+        {
+            int Value = SetMetadataShow(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata-report") == 0 || strcmp(argv[i], "--no-metadata-report") == 0)
+        {
+            int Value = SetMetadataReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--metadata-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetMetadataReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetMetadataReport(true);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-report") == 0 || strcmp(argv[i], "--no-rules-report") == 0)
+        {
+            int Value = SetRulesReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetRulesReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetRulesReport(true);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--sequence-report") == 0 || strcmp(argv[i], "--sequence-report-full") == 0 || strcmp(argv[i], "--no-sequence-report") == 0)
+        {
+            if (argv[i][2] == 'n')
+                SequenceReport_FullIsRequested = false;
+            else if (strcmp(argv[i], "--sequence-report-full") == 0)
+                SequenceReport_FullIsRequested = true;
+            int Value = SetSequenceReport(argv[i][2] != 'n', SequenceReport_FullIsRequested);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--sequence-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetSequenceReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            if (!SequenceReport)
+                Value = SetSequenceReport(true, SequenceReport_FullIsRequested);
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--checksum-report") == 0 || strcmp(argv[i], "--no-checksum-report") == 0)
+        {
+            int Value = SetChecksumReport(argv[i][2] != 'n');
+            if (Value)
+                return Value;
+        }
+        else if (strcmp(argv[i], "--checksum-report-name") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetChecksumReportFileName(argv[++i]);
+            if (Value)
+                return Value;
+            Value = SetChecksumReport(true);
             if (Value)
                 return Value;
         }
@@ -1287,6 +1657,26 @@ int global::ManageCommandLine(const char* argv[], int argc)
             if (i + 1 == argc)
                 return Error_Missing(argv[i]);
             if (int Value = SetVersion(argv[++i]))
+                return Value;
+        }
+        else if (strcmp(argv[i], "--rules-file") == 0)
+        {
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetRulesFile(argv[++i]);
+            if (Value)
+                return Value;
+        }
+        else if (RuleException_FromOption(argv[i], RuleSet_Value) != RuleException_Max)
+        {
+            int Value = SetRuleException(RuleException_FromOption(argv[i], RuleSet_Value), RuleSet_Value);
+            if (Value)
+                return Value;
+        }
+        else if (RuleSet_FromOption(argv[i], RuleSet_Value) != RuleSet_Max)
+        {
+            int Value = SetRuleSet(RuleSet_FromOption(argv[i], RuleSet_Value), RuleSet_Value);
+            if (Value)
                 return Value;
         }
         else if (strcmp(argv[i], "--quiet") == 0)
@@ -1455,6 +1845,25 @@ int global::ManageCommandLine(const char* argv[], int argc)
         }
     }
 
+    // Edits of the files: an edit of a later file replaces the one of a previous file, an edit of the command line is kept
+    if (!Edits_FromFiles.empty()) {
+        map<string, string> Edits_Files;
+        for (const auto& Edit : Edits_FromFiles) {
+            const auto Previous = Edits_Find(Edits_Files, Edit.first);
+            if (Previous != Edits_Files.end())
+                Edits_Files.erase(Previous);
+            Edits_Files[Edit.first] = Edit.second;
+        }
+        for (const auto& Edit : Edits_Files)
+            if (Edits_Find(Edits, Edit.first) == Edits.end())
+                Edits[Edit.first] = Edit.second;
+        Edits_FromFiles.clear();
+    }
+    if (Edits_Enabled && Edits.empty()) {
+        cerr << "Error: --edit-file, no edit in the file (only empty lines or comments), nothing to edit.\nSee --help-edit for the list of keys." << endl;
+        return 1;
+    }
+
     if (Edits_Enabled && Edit_Refused) {
         cerr << "Error: option " << Edit_Refused << " can not be used with --edit." << endl;
         return 1;
@@ -1578,6 +1987,7 @@ int global::SetDefaults()
 //---------------------------------------------------------------------------
 void global::ProgressIndicator_Start(size_t Total)
 {
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
     if (ProgressIndicator_IsStarted)
         return;
     ProgressIndicator_IsStarted = true;
@@ -1590,19 +2000,175 @@ void global::ProgressIndicator_Start(size_t Total)
 }
 
 //---------------------------------------------------------------------------
+void global::Edits_BackupLeft(const string& FileName)
+{
+    lock_guard<mutex> Lock(Edits_BackupsLeft_Mutex);
+    Edits_BackupsLeft.push_back(FileName);
+}
+
+//---------------------------------------------------------------------------
+bool global::InUse_Retry(const string& FileName, const function<bool()>& IsFree)
+{
+    // "Retry" for all the other files: a file is tried again without question during this time, then the user is asked again
+    static const auto Retry_Duration = chrono::seconds(5);
+    static const auto Retry_Pause = chrono::milliseconds(250);
+    thread_local string Retry_FileName;
+    thread_local chrono::steady_clock::time_point Retry_End;
+
+    unique_lock<mutex> Lock(InUse_Mutex); // One question at a time
+    for (;;)
+    {
+        if (Cancel || Stop_Requested)
+            return false; // Also after the answer "abort" to the question of another thread
+        if (!IsFree)
+            break;
+
+        // The file may be free now, e.g. after the wait for the question of another thread; tried without the lock (the opening may wait for a thread which waits for its question)
+        const auto Count = InUse_Count;
+        Lock.unlock();
+        if (IsFree())
+            return true;
+        Lock.lock();
+        if (Count == InUse_Count)
+            break; // Else there was another question meanwhile, the file is tried again
+    }
+    auto Answer = inuse_answer::Ignore;
+    switch (Mode)
+    {
+    case AlwaysYes:
+        break;
+    case AlwaysNo:
+        Answer = inuse_answer::Abort;
+        break;
+    default:
+        if (InUse_All == 2 || !InUse_Callback)
+            break;
+        if (InUse_All == 1)
+        {
+            if (Retry_FileName != FileName)
+            {
+                Retry_FileName = FileName;
+                Retry_End = chrono::steady_clock::now() + Retry_Duration;
+            }
+            if (chrono::steady_clock::now() < Retry_End)
+            {
+                Lock.unlock();
+                this_thread::sleep_for(Retry_Pause);
+                return true;
+            }
+        }
+        const auto WasShown = ProgressIndicator_Suspend(); // Under the lock: not shown again by the end of the question of another thread
+        auto All = InUse_All == 1;
+        InUse_Count++;
+        Answer = InUse_Callback(FileName, &All);
+        InUse_All = !All || Answer == inuse_answer::Abort ? 0 : Answer == inuse_answer::Retry ? 1 : 2;
+        if (Cancel)
+            return false; // Canceled during the question
+        if (WasShown && Answer != inuse_answer::Abort)
+            ProgressIndicator_Resume(); // The run goes on
+    }
+    switch (Answer)
+    {
+    case inuse_answer::Retry:
+        Retry_FileName = FileName;
+        Retry_End = chrono::steady_clock::now() + Retry_Duration;
+        return true;
+    case inuse_answer::Abort:
+        InUse_Aborted = FileName;
+        Stop_Requested = true;
+        return false;
+    default:
+        InUse_Ignored.push_back(FileName);
+        return false;
+    }
+}
+
+//---------------------------------------------------------------------------
+bool global::Restore_Ask(const string& FileName, const string& Backup)
+{
+    if (!Restore_Callback)
+        return false; // Nobody can be asked (e.g. not a command line), the file is left as it is
+    unique_lock<mutex> Lock(InUse_Mutex); // One question at a time
+    if (Cancel || Stop_Requested)
+        return false;
+    switch (Mode)
+    {
+    case AlwaysYes:
+        return true;
+    case AlwaysNo:
+        return false;
+    default:;
+    }
+    const auto WasShown = ProgressIndicator_Suspend(); // Under the lock: not shown again by the end of the question of another thread
+    InUse_Count++; // Another question meanwhile, see InUse_Retry()
+    const auto IsYes = Restore_Callback(FileName, Backup);
+    if (Cancel)
+        return false; // Canceled during the question
+    if (WasShown)
+        ProgressIndicator_Resume();
+    return IsYes;
+}
+
+//---------------------------------------------------------------------------
+void global::Restore_Done(const string& FileName, const string& Backup)
+{
+    lock_guard<mutex> Lock(Restored_Mutex);
+    Restored.push_back(FileName);
+    Restored_Backups.insert(Backup);
+}
+
+//---------------------------------------------------------------------------
+bool global::Restore_IsDeleted(const string& Backup)
+{
+    lock_guard<mutex> Lock(Restored_Mutex);
+    return Restored_Backups.find(Backup) != Restored_Backups.end();
+}
+
+//---------------------------------------------------------------------------
 void global::ProgressIndicator_Stop()
 {
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
     ProgressIndicator_IsStarted = false;
+    ProgressIndicator_Suspended = 0;
+    ProgressIndicator_Thread_End();
+}
+
+//---------------------------------------------------------------------------
+bool global::ProgressIndicator_Suspend()
+{
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
+    if (!ProgressIndicator_IsStarted)
+        return false;
+    ProgressIndicator_Suspended++;
+    ProgressIndicator_Thread_End();
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void global::ProgressIndicator_Resume()
+{
+    lock_guard<mutex> Control(ProgressIndicator_Control_Mutex);
+    if (ProgressIndicator_Suspended)
+        ProgressIndicator_Suspended--;
+    if (!ProgressIndicator_Suspended && ProgressIndicator_IsStarted && !ProgressIndicator_Thread && !Quiet)
+        ProgressIndicator_Thread = new thread(global_ProgressIndicator_Show, this);
+}
+
+//---------------------------------------------------------------------------
+// End of the thread, asked with a flag: the counts are not changed, files are still counted by other threads
+void global::ProgressIndicator_Thread_End()
+{
     if (!ProgressIndicator_Thread)
         return;
     {
         lock_guard<mutex> Lock(ProgressIndicator_Mutex); // The thread is waiting or will see the end before a wait
-        ProgressIndicator_Current = ProgressIndicator_Total;
+        ProgressIndicator_IsStopping = true;
     }
     ProgressIndicator_IsEnd.notify_one();
     ProgressIndicator_Thread->join();
     delete ProgressIndicator_Thread;
     ProgressIndicator_Thread = NULL;
+    ProgressIndicator_IsStopping = false;
 }
 
 //---------------------------------------------------------------------------
@@ -1625,12 +2191,23 @@ void global::ProgressIndicator_Show()
     const chrono::seconds Frequency = chrono::seconds(1);
     size_t StallDetection = 0;
     unique_lock<mutex> Lock(ProgressIndicator_Mutex);
-    do
+    for (;;)
     {
-        if (ProgressIndicator_IsPaused)
+        // The end is asked with ProgressIndicator_IsStopping only; nothing is shown during a pause (a question is shown), the progress is shown again after it
+        const bool IsPaused = ProgressIndicator_IsPaused;
+        const auto Wait = [&]() {
+            return ProgressIndicator_IsEnd.wait_for(Lock, Frequency, [&]() { return ProgressIndicator_IsStopping || ProgressIndicator_IsPaused != IsPaused; }) && ProgressIndicator_IsStopping;
+        };
+        if (IsPaused)
+        {
+            ProgressIndicator_Value = (size_t)-1;
+            if (Wait())
+                break;
             continue;
+        }
 
-        size_t ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Current) * ProgressIndicator_Frequency / ProgressIndicator_Total);
+        const auto ProgressIndicator_Count = min((size_t)ProgressIndicator_Current, ProgressIndicator_Total); // A file may be counted several times: never more than the total
+        size_t ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Count) * ProgressIndicator_Frequency / ProgressIndicator_Total);
         if (ProgressIndicator_New == ProgressIndicator_Value)
         {
             StallDetection++;
@@ -1641,7 +2218,7 @@ void global::ProgressIndicator_Show()
                     ProgressIndicator_Frequency *= 10;
                     ProgressIndicator_Value *= 10;
                     Precision++;
-                    ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Current) * ProgressIndicator_Frequency / ProgressIndicator_Total);
+                    ProgressIndicator_New = (size_t)(((float)ProgressIndicator_Count) * ProgressIndicator_Frequency / ProgressIndicator_Total);
                 }
             }
         }
@@ -1670,8 +2247,9 @@ void global::ProgressIndicator_Show()
 
             ProgressIndicator_Value = ProgressIndicator_New;
         }
-    } while (ProgressIndicator_Current != ProgressIndicator_Total // No wait if the progress is already finished, its notification is lost if sent before the wait
-        && ProgressIndicator_IsEnd.wait_for(Lock, Frequency) == cv_status::timeout && ProgressIndicator_Current != ProgressIndicator_Total);
+        if (Wait())
+            break;
+    }
 
     // Show summary
     cerr << '\r';

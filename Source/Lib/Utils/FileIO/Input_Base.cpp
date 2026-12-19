@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include <cmath>
+#include <cstring>
 #include <iostream>
 extern "C"
 {
@@ -301,12 +302,21 @@ void input_base_uncompressed::ParseBuffer_Init()
     FrameHeight = 0;
     FrameOrientation = 0;
     FrameBitDepth = 0;
+    Edit_IsPossible = false;
 }
 
 //---------------------------------------------------------------------------
 void input_base_uncompressed::CopyCommon(const input_base_uncompressed& Parser)
 {
     RAWcooked = Parser.RAWcooked;
+    Track_FileCount = Parser.Track_FileCount;
+    Edits_RuleSets = Parser.Edits_RuleSets;
+    Edits_Only = Parser.Edits_Only;
+    RuleExceptions = Parser.RuleExceptions;
+    Edits_Rewrite = Parser.Edits_Rewrite;
+    CustomRules = Parser.CustomRules;
+    CustomRules_Fields = Parser.CustomRules_Fields;
+    CustomRules_Offset = Parser.CustomRules_Offset;
     SetDetected();
     SetSupported();
 
@@ -375,10 +385,131 @@ size_t input_base_uncompressed::SliceCount(bool LimitedSlices)
     return num_h_slices * num_v_slices;
 }
 
+//---------------------------------------------------------------------------
+// Variables in the value of an edit
+static const char* const Edit_Variable_Names[] =
+{
+    "%FileName%",
+    "%FramePosition%",
+    "%FrameCount%",
+};
+static const size_t Edit_Variable_Count = sizeof(Edit_Variable_Names) / sizeof(const char*);
+
+//---------------------------------------------------------------------------
+// Variable at this position of the value of an edit, Edit_Variable_Count if none
+static size_t Edit_Variable_Find(const string& Value, size_t Pos)
+{
+    for (size_t i = 0; i < Edit_Variable_Count; i++)
+        if (!Value.compare(Pos, strlen(Edit_Variable_Names[i]), Edit_Variable_Names[i]))
+            return i;
+    return Edit_Variable_Count;
+}
+
+//---------------------------------------------------------------------------
+string input_base_uncompressed::Edit_Escape(const string& Value)
+{
+    string Result;
+    Result.reserve(Value.size());
+    for (const auto Char : Value)
+        switch (Char)
+        {
+        case '\\': Result += "\\\\"; break;
+        case '\n': Result += "\\n"; break;
+        case '\r': Result += "\\r"; break;
+        case '\t': Result += "\\t"; break;
+        default: Result += Char;
+        }
+    return Result;
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::Edit_Unescape(string& Value)
+{
+    size_t Out = 0;
+    for (size_t Pos = 0; Pos < Value.size(); Pos++)
+    {
+        auto Char = Value[Pos];
+        if (Char == '\\')
+        {
+            if (++Pos == Value.size())
+                return false;
+            switch (Value[Pos])
+            {
+            case '\\': break;
+            case 'n': Char = '\n'; break;
+            case 'r': Char = '\r'; break;
+            case 't': Char = '\t'; break;
+            default: return false;
+            }
+        }
+        Value[Out++] = Char;
+    }
+    Value.resize(Out);
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::Edit_HasVariable(const string& Value)
+{
+    for (auto Pos = Value.find('%'); Pos != string::npos; Pos = Value.find('%', Pos + 1))
+        if (Edit_Variable_Find(Value, Pos) != Edit_Variable_Count)
+            return true;
+    return false;
+}
+
+//---------------------------------------------------------------------------
+string input_base_uncompressed::Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount)
+{
+    string Result;
+    size_t Begin = 0;
+    for (auto Pos = Value.find('%'); Pos != string::npos; Pos = Value.find('%', Pos))
+    {
+        const auto Variable = Edit_Variable_Find(Value, Pos);
+        if (Variable == Edit_Variable_Count)
+        {
+            Pos++; // Kept as is
+            continue;
+        }
+        Result.append(Value, Begin, Pos - Begin);
+        switch (Variable)
+        {
+        case 0:
+        {
+            const auto Name_Pos = FileName.find_last_of("/\\");
+            Result.append(FileName, Name_Pos == string::npos ? 0 : Name_Pos + 1, string::npos); // Without directory
+            break;
+        }
+        case 1: Result += to_string(FramePosition); break;
+        default: Result += to_string(FrameCount);
+        }
+        Pos += strlen(Edit_Variable_Names[Variable]);
+        Begin = Pos;
+    }
+    Result.append(Value, Begin, string::npos);
+    return Result;
+}
+
+//---------------------------------------------------------------------------
 int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted)
 {
+    return AddEdits(Edits_Wanted, 0);
+}
+
+//---------------------------------------------------------------------------
+int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, rule_sets RuleSets)
+{
+    Edits_RuleSets = RuleSets;
     auto Edits = Edits_Wanted; // The parser removes the edits it handles, the edits wanted must stay for the next sequences
     AddEditsParser(Edits);
+
+    // A value accepted by the parser must not violate a rule (a value with variables is checked for each file)
+    if (RuleSets)
+        for (const auto& Edit : Edits_Wanted) {
+            metadata_rule Rule;
+            if (Edits.find(Edit.first) == Edits.end() && !Edit_HasVariable(Edit.second) && CheckRule(Edit.first, Edit.second, RuleSets, Rule))
+                Edits[Edit.first] = string("violates the ") + RuleSet_Name(Rule.RuleSet, CustomRules.get()) + " rules (" + Rule.Message + ')';
+        }
+
     auto HasUnknownName = false;
     for (auto& Edit : Edits) {
         cerr << "Edit \"" << Edit.first;
@@ -406,6 +537,9 @@ int input_base_uncompressed::ListEdits()
 }
 
 //---------------------------------------------------------------------------
+static const size_t Metadata_Common_Count = 4; // Fields common to all formats, before the ones of the parser
+
+//---------------------------------------------------------------------------
 void input_base_uncompressed::ListMetadata(vector<metadata_field>& Fields)
 {
     // Common to all formats
@@ -416,6 +550,272 @@ void input_base_uncompressed::ListMetadata(vector<metadata_field>& Fields)
     Fields.push_back({ "Format", "Bit depth", nullptr, metadata_field::Unsigned, 0, 0 });
 
     ListMetadataParser(Fields);
+}
+
+//---------------------------------------------------------------------------
+size_t input_base_uncompressed::ListMetadata_CommonCount()
+{
+    return Metadata_Common_Count;
+}
+
+//---------------------------------------------------------------------------
+static const char* const RuleSet_Names[] =
+{
+    "SMPTE-C",
+    "FADGI-SR",
+    "FADGI-R",
+    "FADGI-O",
+    "Custom",
+};
+static_assert(RuleSet_Count == sizeof(RuleSet_Names) / sizeof(const char*), IncoherencyMessage);
+static const char* const RuleSet_Options[] =
+{
+    "--rules-smpte-c",
+    "--rules-fadgi-sr",
+    "--rules-fadgi-r",
+    "--rules-fadgi-o",
+    "--rules-file",
+};
+static_assert(RuleSet_Count == sizeof(RuleSet_Options) / sizeof(const char*), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+const char* RuleSet_Name(rule_set RuleSet, const custom_rules* Custom)
+{
+    if (RuleSet == RuleSet_Custom && Custom && !Custom->Name.empty())
+        return Custom->Name.c_str();
+    return RuleSet < RuleSet_Count ? RuleSet_Names[RuleSet] : "";
+}
+
+//---------------------------------------------------------------------------
+const char* RuleSet_Option(rule_set RuleSet)
+{
+    return RuleSet < RuleSet_Count ? RuleSet_Options[RuleSet] : "";
+}
+
+//---------------------------------------------------------------------------
+rule_sets RuleSets_Set(rule_sets RuleSets, rule_set RuleSet, bool Value)
+{
+    if (RuleSet >= RuleSet_Max)
+        return RuleSet >= RuleSet_Count ? RuleSets : (rule_sets)(Value ? RuleSets | (1 << RuleSet) : RuleSets & ~(1 << RuleSet)); // Not linked to the other rule sets
+
+    // Each rule set activates the previous one
+    if (Value)
+        return (rule_sets)(RuleSets | (((rule_sets)1 << (RuleSet + 1)) - 1));
+    return (rule_sets)(RuleSets & ((((rule_sets)1 << RuleSet) - 1) | ~RuleSets_All));
+}
+
+//---------------------------------------------------------------------------
+struct rule_exception_info
+{
+    rule_set                    RuleSet;
+    const char*                 Option;
+    const char*                 Description;
+};
+static const rule_exception_info RuleException_Infos[] =
+{
+    { RuleSet_FADGI_SR, "--rules-fadgi-sr-allow-smpte-date", "Creation date/time: SMPTE date and time (yyyy:mm:dd:hh:mm:ssLTZ) also accepted" },
+    { RuleSet_FADGI_R,  "--rules-fadgi-r-allow-smpte-date",  "Source image date/time: SMPTE date and time (yyyy:mm:dd:hh:mm:ssLTZ) also accepted" },
+};
+static_assert(RuleException_Max == sizeof(RuleException_Infos) / sizeof(rule_exception_info), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+rule_set RuleException_RuleSet(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].RuleSet : RuleSet_Max;
+}
+
+//---------------------------------------------------------------------------
+const char* RuleException_Option(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].Option : "";
+}
+
+//---------------------------------------------------------------------------
+const char* RuleException_Description(rule_exception Exception)
+{
+    return Exception < RuleException_Max ? RuleException_Infos[Exception].Description : "";
+}
+
+//---------------------------------------------------------------------------
+static const char* const CustomRule_OperatorNames[] =
+{
+    "MIN",
+    "MAX",
+    "EQUALS",
+    "NOT_EQUALS",
+    "CONTAINS",
+    "STARTS_WITH",
+    "ENDS_WITH",
+    "NOT_EMPTY",
+};
+static_assert(custom_rule::Op_Max == sizeof(CustomRule_OperatorNames) / sizeof(const char*), IncoherencyMessage);
+
+//---------------------------------------------------------------------------
+const char* CustomRule_OperatorName(custom_rule::op Operator)
+{
+    return Operator < custom_rule::Op_Max ? CustomRule_OperatorNames[Operator] : "";
+}
+
+//---------------------------------------------------------------------------
+string CustomRule_Message(custom_rule::op Operator, const string& Value)
+{
+    switch (Operator)
+    {
+    case custom_rule::Min: return Value + " or more expected";
+    case custom_rule::Max: return Value + " or less expected";
+    case custom_rule::Equals: return '"' + Value + "\" expected";
+    case custom_rule::NotEquals: return "other than \"" + Value + "\" expected";
+    case custom_rule::Contains: return "text with \"" + Value + "\" expected";
+    case custom_rule::StartsWith: return "text starting with \"" + Value + "\" expected";
+    case custom_rule::EndsWith: return "text ending with \"" + Value + "\" expected";
+    default: return "value expected";
+    }
+}
+
+//---------------------------------------------------------------------------
+// Number of a custom rule or of a field, false if the text is not only a number
+static bool CustomRule_Number(const string& Text, long double& Number)
+{
+    if (Text.empty() || Text.find_first_not_of("0123456789+-.eE") != string::npos)
+        return false; // Also the texts read as a number by strtold (spaces before, hexadecimal, infinity)
+    char* End;
+    Number = strtold(Text.c_str(), &End);
+    return End == Text.c_str() + Text.size();
+}
+
+//---------------------------------------------------------------------------
+bool CustomRule_IsViolated(const custom_rule& Rule, const string& Value, metadata_field::type Type)
+{
+    switch (Rule.Operator)
+    {
+    case custom_rule::Min:
+    case custom_rule::Max:
+    {
+        // A value which is not set or which is not a number violates the rule
+        long double Number, Expected;
+        if (!CustomRule_Number(Value, Number) || !CustomRule_Number(Rule.Value, Expected))
+            return true;
+        return Rule.Operator == custom_rule::Min ? Number < Expected : Number > Expected;
+    }
+    case custom_rule::Equals:
+    case custom_rule::NotEquals:
+    {
+        // Numbers are compared as numbers (e.g. 010 and 10)
+        long double Number, Expected;
+        const auto IsEqual = (Type == metadata_field::Unsigned || Type == metadata_field::Float) && CustomRule_Number(Value, Number) && CustomRule_Number(Rule.Value, Expected) ? Number == Expected : Value == Rule.Value;
+        return IsEqual != (Rule.Operator == custom_rule::Equals);
+    }
+    case custom_rule::Contains:
+        return Value.find(Rule.Value) == string::npos;
+    case custom_rule::StartsWith:
+        return Value.compare(0, Rule.Value.size(), Rule.Value) != 0;
+    case custom_rule::EndsWith:
+        return Value.size() < Rule.Value.size() || Value.compare(Value.size() - Rule.Value.size(), string::npos, Rule.Value) != 0;
+    default:
+        return Value.empty();
+    }
+}
+
+//---------------------------------------------------------------------------
+// Names of fields are compared as the keys of the edits
+static bool Metadata_SameName(const char* Name, const string& Name_Lower)
+{
+    if (!Name || strlen(Name) != Name_Lower.size())
+        return false;
+    for (size_t i = 0; i < Name_Lower.size(); i++)
+        if ((char)tolower((unsigned char)Name[i]) != Name_Lower[i])
+            return false;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::SetCustomRules(const shared_ptr<const custom_rules>& Rules)
+{
+    CustomRules = Rules;
+    CustomRules_Fields.clear();
+    CustomRules_Offset = 0;
+    if (!Rules)
+        return;
+
+    // Field of each rule: a field of the format, else a field common to all formats (a format may have a field with the name of a common field)
+    vector<metadata_field> Fields;
+    ListMetadata(Fields);
+    for (size_t i = 0; i < Rules->Rules.size(); i++)
+    {
+        auto Name_Lower = Rules->Rules[i].Column;
+        for (auto& Char : Name_Lower)
+            Char = (char)tolower((unsigned char)Char);
+        auto Field = Fields.size();
+        for (size_t j = Metadata_Common_Count; j < Fields.size() && Field == Fields.size(); j++)
+            if (Metadata_SameName(Fields[j].Name, Name_Lower))
+                Field = j;
+        for (size_t j = 0; j < Metadata_Common_Count && j < Fields.size() && Field == Fields.size(); j++)
+            if (Metadata_SameName(Fields[j].Name, Name_Lower))
+                Field = j;
+        if (Field < Fields.size())
+            CustomRules_Fields.push_back({ i, Field, Fields[Field].Type, Fields[Field].Name });
+    }
+    vector<metadata_rule> List;
+    ListRulesParser(List, Metadata_Common_Count);
+    CustomRules_Offset = List.size();
+    if (CustomRules_Offset + CustomRules_Fields.size() > 0xFFFF)
+        CustomRules_Fields.resize(0xFFFF - CustomRules_Offset); // Positions of rules are 16-bit numbers
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::ListRules(vector<metadata_rule>& Rules)
+{
+    Rules.clear();
+    ListRulesParser(Rules, Metadata_Common_Count);
+    for (const auto& Item : CustomRules_Fields)
+        Rules.push_back({ Item.Field, RuleSet_Custom, 0, CustomRules->Rules[Item.Rule].Message.c_str() });
+}
+
+//---------------------------------------------------------------------------
+void input_base_uncompressed::CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations)
+{
+    Violations.clear();
+    CheckRulesParser(Values, Metadata_Common_Count, File, RuleSets, Violations);
+    if (RuleSets & (1 << RuleSet_Custom))
+        for (size_t i = 0; i < CustomRules_Fields.size(); i++)
+        {
+            const auto& Item = CustomRules_Fields[i];
+            if (Item.Field < Values.size() && CustomRule_IsViolated(CustomRules->Rules[Item.Rule], Values[Item.Field], Item.Type))
+                Violations.push_back((uint16_t)(CustomRules_Offset + i));
+        }
+}
+
+//---------------------------------------------------------------------------
+bool input_base_uncompressed::CheckRule(const string& Name, const string& Value_Edit, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File)
+{
+    // The rules are about the value as it is in the file
+    auto Value = Value_Edit;
+    if (Edit_IsEscapedParser(Name) && !Edit_Unescape(Value))
+        Value = Value_Edit;
+
+    if (CheckRuleParser(Name, Value, RuleSets, Metadata_Common_Count, Rule, File))
+        return true;
+    if (!(RuleSets & (1 << RuleSet_Custom)) || CustomRules_Fields.empty())
+        return false;
+
+    // Field having this name, as for an edit: a field of the format
+    auto Name_Lower = Name;
+    for (auto& Char : Name_Lower)
+        Char = (char)tolower((unsigned char)Char);
+    for (const auto& Item : CustomRules_Fields)
+        if (Item.Field >= Metadata_Common_Count && Metadata_SameName(Item.Name, Name_Lower) && CustomRule_IsViolated(CustomRules->Rules[Item.Rule], Value, Item.Type))
+        {
+            Rule = { Item.Field, RuleSet_Custom, 0, CustomRules->Rules[Item.Rule].Message.c_str() };
+            return true;
+        }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+int input_base_uncompressed::ListRules_Help()
+{
+    cout << ListRulesParser_Help();
+    return 0;
 }
 
 //---------------------------------------------------------------------------

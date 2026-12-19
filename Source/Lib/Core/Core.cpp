@@ -15,6 +15,7 @@
 #include <sstream>
 #include <thread>
 #include "Lib/Core/Core.h"
+#include "Lib/Core/Embarc.h"
 #include "Lib/Core/Global.h"
 #include "Lib/Core/Input.h"
 #include "Lib/Core/Metadata.h"
@@ -28,6 +29,7 @@
 #include "Lib/Uncompressed/WAV/WAV.h"
 #include "Lib/Uncompressed/AIFF/AIFF.h"
 #include "Lib/Uncompressed/AVI/AVI.h"
+#include "Lib/Utils/Json/Json.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
 #include "Lib/Compressed/RAWcooked/RAWcooked.h"
 #include "Lib/CoDec/FFmpeg_Library.h"
@@ -153,21 +155,299 @@ int Help_Edit() {
         Parser->ListEdits();
         delete Parser;
     }
+    cout << "\nVariables in the value of a text or unsigned integer field, replaced for\n"
+            "each file:\n"
+            "  %FileName% (name of the file, without directory)\n"
+            "  %FramePosition% (position of the file in its track, the first one is 1)\n"
+            "  %FrameCount% (count of files of the track)\n";
+
+    return ReturnValue_OK;
+}
+
+int Help_Rules() {
+    cout << "Rules about the metadata of the files, per format, rule set (with the option\n"
+            "activating it) and field. A rule set also activates the rule sets before it.\n"
+            "The files violating the rules are counted after the analysis of the files.\n\n";
+    for (int i = 0; i < Uncompressed_Max; i++) {
+        auto Parser = CreateParser(i, nullptr);
+        if (!Parser)
+            continue;
+        Parser->ListRules_Help();
+        delete Parser;
+    }
+    cout << "\nExceptions to the rules of a rule set, with the option activating each one:\n";
+    for (uint8_t i = 0; i < RuleException_Max; i++)
+        cout << "  " << RuleSet_Name(RuleException_RuleSet((rule_exception)i)) << " (" << RuleException_Option((rule_exception)i) << "):\n    " << RuleException_Description((rule_exception)i) << '\n';
 
     return ReturnValue_OK;
 }
 
 //---------------------------------------------------------------------------
-// Metadata of the file which was just parsed (its content is still available), for the summary of its track
-static void Metadata_Add(metadata* Metadata, input_base_uncompressed& Parser, uint64_t Index)
+bool Rules_CheckValue(parser ParserCode, const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File, const shared_ptr<const custom_rules>& Custom, rule_exceptions Exceptions)
 {
-    if (!Metadata)
+    if (ParserCode >= Uncompressed_Max)
+        return false;
+    auto Parser = CreateParser(ParserCode, nullptr);
+    if (!Parser)
+        return false;
+    if (Custom && (RuleSets & (1 << RuleSet_Custom)))
+        Parser->SetCustomRules(Custom);
+    Parser->RuleExceptions = Exceptions;
+    auto IsViolated = Parser->CheckRule(Name, Value, RuleSets, Rule, File);
+    delete Parser;
+    return IsViolated;
+}
+
+//---------------------------------------------------------------------------
+// True if a format has a field with this name (whatever the case)
+static bool Rules_IsField(const string& Name)
+{
+    auto Name_Lower = Name;
+    transform(Name_Lower.begin(), Name_Lower.end(), Name_Lower.begin(), ::tolower);
+    for (int i = 0; i < Uncompressed_Max; i++) {
+        auto Parser = CreateParser(i, nullptr);
+        if (!Parser)
+            continue;
+        vector<metadata_field> Fields;
+        Parser->ListMetadata(Fields);
+        delete Parser;
+        for (const auto& Field : Fields) {
+            string Field_Lower = Field.Name;
+            transform(Field_Lower.begin(), Field_Lower.end(), Field_Lower.begin(), ::tolower);
+            if (Field_Lower == Name_Lower)
+                return true;
+        }
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool Rules_Parse(const char* Data, size_t Size, custom_rules& Rules, string& Error)
+{
+    static const size_t Rules_Max = 10000; // Positions of rules are 16-bit numbers
+
+    Rules = custom_rules();
+    json_value Json;
+    if (!Json_Parse(Data, Size, Json, Error))
+        return false;
+    const auto List = Json.Type == json_value::Object ? Json.Find("Rules") : nullptr;
+    if (!List || List->Type != json_value::Array) {
+        Error = "\"Rules\" array not found in the JSON object";
+        return false;
+    }
+    if (List->Items.size() > Rules_Max) {
+        Error = "too many rules, max is " + to_string(Rules_Max);
+        return false;
+    }
+    if (const auto Name = Json.Find("Name")) {
+        if (Name->Type != json_value::String || Name->Text.find_first_of("\r\n") != string::npos) {
+            Error = "\"Name\" is not a string on one line";
+            return false;
+        }
+        Rules.Name = Name->Text;
+    }
+    for (size_t i = 0; i < List->Items.size(); i++) {
+        const auto& Item = List->Items[i];
+        const auto Fail = [&](const string& Message) {
+            Rules = custom_rules();
+            Error = "rule " + to_string(i + 1) + ", " + Message;
+            return false;
+        };
+        if (Item.Type != json_value::Object)
+            return Fail("JSON object expected");
+        custom_rule Rule;
+
+        // Column of embARC, else name of a field
+        const auto Column = Item.Find("Column");
+        if (!Column || Column->Type != json_value::String)
+            return Fail("\"Column\" string not found");
+        switch (Embarc_Column(Column->Text, Rule.Column)) {
+        case embarc_column::NotSupported:
+            return Fail("column \"" + Column->Text + "\" is not supported");
+        case embarc_column::Unknown:
+            if (!Rules_IsField(Column->Text))
+                return Fail("unknown column \"" + Column->Text + "\" (see --help-rules)");
+            Rule.Column = Column->Text;
+            break;
+        default:;
+        }
+
+        const auto Operator = Item.Find("Operator");
+        if (!Operator || Operator->Type != json_value::String)
+            return Fail("\"Operator\" string not found");
+        Rule.Operator = custom_rule::Op_Max;
+        for (uint8_t j = 0; j < custom_rule::Op_Max; j++)
+            if (Operator->Text == CustomRule_OperatorName((custom_rule::op)j))
+                Rule.Operator = (custom_rule::op)j;
+        if (Rule.Operator == custom_rule::Op_Max)
+            return Fail("unknown operator \"" + Operator->Text + "\" (MIN, MAX, EQUALS, NOT_EQUALS, CONTAINS, STARTS_WITH, ENDS_WITH or NOT_EMPTY expected)");
+
+        const auto Value = Item.Find("Value");
+        if (Value && Value->Type != json_value::String && Value->Type != json_value::Number)
+            return Fail("\"Value\" is not a string or a number");
+        if (Value)
+            Rule.Value = Value->Text;
+        else if (Rule.Operator != custom_rule::NotEmpty)
+            return Fail("\"Value\" not found");
+        if (Rule.Operator == custom_rule::Min || Rule.Operator == custom_rule::Max) {
+            char* End = nullptr;
+            if (Rule.Value.empty() || Rule.Value.find_first_not_of("0123456789+-.eE") != string::npos || (strtold(Rule.Value.c_str(), &End), End != Rule.Value.c_str() + Rule.Value.size()))
+                return Fail("\"Value\" is not a number");
+        }
+        Rule.Message = CustomRule_Message(Rule.Operator, Rule.Value);
+        Rules.Rules.push_back(std::move(Rule));
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool Rules_Load(const string& FileName, custom_rules& Rules, string& Error)
+{
+    Rules = custom_rules();
+    filemap FileMap;
+    if (FileMap.Open_ReadMode(FileName)) {
+        Error = "file '" + FileName + "' can not be read";
+        return false;
+    }
+    if (!Rules_Parse((const char*)FileMap.Data(), FileMap.Size(), Rules, Error)) {
+        Error = "file '" + FileName + "', " + Error;
+        return false;
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------
+// What is collected from each file of a track during its analysis, nothing if not requested
+struct track_analysis
+{
+    metadata*                   Metadata = nullptr; // Summary of the metadata of the files
+    metadata_rules*             Rules = nullptr; // Violations of the rules about the metadata
+    reports*                    Reports = nullptr; // Reports about the files
+};
+
+//---------------------------------------------------------------------------
+// Metadata of the file which was just parsed (its content is still available), for the summary of its track and the check of the rules
+// FileName and FileSize: name and size on disk of the file, for the rules about them; FileMap: content of the file, for the reports needing it
+static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, filemap& FileMap)
+{
+    const uint64_t FileSize = FileMap.Size();
+    if (!Analysis.Metadata && !Analysis.Rules && !Analysis.Reports)
         return; // Not requested
 
     vector<string> Values;
     vector<bool> Missing;
     Parser.GetMetadata(Values, &Missing);
-    Metadata->Add(Index, move(Values), Missing);
+    vector<uint16_t> Violations;
+    if (Analysis.Rules)
+    {
+        const auto Name_Pos = FileName.find_last_of("/\\");
+        rule_file File;
+        File.Name = FileName.c_str() + (Name_Pos == string::npos ? 0 : Name_Pos + 1); // Without directory
+        File.Size = FileSize;
+        Parser.CheckRules(Values, File, Analysis.Rules->RuleSets(), Violations);
+        Analysis.Rules->Add(Index, Violations);
+    }
+    if (Analysis.Reports)
+    {
+        const uint8_t* Data = nullptr;
+        size_t Data_Size = 0;
+        filemap FileMap_Whole;
+        if (Analysis.Reports->NeedsData())
+        {
+            if (FileMap.Data() && !FileMap.Readable_Begin() && FileMap.Readable_End() >= FileMap.Size())
+            {
+                Data = FileMap.Data();
+                Data_Size = FileMap.Size();
+            }
+            else if (!FileMap_Whole.Open_ReadMode(FileName) && FileMap_Whole.Data()) // Only a part of the file was read
+            {
+                Data = FileMap_Whole.Data();
+                Data_Size = FileMap_Whole.Size();
+            }
+        }
+        Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations, Data, Data_Size);
+    }
+    if (Analysis.Metadata)
+        Analysis.Metadata->Add(Index, std::move(Values), Missing);
+}
+
+//---------------------------------------------------------------------------
+// Violations of the rule sets by the files of the tracks: a line per rule set having violations, with the count of files and the fields
+static string Rules_Warnings(const vector<stream>& Streams, rule_sets RuleSets, const custom_rules* Custom)
+{
+    string Message;
+    for (uint8_t i = 0; i < RuleSet_Count; i++)
+    {
+        if (!(RuleSets & (1 << i)))
+            continue;
+        uint64_t FileCount = 0;
+        vector<string> Names;
+        for (const auto& Stream : Streams)
+        {
+            if (!Stream.Rules)
+                continue;
+            FileCount += Stream.Rules->FileCount((rule_set)i);
+            for (const auto& Rule : Stream.Rules->Rules())
+                if (Rule.Info.RuleSet == i && Rule.FileCount && Rule.Field.Name && find(Names.begin(), Names.end(), Rule.Field.Name) == Names.end())
+                    Names.push_back(Rule.Field.Name);
+        }
+        if (!FileCount)
+            continue;
+        Message += "Warning: ";
+        Message += RuleSet_Name((rule_set)i, Custom);
+        Message += " rules: ";
+        Message += to_string(FileCount);
+        Message += FileCount > 1 ? " files in violation (" : " file in violation (";
+        for (size_t j = 0; j < Names.size(); j++)
+        {
+            if (j)
+                Message += ", ";
+            Message += Names[j];
+        }
+        Message += ").\n";
+    }
+    return Message;
+}
+
+//---------------------------------------------------------------------------
+// Summary of the metadata of the tracks: per group and field, the value if it is the same in all files, else the values of the first and last files if they are a sequence
+// Fields which are not set and which are not editable are not listed, as for an unused part of the format
+static string Metadata_Summary(const vector<stream>& Streams)
+{
+    string Message;
+    for (size_t i = 0; i < Streams.size(); i++)
+    {
+        if (!Streams[i].Metadata)
+            continue;
+        Message += "\nMetadata of track ";
+        Message += to_string(i + 1);
+        Message += ":\n";
+        const char* Group = nullptr;
+        for (const auto& Field : Streams[i].Metadata->Fields())
+        {
+            if (!(Field.Info.Flags & metadata_field::Editable) && Field.First.empty() && Field.Last.empty())
+                continue;
+            if (!Group || strcmp(Group, Field.Info.Group))
+            {
+                Group = Field.Info.Group;
+                Message += ' ';
+                Message += Group;
+                Message += ":\n";
+            }
+            Message += "  ";
+            Message += Field.Info.Name;
+            Message += ": ";
+            auto Value = Field.Kind == metadata::kind::Mixed ? string("(multiple values)") : Field.Kind == metadata::kind::Sequence ? Field.First + " --> " + Field.Last : Field.First;
+            for (size_t Pos = 0; (Pos = Value.find_first_of("\r\n", Pos)) != string::npos; ) // On one line
+            {
+                const auto End = Value.find_first_not_of("\r\n", Pos);
+                Value.replace(Pos, End == string::npos ? string::npos : End - Pos, End == string::npos ? "" : " | ");
+            }
+            Message += Value;
+            Message += '\n';
+        }
+    }
+    return Message;
 }
 
 //---------------------------------------------------------------------------
@@ -195,6 +475,9 @@ struct parse_info
     bool   MayHavePaddingBits = false; // DPX flavor with padding bits
     bool   NeedsCheck = false; // Content refused by an encoding without the check of reversibility
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
+    shared_ptr<metadata_rules> Rules; // Violations of the rules about the metadata by the files of the track, if requested and if the format has rules
+    bool Reports_IsStarted = false; // The files of the track are given to the reports
+    track_analysis Analysis() const { track_analysis Value; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); Value.Reports = Reports_IsStarted ? Core.Reports.get() : nullptr; return Value; }
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
     core& Core;
@@ -216,6 +499,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
     SingleFile.InputInfo = InputInfo;
+    const auto ErrorCount = Global.Errors.ErrorCount();
 
     // Parse
     SingleFile.Parse(FileMap);
@@ -233,7 +517,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
         return true;
     }
 
-    if (Global.Errors.HasErrors())
+    if (Global.Edits_Only() ? Global.Errors.ErrorCount() != ErrorCount : Global.Errors.HasErrors()) // Edits: the errors of another track do not stop this one
     {
         if (strstr(Global.Errors.ErrorMessage().c_str(), "becoming too big"))
         {
@@ -254,7 +538,7 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
 }
 
 //---------------------------------------------------------------------------
-bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, metadata* Metadata)
+bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis)
 {
     const auto& Name = RemovedFiles[i].FileName;
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
@@ -264,7 +548,14 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     }
     else
         S.FileMetadata.Clear();
-    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel)) {
+    if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse())) { // The files of an edited track may be freed by the user
+        return true;
+    }
+    if (Restore_Interrupted(FileMap, Name, [&]() {
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(S.FileMetadata, Name, &Global.Errors, &Global.Cancel)) // Of the restored file
+                return true; // It would be silently missing
+            return input::OpenInput(FileMap, Name, 0, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse()); // Its size may be another one
+        })) {
         return true;
     }
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
@@ -273,12 +564,19 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     }
 
     S.Index = i;
+    S.FilePath = &Name;
     if (Global.Edits_Enabled)
         S.ClearErrorState(); // This file is edited even if the previous file parsed by this parser could not be edited
     if (ParseFile_Input(S, FileMap, nullptr, OverrideCheckPadding)) {
+        if (Analysis.Reports && S.IsDetected()) {
+            // The file is in the reports, its issue may be there (e.g. truncated file)
+            auto Analysis_Reports = Analysis;
+            Analysis_Reports.Metadata = nullptr;
+            Analysis_Add(Analysis_Reports, S, i, Name, FileMap);
+        }
         return true;
     }
-    Metadata_Add(Metadata, S, i); // After the edit of the file, done at the end of its parsing
+    Analysis_Add(Analysis, S, i, Name, FileMap); // After the edit of the file, done at the end of its parsing
     if (First && input::CheckFormat(*First, S, &Global.Errors)) {
         return true;
     }
@@ -292,7 +590,7 @@ struct worker_data {
     filemap FileMap;
     input_base_uncompressed* Parser;
 };
-bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, metadata* Metadata)
+bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, const vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis)
 {
     // Edit only: only the beginning of the files is needed (hash and padding bits check read the whole files sequentially)
     auto EditOnly = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !OverrideCheckPadding;
@@ -321,9 +619,10 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         Dir = &Dir_Temp;
 
     // Encoding: the other files must have the flavor, the frame size and the orientation of the first file
+    // Same for the framemd5 file without encoding, FFmpeg reads the files the same way
     sequence_format First_Format;
     const sequence_format* First = nullptr;
-    if (Global.Actions[Action_Encode]) {
+    if (Global.Actions[Action_Encode] || Global.FrameMd5Only()) {
         First_Format = { SingleFile.Flavor, SingleFile.Flavor_String(), SingleFile.FrameWidth, SingleFile.FrameHeight, SingleFile.FrameOrientation };
         First = &First_Format;
     }
@@ -332,7 +631,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     if (Global.AnalyzeOnly && Global.AnalyzeOnly_FirstLast) {
         if (RemovedFiles.size() < 2)
             return false;
-        return ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, RemovedFiles.size() - 1, First, Metadata);
+        return ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, RemovedFiles.size() - 1, First, Analysis);
     }
 
     if (Global.IoThreads > 1) {
@@ -340,7 +639,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
         atomic<size_t> nextIndex{ 1 };
         atomic<bool> AnyError{ false };
         atomic<bool> HashFlush{ false };
-        auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, Metadata, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
+        auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, &Analysis, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
             for (;;) {
                 // Cancellation: an error, handled as if there is no more file, and tested before a file is taken (a taken file must be parsed, the reversibility data of the next files waits for it)
                 bool IsCancelled = Global.Cancel;
@@ -350,15 +649,19 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
                 if (i >= numFiles || (AnyError && !Global.Edits_Enabled) || Global.Stop_Requested) { // Stop at the first error as with 1 thread, except for the edit (the next files are also edited)
                     if (i < numFiles && Parser.RAWcooked)
                         Parser.RAWcooked->Abort(); // A taken file is not parsed (e.g. cancellation or stop), the next files must not wait for its reversibility data
+                    if (i < numFiles && Analysis.Reports)
+                        Analysis.Reports->Skip(i); // Same for the reports
                     // No more files, hashes of the last files computed without waiting for other files
                     if (Parser.Hash_Batch && !HashFlush.exchange(true))
                         input_base::Hash_Batch_Flush(true);
                     break;
                 }
-                if (ParseFile_AdditionalInput(Parser, Worker_FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
+                if (ParseFile_AdditionalInput(Parser, Worker_FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Analysis)) {
                     AnyError = true;
                     if (Parser.RAWcooked)
                         Parser.RAWcooked->Abort(); // The reversibility data of this file may never be written (e.g. file which can not be opened, header not supported), the next files must not wait for it
+                    if (Analysis.Reports)
+                        Analysis.Reports->Skip(i); // Same for the reports, if the file is not already there
                 }
             }
         };
@@ -402,7 +705,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     for (size_t i = 1; i < RemovedFiles.size(); i++) {
         if (Global.Cancel || Global.Stop_Requested)
             return true;
-        if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Metadata)) {
+        if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Analysis)) {
             if (!Global.Edits_Enabled)
                 return true;
             AnyError = true; // Edit: the next files are also edited, as with several threads
@@ -426,13 +729,36 @@ static bool IsFileNotAccepted(global& Global, bool IsNotSequence)
 // Edits of a track, true if they are refused (the messages are shown)
 // Images in a format which can not be edited are an error
 // Another track which can not be edited (e.g. the audio of a package) is left as it is, the edits are for the other tracks
-static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile)
+static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, size_t FileCount)
 {
+    SingleFile.Track_FileCount = FileCount; // For the variables of the edits
     if (SingleFile.IsEditable())
     {
-        if (SingleFile.AddEdits(Global.Edits))
+        // Files written again by an edit: accepted or refused as the other questions
+        SingleFile.Edits_Rewrite = make_shared<input_base_uncompressed::edits_rewrite>();
+        SingleFile.Edits_Rewrite->Question = [&Global](const string& Question)
+        {
+            switch (Global.Mode)
+            {
+            case AlwaysNo: return false;
+            case AlwaysYes: return true;
+            default:;
+            }
+            const auto WasShown = Global.ProgressIndicator_Suspend();
+            const auto IsAccepted = Global.Question_Callback && Global.Question_Callback(Question);
+            if (WasShown)
+                Global.ProgressIndicator_Resume(); // The run goes on, also for the files which are not written again
+            return IsAccepted;
+        };
+        SingleFile.Edits_Rewrite->InUse = [&Global](const string& Name, const function<bool()>& IsFree) { return Global.InUse_Retry(Name, IsFree); };
+        SingleFile.Edits_Rewrite->Run = Global.Edits_Run;
+        SingleFile.Edits_Rewrite->BackupLeft = [&Global](const string& Name) { Global.Edits_BackupLeft(Name); };
+        SingleFile.Edits_Rewrite->IsStopped = [&Global]() { return Global.Cancel || Global.Stop_Requested; }; // The file being changed is finished, the other ones are not begun
+        SingleFile.Edits_Rewrite->Done = &Global.Edits_Files_Done;
+        if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
+        Global.Edits_Files_Total += FileCount;
         return false;
     }
     if (SingleFile.IsSequence)
@@ -462,13 +788,34 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
     SingleFile.FileName = Name->substr(Global.Path_Pos_Global);
     FormatPath(SingleFile.FileName);
+    SingleFile.FilePath = Name;
     SingleFile.FileMetadata = FileMetadata;
+    SingleFile.Edits_Only = Global.Edits_Only(); // Whether the content can be decoded does not matter
+    const auto Edits_IsLeftover = Global.Edits_Enabled && File_IsLeftover(*Name); // File left by an edit (temporary or backup file of a file written again): never edited, listed also when the edits are for another track
+    const auto Edits_AreWanted = Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && !Edits_IsLeftover; // Edits may be for one track only, the other tracks are not edited
 
     // Parse
-    if (Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]))
+    const auto IsNotParsed = Core.ParseFile_Input((input_base&)SingleFile, FileMap, &InputInfo, !Global.Actions[Action_CheckPaddingOptionIsSet]);
+    const auto FirstFile_HasIssue = IsNotParsed && Edits_AreWanted && SingleFile.HasErrors() && SingleFile.Edit_IsPossible; // Issue about the content of the first file only: the files are edited, the run still fails
+    if (IsNotParsed && !FirstFile_HasIssue)
+    {
+        if (Core.Reports && SingleFile.IsDetected() && SingleFile.ParserCode < Uncompressed_Max)
+        {
+            // The file is in the reports, its issue may be there (e.g. truncated file), as for the next files of a sequence
+            vector<metadata_field> Fields;
+            SingleFile.ListMetadata(Fields);
+            Core.Reports->Track_Begin(Fields, nullptr);
+            track_analysis Analysis_Reports;
+            Analysis_Reports.Reports = Core.Reports.get();
+            Analysis_Add(Analysis_Reports, SingleFile, 0, *Name, FileMap);
+            Core.Reports->Track_End(1);
+        }
         return true;
+    }
     if (!SingleFile.IsDetected() || SingleFile.ParserCode >= Uncompressed_Max)
         return false;
+    if (Edits_IsLeftover && SingleFile.IsEditable())
+        Global.Edits_Leftovers.push_back(*Name); // Listed at the end of the run
 
     // FFmpeg binary for encoding and FFmpeg libraries for the check after encoding, before the analysis of the other files
     if (!Global.CheckFFmpeg(false))
@@ -587,7 +934,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
 
     // Summary of the metadata of the files of the track
-    if (Global.Metadata_Enabled)
+    if (Global.Metadata_Enabled || Global.Metadata_Show)
     {
         vector<metadata_field> Fields;
         SingleFile.ListMetadata(Fields);
@@ -595,12 +942,41 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         Metadata->Init(move(Fields));
     }
 
+    // Check of the rules about the metadata of the files of the track, if the format has rules
+    const auto RuleSets = Global.RuleSets_CollectAll ? (rule_sets)(RuleSets_All | Global.RuleSets) : (rule_sets)(Global.RuleSets | (Core.Reports ? Core.Reports->RuleSets : 0)); // Also the rule sets of the report
+    if (Global.CustomRules)
+        SingleFile.SetCustomRules(Global.CustomRules); // Also for the edits
+    SingleFile.RuleExceptions = Global.RuleExceptions;
+    if (RuleSets)
+    {
+        vector<metadata_rule> List;
+        SingleFile.ListRules(List);
+        if (!List.empty())
+        {
+            vector<metadata_field> Fields;
+            SingleFile.ListMetadata(Fields);
+            Rules = make_shared<metadata_rules>();
+            Rules->Init(std::move(List), Fields, RuleSets, Global.CustomRules);
+        }
+    }
+
+    // Reports about the files of the track
+    if (Core.Reports)
+    {
+        vector<metadata_field> Fields;
+        SingleFile.ListMetadata(Fields);
+        Core.Reports->Track_Begin(Fields, Rules.get());
+        Reports_IsStarted = true;
+    }
+
     if (RemovedFiles.empty())
     {
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName) && Edits_Track(Global, SingleFile)) // Edits may be for one track only, the other tracks are not edited
+        if (Edits_AreWanted && Edits_Track(Global, SingleFile, 1))
+            return true;
+        if (FirstFile_HasIssue)
             return true;
         RemovedFiles.push_back(Input.Files[Files_Pos]);
-        Metadata_Add(Metadata.get(), SingleFile, 0);
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap);
     }
     else
     {
@@ -614,7 +990,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         }
         else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor))
                || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)))
-              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly) // If --no-checking-padding is not present, and padding bits are not relevant when editing, and this choice is not requested by an analysis
+              && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly && !Global.FrameMd5Only()) // If --no-checking-padding is not present, and padding bits are not relevant when editing or for the framemd5 file without encoding, and this choice is not requested by an analysis
         {
             Global.ProgressIndicator_Stop();
             if (Global.Actions[Action_Check])
@@ -640,7 +1016,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
         if (Global.Edits_Enabled && IsFileNotAccepted(Global, SingleFile.ParserCode == Parser_WAV || SingleFile.ParserCode == Parser_AIFF || SingleFile.ParserCode == Parser_AVI))
             return true; // Before the edit of the files, else the files are edited even if the command is refused
-        if (Global.Edits_Enabled && (Global.Edits_FileName.empty() || *Name == Global.Edits_FileName)) // Edits may be for one track only, the other tracks are not edited
+        if (Edits_AreWanted)
         {
             if (Global.Edits_FileCount && !Global.Edits_FileName.empty() && RemovedFiles.size() != Global.Edits_FileCount) // Not the files the caller knows, tested before the first write
             {
@@ -648,20 +1024,24 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
                 cerr << "Error: content changed since its analysis, nothing is edited (" << RemovedFiles.size() << " files instead of " << Global.Edits_FileCount << ", first file " << *Name << ")." << endl;
                 return true;
             }
-            if (Edits_Track(Global, SingleFile))
+            if (Edits_Track(Global, SingleFile, RemovedFiles.size()))
                 return true;
         }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
-        Metadata_Add(Metadata.get(), SingleFile, 0); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
+        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
         Global.ProgressIndicator_Start(Input.Files.size() + RemovedFiles.size() - 1);
         SingleFile.InputInfo->FrameCount = RemovedFiles.size();
-        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Metadata.get()) || FirstFile_NotEdited) {
+        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Analysis()) || FirstFile_NotEdited) {
             return true;
         }
     }
     if (Metadata)
         Metadata->Finish();
+    if (Rules)
+        Rules->Finish();
+    if (Reports_IsStarted)
+        Core.Reports->Track_End(RemovedFiles.size());
 
     // License
     if (!Problem && Global.Actions[Action_Encode])
@@ -793,6 +1173,7 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         Stream.MayHavePaddingBits = ParseInfo.MayHavePaddingBits;
         Stream.NeedsCheck = ParseInfo.NeedsCheck;
         Stream.Metadata = ParseInfo.Metadata;
+        Stream.Rules = ParseInfo.Rules;
 
         Stream.StreamCountMinus1 = ParseInfo.StreamCountMinus1;
         Stream.IsContainer = ParseInfo.IsContainer;
@@ -1137,18 +1518,106 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
 }
 
 //---------------------------------------------------------------------------
+// File whose format is not known yet: true if it is in a format which can be edited (DPX)
+// If it can not be read because it is used by another program: true if its name has the extension of such a format
+// Never a file left by an edit (temporary or backup file), it is not edited
+static bool Edits_MayBeEditable(const string& Name)
+{
+    if (File_IsLeftover(Name))
+        return false;
+    filemap FileMap; // Closed at the end, the file is not held
+    if (FileMap.Open_HeaderMode(Name, 4))
+    {
+        static const char Extension[] = ".dpx";
+        const auto Size = sizeof(Extension) - 1;
+        if (!FileMap.IsInUse() || Name.size() <= Size)
+            return false;
+        for (size_t i = 0; i < Size; i++)
+            if (tolower((unsigned char)Name[Name.size() - Size + i]) != Extension[i])
+                return false;
+        return true;
+    }
+    return FileMap.Readable_End() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
+}
+
+//---------------------------------------------------------------------------
+bool core::Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open)
+{
+    // Half written: it begins with the mark of a rewrite in place, and the backup, a complete DPX file, is next to it or to the file a symbolic link points to (where the rewrite puts it)
+    const auto Size = min((size_t)FileMap.Size(), FileMap.Readable_End());
+    if (Size < File_Rewrite_Mark_Size || !File_IsRewriteMark(FileMap.Data(), Size))
+        return false;
+    string Target;
+    File_Replace_Check(Name, &Target);
+    if (Target.empty())
+        Target = Name;
+    const auto Backup = Target + File_Suffix_Original;
+    {
+        filemap Backup_Map;
+        if (Backup_Map.Open_HeaderMode(Backup, 8) || !dpx::IsRewriteBackup(Backup_Map.Data(), min((size_t)8, Backup_Map.Readable_End()), Backup_Map.Size()))
+            return false; // Not restored, the parsing says why the file is not usable
+    }
+    if (!Global.Restore_Ask(Name, Backup))
+        return false;
+
+    // Not open here while it is written (as for a rewrite), and opened again whatever the result
+    FileMap.Close();
+    const auto InUse = [&](const string& FileName, const function<bool()>& IsFree) { return Global.InUse_Retry(FileName, IsFree); };
+    {
+        file_critical_hold Hold;
+        auto IsBackupLeft = false;
+        const auto Result = File_Restore(Target, Backup, IsBackupLeft, InUse, &Hold);
+        switch (Result)
+        {
+        case restore::Done:
+            Global.Restore_Done(Name, Backup);
+            if (IsBackupLeft)
+            {
+                Global.Edits_BackupLeft(Backup);
+                Hold.Message("\nWarning: backup file of an edit which could not be deleted, the file itself is complete: delete this backup file.\n       " + Backup + '\n');
+            }
+            break;
+        case restore::NotDone:
+            {
+                lock_guard<mutex> Lock(Global.Restored_Mutex);
+                Global.Restore_Failed.push_back(Name);
+            }
+            Hold.Message("\nWarning: file half written by an interrupted edit, not restored from its backup, the file and its backup are kept.\n       " + Name + '\n');
+            break;
+        default:;
+        }
+    }
+    return Open();
+}
+
+//---------------------------------------------------------------------------
 int core::ParseFile(size_t Files_Pos)
 {
     // Init
     parse_info ParseInfo(*this);
     ParseInfo.Name = &Input.Files[Files_Pos].FileName;
 
+    // Backup of a file restored from it in this run: no more there
+    if (File_IsLeftover(*ParseInfo.Name) && Global.Restore_IsDeleted(*ParseInfo.Name))
+        return 0;
+
     // File system metadata, before the reading of the file (access time)
     if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel))
         return 1; // It would be silently missing
 
     // Open file
-    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel))
+    // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
+    const auto InUse = [&](const string& Name, const function<bool()>& IsFree)
+    {
+        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(Name) && Global.InUse_Retry(Name, IsFree);
+    };
+    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
+        return 1;
+    if (Restore_Interrupted(ParseInfo.FileMap, *ParseInfo.Name, [&]() {
+            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel)) // Of the restored file
+                return true; // It would be silently missing
+            return input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
+        }))
         return 1;
 
     // Compressed content
@@ -1200,6 +1669,7 @@ int core::Run(const char* argv[], int argc)
     Global.Stop_Requested = false;
     if (int Value = Global.ManageCommandLine(argv, argc))
         return Value;
+    Global.Edits_Run = File_Run_New();
     VulkanDecoders_Devices = Global.VulkanDecoders;
 
     // Statistics and Vulkan device not found of a previous run are not kept either
@@ -1219,6 +1689,51 @@ int core::Run(const char* argv[], int argc)
     if (!is_sorted(Input.Files.begin(), Input.Files.end(), FileEntry_Less)) // Often already in order (e.g. NTFS), a sort would compare the names again
         sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
 
+    // Reports written during the analysis of the files
+    if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport || Global.ChecksumReport) && !Global.Inputs.empty())
+    {
+        // Default names from the first input, as the other outputs
+        auto Input_Name = Global.Inputs[0];
+        if (Input_Name.size() > 1 && (Input_Name.back() == '/'
+        #if defined(_WIN32) || defined(_WINDOWS)
+            || Input_Name.back() == '\\'
+        #endif // defined(_WIN32) || defined(_WINDOWS)
+            ))
+            Input_Name.pop_back();
+        Reports = make_shared<reports>();
+        if (Global.MetadataReport)
+            Reports->Metadata_FileName = Global.MetadataReport_FileName.empty() ? Input_Name + ".metadata.csv" : Global.MetadataReport_FileName;
+        if (Global.RulesReport)
+        {
+            Reports->Rules_FileName = Global.RulesReport_FileName.empty() ? Input_Name + ".rules.csv" : Global.RulesReport_FileName;
+            Reports->RuleSets = Global.RuleSets ? Global.RuleSets : RuleSets_All; // All rule sets if none is requested
+        }
+        if (Global.SequenceReport)
+        {
+            Reports->Sequence_FileName = Global.SequenceReport_FileName.empty() ? Input_Name + ".sequence.csv" : Global.SequenceReport_FileName;
+            Reports->Sequence_Full = Global.SequenceReport_Full;
+        }
+        if (Global.ChecksumReport)
+        {
+            if (Global.ChecksumReport_FileName.empty())
+            {
+                // Name of embARC, in the directory of the other reports
+                auto Path_Pos = Input_Name.find_last_of(
+                #if defined(_WIN32) || defined(_WINDOWS)
+                    "/\\"
+                #else // defined(_WIN32) || defined(_WINDOWS)
+                    '/'
+                #endif // defined(_WIN32) || defined(_WINDOWS)
+                    );
+                Reports->Checksum_FileName = (Path_Pos == string::npos ? string() : Input_Name.substr(0, Path_Pos + 1)) + ChecksumReport_DefaultName();
+            }
+            else
+                Reports->Checksum_FileName = Global.ChecksumReport_FileName;
+        }
+        if (!Reports->Open(Global))
+            return 1;
+    }
+
     // Parse files
     Global.Stop_IsHandled = true; // Intermediate files are created from now
     RAWcooked.FileName = Global.rawcooked_reversibility_FileName;
@@ -1227,14 +1742,26 @@ int core::Run(const char* argv[], int argc)
     else if (Global.Actions[Action_Version2]) 
         RAWcooked.Version = rawcooked::version::v2;
     int Value = 0;
+    const auto Edits_Only = Global.Edits_Only();
+    auto Edits_Failed = false;
     for (size_t i = 0; i < Input.Files.size(); i++)
     {
         if (Global.Cancel)
             break;
+        const auto ErrorCount = Global.Errors.ErrorCount();
         Value = ParseFile(i);
+        if (Value && Edits_Only && Global.Errors.ErrorCount() != ErrorCount && !Global.Stop_Requested)
+        {
+            // Edits: a file which can not be edited is reported (error), the other tracks are still edited, as the other files of its track
+            Edits_Failed = true;
+            Value = 0;
+            continue;
+        }
         if (Value || Global.Stop_Requested)
             break;
     }
+    if (Edits_Failed && !Value)
+        Value = 1;
 
     // Directories of the input directory, with their file system metadata, as ZIP archivers (the decoding creates the empty ones and restores the metadata after the creation of the files)
     if (!Value && !Global.Cancel && !Global.Stop_Requested)
@@ -1257,6 +1784,12 @@ int core::Run(const char* argv[], int argc)
     RAWcooked.Close();
     if (Global.Stop_Requested && !Value)
         Value = 1;
+    if (Reports && !Reports->Close())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Error: a report can not be written." << endl;
+        Value = 1;
+    }
 
     // Coherency checks
     if (Global.Actions[Action_Coherency])
@@ -1325,7 +1858,7 @@ int core::Run(const char* argv[], int argc)
             *Global.Log += GetLibraryName();
             *Global.Log += ' ';
             *Global.Log += GetLibraryVersion();
-            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
+            if (((Global.Actions[Action_Encode] && !Global.AnalyzeOnly) || Global.FrameMd5Only()) && !Global.Cancel && !Global.FFmpeg_Version().empty()) // The binary is not run by an analysis, nor after a cancellation (the log is not written)
             {
                 *Global.Log += ", FFmpeg ";
                 *Global.Log += Global.FFmpeg_Version();
@@ -1432,6 +1965,18 @@ int core::Run(const char* argv[], int argc)
         }
     }
 
+    // Summary of the metadata of the tracks
+    if (!Value && Global.Metadata_Show)
+        cout << Metadata_Summary(Output.Streams) << flush;
+
+    // Violations of the rule sets: only shown, nothing is refused
+    if (!Value && Global.RuleSets)
+    {
+        const auto Warnings = Rules_Warnings(Output.Streams, Global.RuleSets, Global.CustomRules.get());
+        if (!Warnings.empty())
+            cerr << '\n' << Warnings << flush;
+    }
+
     if (!Value && Global.Errors.HasWarnings())
     {
         cerr << Global.Errors.ErrorMessage() << endl;
@@ -1442,7 +1987,7 @@ int core::Run(const char* argv[], int argc)
         default:
             if (Global.AnalyzeOnly)
                 break; // No question, the warnings are only shown
-            if ((!Value && Global.Actions[Action_Encode] && !Output.Streams.empty())
+            if ((!Value && (Global.Actions[Action_Encode] || Global.FrameMd5Only()) && !Output.Streams.empty())
                 || (Global.Actions[Action_Check] && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty()))
             {
                 if (!Global.Question_Callback || !Global.Question_Callback("Do you want to continue despite warnings?"))
@@ -1452,11 +1997,12 @@ int core::Run(const char* argv[], int argc)
     }
 
 
-    // FFmpeg
+    // FFmpeg, for the encoding or for the framemd5 file only
+    const auto FrameMd5Only = Global.FrameMd5Only();
     auto Stop_DuringEncoding = false;
     if ((Global.Stop_Requested || Global.Cancel) && !Value)
         Value = 1;
-    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
+    if (!Value && ((Global.Actions[Action_Encode] && !Global.AnalyzeOnly) || FrameMd5Only))
     {
         auto Encoding_Start = chrono::steady_clock::now();
         Value = Output.Process(Global, RAWcooked.Version == rawcooked::version::v2);
@@ -1467,7 +2013,7 @@ int core::Run(const char* argv[], int argc)
                 Value = 1;
         }
         auto Encoding_Seconds = chrono::duration<double>(chrono::steady_clock::now() - Encoding_Start).count();
-        if (!Value && Global.ShowStats && !Global.DisplayCommand && !Output.Streams.empty())
+        if (!Value && Global.ShowStats && !Global.DisplayCommand && !Output.Streams.empty() && !FrameMd5Only)
         {
             // Duration of the content, with the frame rate given to FFmpeg if the input files have none
             double FrameRate = 0;
@@ -1558,9 +2104,12 @@ int core::Run(const char* argv[], int argc)
     if (Global.Stop_Requested)
     {
         Global.ProgressIndicator_Stop();
-        cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
+        if (!Global.InUse_Aborted.empty())
+            cerr << "\nStopped" << (Global.Mode == AlwaysNo ? "" : " by the user") << ", file '" << Global.InUse_Aborted << "' is used by another program; the files which are not yet edited are left as they are." << endl;
+        else
+            cerr << "\nStopped by the user" << (IsDeleted ? ", the reversibility data file is deleted." : ".") << endl;
         if (Stop_DuringEncoding)
-            cerr << "Warning: " << Global.OutputFileName << " is incomplete, it must not be used." << endl;
+            cerr << "Warning: " << (FrameMd5Only ? Global.FrameMd5FileName : Global.OutputFileName) << " is incomplete, it must not be used." << endl;
     }
 
     // Check result
@@ -1614,6 +2163,62 @@ int core::Run(const char* argv[], int argc)
         if (!Value)
             Value = 1;
     }
+
+    // Edit, files which were left because they are used by another program (they are also in the errors, as files which can not be written)
+    if (!Global.InUse_Ignored.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: file used by another program, not edited";
+        if (Global.InUse_Ignored.size() > 1)
+            cerr << " (x" << Global.InUse_Ignored.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.InUse_Ignored)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    }
+
+    // Edit, files which are not edited because they are files left by an edit
+    if (!Global.Edits_Leftovers.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: temporary or backup file left by an edit, not edited";
+        if (Global.Edits_Leftovers.size() > 1)
+            cerr << " (x" << Global.Edits_Leftovers.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.Edits_Leftovers)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    }
+
+    // Edit, backup files which are still there after the write of their file
+    if (!Global.Edits_BackupsLeft.empty())
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Warning: backup file of an edit which could not be deleted, the file itself is complete: delete this backup file";
+        if (Global.Edits_BackupsLeft.size() > 1)
+            cerr << " (x" << Global.Edits_BackupsLeft.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : Global.Edits_BackupsLeft)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    }
+
+    // Files half written by an interrupted edit, restored from their backup or not after the question
+    const auto Restored_Show = [&](vector<string>& List, const char* Text) {
+        if (List.empty())
+            return;
+        Global.ProgressIndicator_Stop();
+        sort(List.begin(), List.end()); // Not in the order of the threads
+        cerr << Text;
+        if (List.size() > 1)
+            cerr << " (x" << List.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : List)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    };
+    Restored_Show(Global.Restored, "Info: file half written by an interrupted edit, restored from its backup (.rawcooked.orig, deleted)");
+    Restored_Show(Global.Restore_Failed, "Warning: file half written by an interrupted edit, its restore from its backup (.rawcooked.orig) failed, the file and its backup are kept");
 
     // Log
     if (Global.Cancel)

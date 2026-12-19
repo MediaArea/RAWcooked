@@ -66,7 +66,7 @@ public:
     // Theading relating functions
     void                        ProgressIndicator_Show();
     condition_variable          ProgressIndicator_IsEnd;
-    bool                        ProgressIndicator_IsPaused = false;
+    atomic<bool>                ProgressIndicator_IsPaused{ false }; // Written by the question callback, without ProgressIndicator_Mutex
     bool                        ProgressIndicator_Summary = true; // Speed shown at the end, else the progress indicator is erased
     bool                        ProgressIndicator_Shares = false; // Share of each decoder shown, if several decoders are used in parallel
     progress*                   Progress = nullptr; // If set, receives the progress (bytes of the file)

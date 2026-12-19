@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QProgressBar>
 #include <QToolButton>
@@ -21,7 +22,7 @@
 //---------------------------------------------------------------------------
 
 //***************************************************************************
-// Encoding in the background: progress and buttons in the line of the package
+// Encoding or save in the background: progress and buttons in the line of the package
 //***************************************************************************
 
 //---------------------------------------------------------------------------
@@ -30,6 +31,9 @@ class files_encoding : public QWidget
 public:
     files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent);
     void                        Set(const GUI_Main::encoding_view& View);
+
+protected:
+    void                        mousePressEvent(QMouseEvent* Event) override;
 
 private:
     GUI_Main*                   Main;
@@ -76,6 +80,14 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
 }
 
 //---------------------------------------------------------------------------
+void files_encoding::mousePressEvent(QMouseEvent* Event)
+{
+    // A question about the operation may be behind another window
+    Main->Encoding_Show(Id);
+    QWidget::mousePressEvent(Event);
+}
+
+//---------------------------------------------------------------------------
 void files_encoding::Set(const GUI_Main::encoding_view& View)
 {
     IsPaused = View.IsPaused;
@@ -93,14 +105,14 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Bar->setAccessibleName(View.Text);
     Bar->setToolTip(View.Details.isEmpty() ? View.Text : (View.Text + QLatin1Char('\n') + View.Details));
 
-    Pause->setVisible(!View.IsQueued);
+    Pause->setVisible(!View.IsQueued && !View.IsSave); // A save is not paused: it has files open
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
     Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume the encoding") : GUI_Main_Files::tr("Pause the encoding"));
     Pause->setAccessibleName(Pause->toolTip());
-    Stop->setEnabled(!View.IsCanceling);
+    Stop->setEnabled(!View.IsCanceling || View.IsSave); // A canceled save: what it waits for
     Stop->setIcon(style()->standardIcon(View.IsQueued ? QStyle::SP_DialogCancelButton : QStyle::SP_MediaStop));
-    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : GUI_Main_Files::tr("Cancel the encoding"));
+    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : (!View.IsSave ? GUI_Main_Files::tr("Cancel the encoding") : (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))));
     Stop->setAccessibleName(Stop->toolTip());
 }
 
@@ -506,6 +518,13 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
             Texts += tr("The metadata of some files could not be read");
             Details += Texts.last();
         }
+        if (Track.IsLeftover)
+        {
+            // Not a file of the content: it is shown, never edited
+            Texts += Leftover_Text();
+            Details += Leftover_Details(Track.FileName);
+            Child->setForeground(Column_Status, Warning);
+        }
         Child->setText(Column_Status, Texts.join(QLatin1String("; ")));
         Child->setToolTip(Column_Status, ToolTip_Text(Details.join(QLatin1Char('\n'))));
     }
@@ -519,6 +538,12 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         Child->setText(Column_Name, Attachment);
         Child->setToolTip(Column_Name, ToolTip_Text(Attachment));
         Child->setText(Column_Type, tr("Attachment"));
+        if (GUI_Job::Leftover(Attachment) != GUI_Job::Leftover_No)
+        {
+            Child->setText(Column_Status, Leftover_Text());
+            Child->setToolTip(Column_Status, ToolTip_Text(Leftover_Details(Attachment)));
+            Child->setForeground(Column_Status, Warning);
+        }
     }
 
     // Matroska files
@@ -592,6 +617,27 @@ QString GUI_Main_Files::Track_Files(const gui_track& Track)
     if (!Track.Numbers.isEmpty())
         Text += QLatin1String(" (") + Track.Numbers + QLatin1Char(')');
     return Text;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main_Files::Leftover_Text()
+{
+    return tr("Temporary or backup file left by an edit, not edited"); // As the library says it
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main_Files::Leftover_Details(const QString& FileName)
+{
+    // The file it was created for has the same name without the suffix
+    QString Text;
+    switch (GUI_Job::Leftover(FileName))
+    {
+        case GUI_Job::Leftover_Temp     : Text = tr("Temporary file of an edit which was interrupted: the file with the same name without .rawcooked.tmp was not changed.\nDelete this temporary file, then Actions > Analyze again."); break;
+        case GUI_Job::Leftover_Original : Text = tr("Content, before its rewrite by an edit, of the file with the same name without .rawcooked.orig.\nIf that file is complete (no error about it), delete this backup; if that file is half written, copy this backup over it, then delete this backup. Then Actions > Analyze again."); break;
+        case GUI_Job::Leftover_Backup   : Text = tr("File with the same name without .rawcooked.bak as it was before an edit replaced it.\nIf that file is there, delete this backup; if that file is missing, give its name to this backup. Then Actions > Analyze again."); break;
+        default                         : return QString();
+    }
+    return Leftover_Text() + QLatin1String(".\n") + Text + QLatin1Char('\n') + tr("A file with such a name is never edited; it is encoded with the other files of the package.");
 }
 
 //---------------------------------------------------------------------------

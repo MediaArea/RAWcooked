@@ -967,6 +967,7 @@ struct job_question
     bool                        IsDone = false;         // Answered, or nobody waits for the answer anymore
     bool                        Yes = false;
     bool                        ApplyToAll = false;
+    GUI_Job::in_use             InUse = GUI_Job::InUse_Abort; // Answer about a file used by another program
 };
 
 //---------------------------------------------------------------------------
@@ -1004,8 +1005,10 @@ struct GUI_Job::private_data
     void                        Results_Get(job_results& Results, const std::vector<message>& Recorded);
 
     // Callbacks of the library
-    static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, bool* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
+    static user_mode            Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, std::atomic<bool>* ProgressIndicator_IsPaused, std::condition_variable* ProgressIndicator_IsEnd);
     static bool                 Question_Callback(const std::string& Question);
+    static inuse_answer         InUse_Callback(const std::string& FileName, bool* All);
+    static bool                 Restore_Callback(const std::string& FileName, const std::string& Backup);
     static int                  Run_Callback(const std::string& Command, std::string* Output);
     int                         Run(const std::string& Command, std::string* Output);
 };
@@ -1121,7 +1124,7 @@ void GUI_Job::private_data::Question_Abandon()
 }
 
 //---------------------------------------------------------------------------
-user_mode GUI_Job::private_data::Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, bool*, std::condition_variable*)
+user_mode GUI_Job::private_data::Ask_Callback(user_mode* Mode, const std::string& FileName, const std::string& ExtraText, bool Always, std::atomic<bool>*, std::condition_variable*)
 {
     GUI_Job* Job = Job_Running;
     if (!Job)
@@ -1178,6 +1181,93 @@ bool GUI_Job::private_data::Question_Callback(const std::string& Question)
 
     std::lock_guard<std::mutex> Asking_Lock(Job->Data->Asking_Mutex);
     const QString Question_ = FromLocal(Question);
+    return Question_Ask(Job, [Question_](GUI_Job* Job_, bool&)
+    {
+        const auto Function = Job_->Ask_Question; // A copy, the job may be destroyed during the call
+        return Function && Function(Question_);
+    });
+}
+
+//---------------------------------------------------------------------------
+inuse_answer GUI_Job::private_data::InUse_Callback(const std::string& FileName, bool* All)
+{
+    const bool All_Before = All && *All;
+    if (All)
+        *All = false;
+    GUI_Job* Job = Job_Running;
+    if (!Job || !Job->Ask_InUse || QThread::currentThread() == Job->thread()) // Not from the thread of the creator (the job was not started as a thread): it would wait for itself
+        return inuse_answer::Ignore;
+    private_data* Data = Job->Data;
+
+    std::lock_guard<std::mutex> Asking_Lock(Data->Asking_Mutex);
+    const std::shared_ptr<job_question> State = std::make_shared<job_question>();
+    {
+        // As in Question_Ask()
+        std::lock_guard<std::mutex> Lock(Data->Question_Mutex);
+        if (Data->IsCanceled)
+            return inuse_answer::Abort;
+        Data->Question = State;
+    }
+
+    // The creator of the job does not wait in the call: it answers later, the job may be canceled or destroyed meanwhile (only the state of the question is used by the answer)
+    const QString FileName_ = FromLocal(FileName);
+    const in_use_answer Answer = [State](in_use Value, bool ApplyToAll)
+    {
+        std::lock_guard<std::mutex> Lock(State->Mutex);
+        if (!State->IsDone)
+        {
+            State->InUse = Value;
+            State->ApplyToAll = ApplyToAll;
+            State->IsDone = true;
+        }
+        State->Changed.notify_all();
+    };
+    const bool IsAsked = QMetaObject::invokeMethod(Job, [Job, FileName_, All_Before, Answer]()
+    {
+        const auto Function = Job->Ask_InUse; // A copy, the job may be destroyed during the call
+        if (Job->Data->IsCanceled || !Function)
+            Answer(InUse_Abort, false);
+        else
+            Function(FileName_, All_Before, Answer);
+    }, Qt::QueuedConnection);
+
+    in_use Value = InUse_Abort;
+    if (IsAsked)
+    {
+        std::unique_lock<std::mutex> Lock(State->Mutex);
+        State->Changed.wait(Lock, [&State] { return State->IsDone; });
+        Value = State->InUse;
+        if (All && Value != InUse_Abort)
+            *All = State->ApplyToAll;
+    }
+    {
+        std::lock_guard<std::mutex> Lock(Data->Question_Mutex);
+        Data->Question.reset();
+    }
+    if (Data->IsCanceled)
+    {
+        // Canceled while the question was asked: whatever was answered, nothing more is done
+        if (All)
+            *All = false;
+        return inuse_answer::Abort;
+    }
+    switch (Value)
+    {
+        case InUse_Retry    : return inuse_answer::Retry;
+        case InUse_Ignore   : return inuse_answer::Ignore;
+        default             : return inuse_answer::Abort;
+    }
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::private_data::Restore_Callback(const std::string& FileName, const std::string& Backup)
+{
+    // As the other questions of the library, same text as the command line
+    GUI_Job* Job = Job_Running;
+    if (!Job || !Job->Ask_Question)
+        return false; // The file is refused, as without question
+    std::lock_guard<std::mutex> Asking_Lock(Job->Data->Asking_Mutex);
+    const QString Question_ = QStringLiteral("File '%1' is half written, its rewrite in place by an edit was interrupted. Restore it from its backup '%2'?").arg(FromLocal(FileName), FromLocal(Backup));
     return Question_Ask(Job, [Question_](GUI_Job* Job_, bool&)
     {
         const auto Function = Job_->Ask_Question; // A copy, the job may be destroyed during the call
@@ -1346,6 +1436,7 @@ static gui_field Field_From(const metadata::field& Source)
     Field.Size = Source.Info.Size;
     Field.IsEditable = (Source.Info.Flags & metadata_field::Editable) != 0; // Flags of the field for this track: not editable if a file has no place for it
     Field.IsStructural = (Source.Info.Flags & metadata_field::Structural) != 0;
+    Field.IsEscaped = (Source.Info.Flags & metadata_field::Escaped) != 0;
     Field.First = FromValue(Source.First);
     Field.Last = FromValue(Source.Last);
     Field.Kind = (gui_field::kind)Source.Kind;
@@ -1385,6 +1476,28 @@ static gui_track Track_From(const stream& Source)
         Track.Fields.reserve(Source.Metadata->Fields().size());
         for (const metadata::field& Field : Source.Metadata->Fields())
             Track.Fields.push_back(Field_From(Field));
+    }
+    Track.IsLeftover = File_IsLeftover(Source.FileName);
+    if (Track.IsLeftover)
+        for (gui_field& Field : Track.Fields)
+            Field.IsEditable = false; // The library does not edit it
+    if (Source.Rules && !Track.Fields.empty())
+    {
+        // The rules are about the fields of the summary: same list, the one of the format
+        Track.HasRules = true;
+        Track.Rules_FileCount = Source.Rules->FileCount();
+        for (uint8_t i = 0; i < RuleSet_Max; i++)
+            Track.Rules_FileCounts.push_back(Source.Rules->FileCount((rule_set)i));
+        for (const metadata_rules::rule& Rule : Source.Rules->Rules())
+        {
+            if (Rule.Info.Field >= Track.Fields.size())
+                continue;
+            gui_rule Item;
+            Item.RuleSet = Rule.Info.RuleSet;
+            Item.Message = FromLocal(Rule.Info.Message);
+            Item.FileCount = Rule.FileCount;
+            Track.Fields[Rule.Info.Field].Rules.push_back(Item);
+        }
     }
     return Track;
 }
@@ -1510,10 +1623,14 @@ void GUI_Job::run()
         std::unique_ptr<core> Core(new core);
         Core->Global.Ask_Callback = private_data::Ask_Callback;
         Core->Global.Question_Callback = private_data::Question_Callback;
+        if (Ask_InUse)
+            Core->Global.InUse_Callback = private_data::InUse_Callback;
+        Core->Global.Restore_Callback = private_data::Restore_Callback; // A file half written by an interrupted edit is restored if Ask_Question accepts it
         Core->Global.Run_Callback = private_data::Run_Callback;
         Core->Global.AnalyzeOnly = AnalyzeOnly;
         Core->Global.AnalyzeOnly_FirstLast = AnalyzeOnly && FirstLast;
         Core->Global.Metadata_Enabled = Metadata;
+        Core->Global.RuleSets_CollectAll = Rules;
         Core->Global.Edits_FileName = ToLocal(Edits_FileName);
         Core->Global.Edits_FileCount = (size_t)Edits_FileCount;
         if (Overwrite)
@@ -1544,6 +1661,9 @@ void GUI_Job::run()
 
         // Results
         IsLicenseIgnored = Core->Global.IgnoreLicenseKey;
+        IsEditAccepted = Core->Global.Edits_Accepted;
+        Edits_Files_Total = Core->Global.Edits_Files_Total;
+        Edits_Files_Done = qMin<quint64>(Core->Global.Edits_Files_Done, Edits_Files_Total);
         Tracks.reserve(Core->Output.Streams.size());
         for (const stream& Stream : Core->Output.Streams)
             Tracks.push_back(Track_From(Stream));
@@ -1717,17 +1837,30 @@ static const quint32 Results_Magic = 0x52435231; // "RCR1"
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
 {
-    return Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural
-                  << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue;
+    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped
+           << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue << (quint32)Field.Rules.size();
+    for (const gui_rule& Rule : Field.Rules)
+        Stream << (qint32)Rule.RuleSet << Rule.Message << Rule.FileCount;
+    return Stream;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 {
     qint32 Type, Size, Kind;
-    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural
-           >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue;
+    quint32 Count = 0;
+    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped
+           >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue >> Count;
     Field.Type = (gui_field::type)Type;
     Field.Size = Size;
     Field.Kind = (gui_field::kind)Kind;
+    Field.Rules.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        gui_rule Rule;
+        qint32 RuleSet = 0;
+        Stream >> RuleSet >> Rule.Message >> Rule.FileCount;
+        Rule.RuleSet = RuleSet;
+        Field.Rules.push_back(Rule);
+    }
     return Stream;
 }
 
@@ -1735,22 +1868,33 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 static QDataStream& operator<<(QDataStream& Stream, const gui_track& Track)
 {
     Stream << Track.FileName << Track.Name << Track.Numbers << Track.Flavor << Track.Width << Track.Height << Track.FileCount << Track.FrameRate << Track.Duration
-           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << (quint32)Track.Fields.size();
+           << Track.IsNotLicensed << Track.MayHavePaddingBits << Track.NeedsCheck << Track.IsMetadataComplete << Track.IsMetadataPartial << Track.IsLeftover << (quint32)Track.Fields.size();
     for (const gui_field& Field : Track.Fields)
         Stream << Field;
+    Stream << Track.HasRules << Track.Rules_FileCount << (quint32)Track.Rules_FileCounts.size();
+    for (const quint64 FileCount : Track.Rules_FileCounts)
+        Stream << FileCount;
     return Stream;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 {
     quint32 Count = 0;
     Stream >> Track.FileName >> Track.Name >> Track.Numbers >> Track.Flavor >> Track.Width >> Track.Height >> Track.FileCount >> Track.FrameRate >> Track.Duration
-           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Count;
+           >> Track.IsNotLicensed >> Track.MayHavePaddingBits >> Track.NeedsCheck >> Track.IsMetadataComplete >> Track.IsMetadataPartial >> Track.IsLeftover >> Count;
     Track.Fields.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {
         gui_field Field;
         Stream >> Field;
         Track.Fields.push_back(Field);
+    }
+    Stream >> Track.HasRules >> Track.Rules_FileCount >> Count;
+    Track.Rules_FileCounts.clear();
+    for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
+    {
+        quint64 FileCount = 0;
+        Stream >> FileCount;
+        Track.Rules_FileCounts.push_back(FileCount);
     }
     return Stream;
 }
@@ -1776,7 +1920,7 @@ QByteArray GUI_Job::Results_Save() const
     QByteArray Bytes;
     QDataStream Stream(&Bytes, QIODevice::WriteOnly);
     Stream.setVersion(QDataStream::Qt_5_15);
-    Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << (quint32)Tracks.size();
+    Stream << Results_Magic << (qint32)ExitCode << IsLicenseIgnored << IsEditAccepted << Edits_Files_Total << Edits_Files_Done << (quint32)Tracks.size();
     for (const gui_track& Track : Tracks)
         Stream << Track;
     Stream << Attachments << IsCompressed << (quint32)Compressed.size();
@@ -1798,7 +1942,7 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
     Stream >> Magic;
     if (Magic != Results_Magic)
         return false;
-    Stream >> Code >> IsLicenseIgnored >> Count;
+    Stream >> Code >> IsLicenseIgnored >> IsEditAccepted >> Edits_Files_Total >> Edits_Files_Done >> Count;
     Tracks.clear();
     for (quint32 i = 0; i < Count && Stream.status() == QDataStream::Ok; i++)
     {
@@ -1827,13 +1971,30 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
 }
 
 //---------------------------------------------------------------------------
-void GUI_Job::Results_Failure(const QString& Message, bool Canceled)
+void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QString& Messages)
 {
     ExitCode = 1;
     Err += Message + QLatin1Char('\n');
     Messages_Error = QStringList(Message);
     Messages_Error_IsOutput = false;
     Data->IsCanceled = Canceled;
+    if (Messages.isEmpty())
+        return;
+
+    // Errors and warnings of the text, as the ones of the output of a job
+    Err += Messages;
+    std::vector<message> List;
+    message_reader Reader;
+    const QStringList Lines = Messages.split(QLatin1Char('\n'));
+    for (const QString& Line : Lines)
+    {
+        if (Line.trimmed().isEmpty())
+            Reader.End();
+        else
+            Reader.Line(List, Line, false);
+    }
+    for (const message& Item : List)
+        (Item.Kind == Message_Warning ? Messages_Warning : (Item.Kind == Message_Info ? Messages_Info : Messages_Error)) += Item.Text.split(QLatin1Char('\n'));
 }
 
 //---------------------------------------------------------------------------
@@ -1876,4 +2037,143 @@ QString GUI_Job::Help_Options()
 QString GUI_Job::Help_Edits()
 {
     return Console_Capture([] { ::Help_Edit(); });
+}
+
+//---------------------------------------------------------------------------
+int GUI_Job::RuleSets_Count()
+{
+    return RuleSet_Max;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::RuleSet_Name(int RuleSet)
+{
+    return RuleSet >= 0 && RuleSet < RuleSet_Max ? FromLocal(::RuleSet_Name((rule_set)RuleSet)) : QString();
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Rules_Check(const QString& Flavor, const QString& Field, const QString& Value, int RuleSets, int* RuleSet)
+{
+    // The flavor of a track starts with the name of its format
+    const QString Format = Flavor.section(QLatin1Char('/'), 0, 0);
+    for (int i = 0; i < Uncompressed_Max; i++)
+    {
+        if (Format != QLatin1String(ParserName((parser)i)))
+            continue;
+        metadata_rule Rule;
+        if (!Rules_CheckValue((parser)i, ToLocal(Field), ToLocal(Value), (rule_sets)(RuleSets & RuleSets_All), Rule, nullptr, nullptr, (rule_exceptions)(RuleSets >> RuleExceptions_Shift)))
+            break;
+        if (RuleSet)
+            *RuleSet = Rule.RuleSet;
+        return FromLocal(Rule.Message);
+    }
+    return QString();
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::RuleSet_Option(int RuleSet)
+{
+    return RuleSet >= 0 && RuleSet < RuleSet_Max ? FromLocal(::RuleSet_Option((rule_set)RuleSet)) : QString();
+}
+
+//---------------------------------------------------------------------------
+quint32 GUI_Job::Files_Writing(QString& FileName)
+{
+    string Name;
+    const size_t Count = File_Critical_Files(&Name);
+    FileName = Count ? QString::fromUtf8(Name.data(), (int)Name.size()) : QString();
+    return (quint32)Count;
+}
+
+//---------------------------------------------------------------------------
+static std::function<void(const QString&)> Files_Writing_Messages;
+static void Files_Writing_End()
+{
+    // As the termination of the command line program after a stop request, which first shows what must be known about the written files (e.g. a file which is not restored)
+    static std::mutex Mutex;
+    Mutex.lock(); // Once: another thread waits here for the end of the process
+    const std::string Messages = File_Critical_Messages();
+    if (!Messages.empty() && Files_Writing_Messages)
+        Files_Writing_Messages(FromLocal(Messages));
+    #if defined(_WIN32) || defined(_WINDOWS)
+        ExitProcess(1);
+    #else
+        _exit(1);
+    #endif
+}
+
+//---------------------------------------------------------------------------
+void GUI_Job::Files_Writing_Stop(const std::function<void(const QString& Text)>& Messages)
+{
+    static bool IsAsked = false; // Asked from one thread; set once, before File_Critical_Stop(): the end may then come from any thread
+    if (!IsAsked)
+    {
+        IsAsked = true;
+        Files_Writing_Messages = Messages;
+        File_Critical_AtEnd = Files_Writing_End;
+    }
+    if (!File_Critical_Stop())
+        Files_Writing_End();
+}
+
+//---------------------------------------------------------------------------
+GUI_Job::leftover GUI_Job::Leftover(const QString& FileName)
+{
+    if (FileName.endsWith(QLatin1String(File_Suffix_Temp)))
+        return Leftover_Temp;
+    if (FileName.endsWith(QLatin1String(File_Suffix_Original)))
+        return Leftover_Original;
+    if (FileName.endsWith(QLatin1String(File_Suffix_Backup)))
+        return Leftover_Backup;
+    return Leftover_No;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edits_Load(const QString& FileName, edits& Edits, QString& Error)
+{
+    // Keys and values are in the character encoding of the library, as the ones of an edit of the command line
+    Edits.clear();
+    std::vector<std::pair<std::string, std::string>> List;
+    std::string Message;
+    if (!::Edits_Load(ToLocal(FileName), List, Message))
+    {
+        Error = FromLocal(Message);
+        return false;
+    }
+    Edits.reserve(List.size());
+    for (const std::pair<std::string, std::string>& Edit : List)
+        Edits.push_back(std::make_pair(FromLocal(Edit.first), FromLocal(Edit.second)));
+    return true;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::ChecksumReport_DefaultName()
+{
+    return FromLocal(::ChecksumReport_DefaultName());
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edits_Save(const QString& FileName, const edits& Edits, QString& Error)
+{
+    std::vector<std::pair<std::string, std::string>> List;
+    List.reserve(Edits.size());
+    for (const std::pair<QString, QString>& Edit : Edits)
+        List.push_back(std::make_pair(ToLocal(Edit.first), ToLocal(Edit.second)));
+    std::string Message;
+    if (::Edits_Save(ToLocal(FileName), List, Message))
+        return true;
+    Error = FromLocal(Message);
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Job::Edit_HasVariable(const QString& Value)
+{
+    return Value.contains(QLatin1Char('%')) && input_base_uncompressed::Edit_HasVariable(ToLocal(Value));
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Edit_Variables(const QString& Value, const QString& FileName, quint64 FramePosition, quint64 FrameCount)
+{
+    return FromLocal(input_base_uncompressed::Edit_Variables(ToLocal(Value), ToLocal(FileName), FramePosition, FrameCount));
 }

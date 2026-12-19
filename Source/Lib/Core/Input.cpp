@@ -445,12 +445,14 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-// All files, also the hidden ones, as ZIP archivers. Returns true if a directory can not be read (error displayed)
-static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs);
-static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, bool IsDirFromFileRead, uintmax_t FileSize = 0)
+static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, bool IsDirFromFileRead, uintmax_t FileSize = 0)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
+        #if !defined(_WIN32) && !defined(_WINDOWS)
+            if ((Flags & DirectoryList_SkipHidden) && File_Name[0] == '.')
+                return false;
+        #endif //!defined(_WIN32) && !defined(_WINDOWS)
         if (Dir_Name[Dir_Name.size() - 1] != '/' && Dir_Name[Dir_Name.size() - 1] != '\\')
             Dir_Name += PathSeparator;
         string File_Name_Complete = Dir_Name;
@@ -458,15 +460,15 @@ static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector
             Dir_Name += PathSeparator;
         File_Name_Complete += File_Name;
         if (IsDirFromFileRead)
-            return DetectSequence_FromDir(File_Name_Complete.c_str(), Files, Dirs);
-        if (File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
+            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, Flags);
+        if ((Flags & DirectoryList_AllFiles) || File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
             Files.push_back({File_Name_Complete, FileSize});
     }
     return false;
 }
 
 //---------------------------------------------------------------------------
-static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs)
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags)
 {
     string Dir_Name2 = Dir_Name;
     bool HasError = false; // Of this directory
@@ -497,8 +499,10 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
         else
         {
             do {
+                if ((Flags & DirectoryList_SkipHidden) && (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+                    continue;
                 uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
                     HasError_Sub = true;
             }
             while (FindNextFileW(hFind, &FindFileData));
@@ -525,17 +529,19 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
                 //A file
                 string File_Name(DirEnt->d_name);
                 bool isDir;
+                const auto FollowLinks = (Flags & DirectoryList_FollowLinks) != 0;
 #if defined(DT_DIR)
-                if (DirEnt->d_type != DT_UNKNOWN) {
+                if (DirEnt->d_type != DT_UNKNOWN && !(FollowLinks && DirEnt->d_type == DT_LNK)) {
                     isDir = (DirEnt->d_type == DT_DIR);
                 }
                 else
 #endif
                 {
                     struct stat Stat;
-                    isDir = !lstat((Dir_Name2 + PathSeparator + File_Name).c_str(), &Stat) && S_ISDIR(Stat.st_mode); // A link is not a directory, as when the type is known
+                    const auto Name = Dir_Name2 + PathSeparator + File_Name;
+                    isDir = !(FollowLinks ? stat(Name.c_str(), &Stat) : lstat(Name.c_str(), &Stat)) && S_ISDIR(Stat.st_mode); // A link is not a directory (except with FollowLinks), as when the type is known
                 }
-                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, isDir))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, isDir))
                     HasError_Sub = true;
             }
 
@@ -543,7 +549,7 @@ static bool DetectSequence_FromDir(const char* Dir_Name, vector<FileEntry>& File
         }
     #endif
 
-    if (HasError)
+    if (HasError && !(Flags & DirectoryList_Quiet))
         cerr << "Error: directory " << Dir_Name << " can not be read." << endl;
     return HasError || HasError_Sub;
 }
@@ -568,7 +574,7 @@ int input::AnalyzeInputs(global& Global)
             }
             Global.HasAtLeastOneDir = true;
 
-            if (DetectSequence_FromDir(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
+            if (Directory_List(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
                 return 1; // Its content would be silently missing
         }
         else
@@ -699,19 +705,58 @@ bool input::ReadErrors(filemap* FileMap, errors* Errors)
 }
 
 //---------------------------------------------------------------------------
-bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel)
+bool input::OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite, size_t HeaderSize, const directory* Dir, const atomic<bool>* Cancel, const file_inuse& InUse)
 {
     FileMap.ReadErrors_SetOwner(Errors);
     const auto Open = [&](bool Write) { return HeaderSize ? FileMap.Open_HeaderMode(Name, HeaderSize, Write, FileSize, Dir) : FileMap.Open_ReadMode(Name.c_str(), FileSize, {}, {}, {}, Write, Dir); };
-    int Code;
-    if (!Tries(Code, [&]() { return !Open(AlsoWrite) || (AlsoWrite && !Open(false)); }, Cancel)) // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
-        return false;
-
-    if (Errors)
+    for (;;)
     {
-        Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+        auto IsInUse = false;
+        int Code;
+        if (Tries(Code, [&]()
+            {
+                IsInUse = false;
+                if (!Open(AlsoWrite))
+                    return true;
+                if (AlsoWrite && FileMap.IsInUse() && InUse)
+                {
+                    // The user is asked below, not tried again here
+                    FileMap.Close();
+                    IsInUse = true;
+                    return true;
+                }
+                return AlsoWrite && !Open(false); // A file which can not be written is opened for reading only, e.g. a file which is not edited (its format is not known yet)
+            }, Cancel))
+        {
+            if (Errors)
+            {
+                Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+            }
+            return true;
+        }
+        if (!IsInUse)
+            return false;
+
+        // Asked while the file is not open here (it is not held, e.g. for its other names), also if the other program does not let it be read
+        auto IsOpen = false;
+        if (InUse(Name, [&]() { IsOpen = !Open(true); return IsOpen; }))
+        {
+            if (IsOpen)
+                return false;
+            continue;
+        }
+
+        // Not edited: opened for reading only, not tried again (the file is used by another program and the user was asked, or it is not edited: a second wait would only delay the answer)
+        SystemError_Clear();
+        if (!Open(false))
+            return false;
+        Code = SystemError();
+        if (Errors)
+        {
+            Errors->Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::FileCanNotBeOpen, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+        }
+        return true;
     }
-    return true;
 }
 
 //---------------------------------------------------------------------------

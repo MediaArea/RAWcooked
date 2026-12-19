@@ -44,6 +44,7 @@ struct stream
     bool                        MayHavePaddingBits = false; // DPX flavor with padding bits (see dpx::MayHavePaddingBits)
     bool                        NeedsCheck = false; // The content is encoded only with the check of reversibility (--check)
     shared_ptr<metadata>        Metadata; // Summary of the metadata of the files of the track, if requested
+    shared_ptr<metadata_rules>  Rules; // Violations of the rules about the metadata by the files of the track, if rule sets are requested and the format has rules
 };
 struct attachment
 {

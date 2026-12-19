@@ -8,6 +8,7 @@
 #include "GUI/Qt/GUI_Main.h"
 #include "GUI/Qt/GUI_About.h"
 #include "GUI/Qt/GUI_Help.h"
+#include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_License.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Preferences.h"
@@ -281,6 +282,31 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addAction(Menu_Actions_Analyze);
     Menu_Actions->addAction(Menu_Actions_Command);
 
+    //Menu Reports, in the order of operation::report
+    static const struct
+    {
+        const char*             Text;
+        const char*             StatusTip;
+    }
+    Reports[operation::Report_Max] =
+    {
+        { QT_TR_NOOP("&Rule violations (CSV)..."), QT_TR_NOOP("Write the rules of the active rule sets violated by each file of the selected package (--rules-report)") },
+        { QT_TR_NOOP("Image data &checksums (CRC-32C)..."), QT_TR_NOOP("Write the CRC-32C of the image data of each file of the selected package, as embARC (--checksum-report)") },
+        { QT_TR_NOOP("Fr&ame checksums by FFmpeg (framemd5)..."), QT_TR_NOOP("Write the checksum of each frame of the selected package, computed by FFmpeg without encoding (--framemd5 --no-encode)") },
+        { QT_TR_NOOP("&Sequence analysis (simple)..."), QT_TR_NOOP("Write the first issue of each kind in the numbering of the files of each track of the selected package (--sequence-report)") },
+        { QT_TR_NOOP("Sequence analysis (&full)..."), QT_TR_NOOP("Write all the issues in the numbering of the files of each track of the selected package (--sequence-report-full)") },
+        { QT_TR_NOOP("&Metadata (CSV or JSON)..."), QT_TR_NOOP("Write the metadata of each file of the selected package (--metadata-report)") },
+    };
+    Menu_Reports = menuBar()->addMenu(tr("&Reports"));
+    for (int i = 0; i < operation::Report_Max; i++)
+    {
+        QAction* Action = new QAction(tr(Reports[i].Text), this);
+        Action->setStatusTip(tr(Reports[i].StatusTip));
+        connect(Action, &QAction::triggered, this, [this, i]() { OnMenu_Reports(i); });
+        Menu_Reports->addAction(Action);
+        Menu_Reports_List.push_back(Action);
+    }
+
     //Menu View
     Menu_View_Files = new QAction(Menu_Icon("View_Files.svg"), tr("&Files"), this);
     Menu_View_Files->setCheckable(true);
@@ -321,8 +347,41 @@ void GUI_Main::Menu_Create()
     Menu_Options_License->setMenuRole(QAction::NoRole);
     connect(Menu_Options_License, &QAction::triggered, this, &GUI_Main::OnMenu_Options_License);
 
+    // Options of the preferences which are often changed for a package: here they are for this instance of the program only, nothing is saved
+    Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this instance only)"), this);
+    Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    Menu_Options_Temporary_Rules_Exceptions.assign((size_t)RuleExceptions.size(), nullptr);
+    for (int i = 0; i < RuleSets.size(); i++)
+    {
+        QAction* Action = new QAction(GUI_Options::Label(RuleSets[i]), this);
+        Action->setCheckable(true);
+        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed: the preferences are not changed"));
+        Action->setMenuRole(QAction::NoRole);
+        connect(Action, &QAction::triggered, this, [this, i](bool IsChecked) { OnMenu_Options_Temporary_Rules(i, IsChecked); });
+        Menu_Options_Temporary_Rules->addAction(Action);
+        Menu_Options_Temporary_Rules_List.push_back(Action);
+
+        // Exceptions to the rules of the rule set, under it
+        for (int j = 0; j < RuleExceptions.size(); j++)
+        {
+            if (GUI_Options::RuleException_RuleSet(j) != i)
+                continue;
+            QAction* Exception = new QAction(QStringLiteral("      ") + GUI_Options::Label(RuleExceptions[j]), this);
+            Exception->setCheckable(true);
+            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed: the preferences are not changed"));
+            Exception->setMenuRole(QAction::NoRole);
+            connect(Exception, &QAction::triggered, this, [this, j](bool IsChecked) { OnMenu_Options_Temporary_RuleException(j, IsChecked); });
+            Menu_Options_Temporary_Rules->addAction(Exception);
+            Menu_Options_Temporary_Rules_Exceptions[(size_t)j] = Exception;
+        }
+    }
+    Menu_Options_Temporary_Update();
+
     Menu_Options = menuBar()->addMenu(tr("&Options"));
     Menu_Options->addAction(Menu_Options_Preferences);
+    Menu_Options->addMenu(Menu_Options_Temporary);
     Menu_Options->addAction(Menu_Options_License);
 
     //Menu Help
@@ -348,8 +407,20 @@ void GUI_Main::Menu_Create()
 
     //Status tips of the disabled items
     QObject* Tips = new menu_tips(this);
-    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_View, Menu_Options, Menu_Help })
+    for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
         Menu->installEventFilter(Tips);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Menu_Options_Temporary_Update()
+{
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    for (int i = 0; i < RuleSets.size() && i < (int)Menu_Options_Temporary_Rules_List.size(); i++)
+        Menu_Options_Temporary_Rules_List[i]->setChecked(Options.Value(RuleSets[i]) == QLatin1String("1"));
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    for (int i = 0; i < RuleExceptions.size() && i < (int)Menu_Options_Temporary_Rules_Exceptions.size(); i++)
+        if (Menu_Options_Temporary_Rules_Exceptions[(size_t)i])
+            Menu_Options_Temporary_Rules_Exceptions[(size_t)i]->setChecked(Options.Value(RuleExceptions[i]) == QLatin1String("1"));
 }
 
 //---------------------------------------------------------------------------
@@ -610,6 +681,62 @@ void GUI_Main::OnMenu_Actions_Command()
 }
 
 //---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Reports(int Report)
+{
+    if (!Action_Begin())
+        return;
+    const std::vector<size_t> List = Report == operation::Report_FrameMd5 ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed); // FFmpeg computes the checksums: it must be able to read the package
+    if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
+        return; // A report is about the files of a package
+    const gui_package& Package = Packages[List.front()];
+
+    //User interaction: the modified metadata is not in the files, then the file to write (by default next to the package, with the name the library gives it)
+    if (!Modified_Lose(List, tr("The report is about the files as they are on the disk, without these modifications."), tr("&Continue")))
+        return;
+    QString Title, Extension, Filter;
+    switch (Report)
+    {
+        case operation::Report_Rules         : Title = tr("RAWcooked - Rule violations report"); Extension = QStringLiteral(".rules.csv"); break;
+        case operation::Report_Checksum      : Title = tr("RAWcooked - Image data checksums (CRC-32C)"); break;
+        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums by FFmpeg"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
+        case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
+        case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
+        default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
+    }
+    if (Filter.isEmpty())
+        Filter = tr("CSV files (*.csv);;All files (*)");
+    QString Proposed = Output_Default(Package); // Name of the Matroska file, empty for the root of a volume
+    if (Proposed.isEmpty())
+        Proposed = QDir(QDir::homePath()).filePath(QStringLiteral("report.mkv"));
+    Proposed.chop(4);
+    if (Report == operation::Report_Checksum)
+        Proposed = QFileInfo(Proposed).dir().filePath(GUI_Job::ChecksumReport_DefaultName()); // Name of embARC, in the same directory
+    else
+        Proposed += Extension;
+    QString FileName = QFileDialog::getSaveFileName(this, Title, Proposed, Filter);
+    if (FileName.isEmpty() || IsBusy())
+        return;
+    FileName = QDir::toNativeSeparators(FileName);
+
+    // The user accepted that a file having this name is replaced: the library does not ask again
+    if (QFileInfo::exists(FileName) && !QFile::remove(FileName))
+    {
+        Message_Ask(QMessageBox::Warning, tr("The file %1 can not be replaced.").arg(FileName), QString(), QMessageBox::Ok, QMessageBox::Ok);
+        return;
+    }
+
+    //Running
+    operation Operation;
+    Operation.Kind = operation::Report;
+    Operation.Which = (operation::report)Report;
+    Operation.Package = List.front();
+    Operation.Output = FileName;
+    Operations_Begin(tr("writing the report"), QString());
+    Operations_Add(Operation);
+    Operations_Start();
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::OnMenu_View_Files()
 {
     //A value being typed which is not valid stays in its editor
@@ -652,14 +779,60 @@ void GUI_Main::OnMenu_Options_Preferences()
 
     //Showing
     const QString Before = Analysis_Options(Options);
+    const int RuleSets_Before = Options.RuleSets();
     GUI_Preferences Preferences(&Options, this);
     Preferences.exec();
 
     //More encodings at the same time may be allowed: the next ones of the queue start now
     Encodings_Start();
+    //The saved preferences replace the temporary ones. The violations of all the rule sets are known: no new analysis for them
+    Menu_Options_Temporary_Update();
+    Menu_Update(); // The exceptions of a rule set are available with it
+    if (Options.RuleSets() != RuleSets_Before)
+        Metadata->Refresh();
 
     //The open packages were analyzed with the options as they were
     if (!Packages.empty() && Analysis_Options(Options) != Before)
+        Status_Set(tr("Analysis options changed: use Actions > Analyze again to apply them to the open packages"));
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Options_Temporary_Rules(int RuleSet, bool IsChecked)
+{
+    if (!Action_Begin())
+    {
+        Menu_Options_Temporary_Update(); // Not changed
+        return;
+    }
+
+    //A rule set is active with the ones before it, as in the preferences
+    const QStringList RuleSets = GUI_Options::RuleSets_Names();
+    for (int i = 0; i < RuleSets.size(); i++)
+        if (i == RuleSet || (IsChecked ? i < RuleSet : i > RuleSet))
+            Options.Value_Temporary_Set(RuleSets[i], IsChecked ? QStringLiteral("1") : QStringLiteral("0"));
+    Menu_Options_Temporary_Update();
+    Menu_Update(); // The exceptions of a rule set are available with it
+
+    //The violations of all the rule sets are known: no new analysis
+    Metadata->Refresh();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Options_Temporary_RuleException(int Exception, bool IsChecked)
+{
+    const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
+    if (!Action_Begin() || Exception < 0 || Exception >= RuleExceptions.size())
+    {
+        Menu_Options_Temporary_Update(); // Not changed
+        return;
+    }
+
+    Options.Value_Temporary_Set(RuleExceptions[Exception], IsChecked ? QStringLiteral("1") : QStringLiteral("0"));
+    Menu_Options_Temporary_Update();
+
+    //The values typed from now are checked with it; the violations of the open packages are the ones of their analysis
+    Metadata->Refresh();
+    if (!Packages.empty())
         Status_Set(tr("Analysis options changed: use Actions > Analyze again to apply them to the open packages"));
 }
 
