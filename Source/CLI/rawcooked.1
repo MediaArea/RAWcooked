@@ -76,7 +76,7 @@ The default output value is opposite to the input. Expect \fI${Input}.mkv\fR if 
 .B --compute-output-hash
 Compute the hash of the output file while checking it.
 .br
-Included in \fB--all\fR.
+Included in \fB--all\fR and in \fB--none\fR.
 .TP
 .B --no-compute-output-hash
 Don't compute the hash of the output file, e.g. after \fB--all\fR if it is computed by another tool (the check may be faster).
@@ -457,13 +457,13 @@ The default value is \fI1\fR.
 .B -context \fIvalue
 If the video encoding format is \fIffv1\fR, set the Context to \fIvalue\fR: \fI0\fR (small), \fI1\fR (large).
 .br
-The default value is \fI0\fR.
+The default value is \fI1\fR.
 .TP
 .B -f \fIvalue
 Set the container format to \fIvalue\fR: only \fImatroska\fR is currently allowed, which is the default value.
 .TP
 .B -g \fIvalue
-If video encoding format is \fIffv1\fR, set the GOP size to \fIvalue\fR\: \fI1\fR (generates a strict intra-frame bitstream), \fI0\fR (allows adaptable context model across frames).
+If video encoding format is \fIffv1\fR, set the GOP size to \fIvalue\fR\: \fI1\fR (generates a strict intra-frame bitstream) or more (allows adaptable context model across frames).
 .br
 The default value is \fI1\fR. Ensure you leave the setting at \fI1\fR for archival use.
 .TP
