@@ -155,6 +155,15 @@ static const gui_option Options_List[] =
         "1", 0, nullptr, // Not an option of the library
     },
     {
+        "History", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "History of the operations"),
+        QT_TRANSLATE_NOOP("GUI_Options",
+        "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the settings. "
+        "Actions > History shows them."),
+        gui_option::Type_Bool,
+        "|",
+        "1", 0, nullptr, // Not an option of the library
+    },
+    {
         "Quiet", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Less information (--quiet)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "RAWcooked does not write its information lines in the Log view and FFmpeg only writes its warnings and errors. "
@@ -1110,6 +1119,30 @@ QStringList GUI_Options::Arguments(gui_operation Operation) const
 //***************************************************************************
 // What the arguments of an encoding ask for
 //***************************************************************************
+
+//---------------------------------------------------------------------------
+QStringList GUI_Options::Arguments_Storable(const QStringList& Arguments)
+{
+    static const QStringList Names = { QStringLiteral("license"), QStringLiteral("licence"), QStringLiteral("store-license"), QStringLiteral("store-licence") };
+    QStringList Result;
+    for (int i = 0; i < Arguments.size(); i++)
+    {
+        QString Name = Arguments[i];
+        if (Name.startsWith(QLatin1Char('-')))
+        {
+            while (Name.startsWith(QLatin1Char('-')))
+                Name.remove(0, 1);
+            if (Names.contains(Name.section(QLatin1Char('='), 0, 0), Qt::CaseInsensitive))
+            {
+                if (!Name.contains(QLatin1Char('=')))
+                    i++; // The key
+                continue;
+            }
+        }
+        Result << Arguments[i];
+    }
+    return Result;
+}
 
 //---------------------------------------------------------------------------
 bool GUI_Options::Check_IsFull() const

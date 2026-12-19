@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main.h"
+#include "GUI/Qt/GUI_History.h"
 #include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
@@ -23,6 +24,7 @@
 #include <QLocale>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QTimer>
 #include <algorithm>
 //---------------------------------------------------------------------------
@@ -925,6 +927,8 @@ void GUI_Main::Summary_Add(const encoding& Encoding, const gui_package& Package,
     Item.Input = Package.Inputs.value(0);
     Item.Output = Encoding.Operation.Output;
     Item.Status = IsReport ? Report_Status : Package.Status;
+    Item.Options = Encoding_Options(Encoding, Package);
+    Item.Program = GUI_Job::Library_Version();
     Item.IsQuick = Report_IsQuick(Encoding.Operation);
     Item.Work_Size = Encoding.Size;
     if (Encoding.IsFromFiles())
@@ -1014,6 +1018,85 @@ void GUI_Main::OnMenu_Actions_Summary()
 }
 
 //***************************************************************************
+// History
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+QString GUI_Main::Encoding_Options(const encoding& Encoding, const gui_package& Package)
+{
+    const operation& Operation = Encoding.Operation;
+    const QStringList Arguments = GUI_Options::Arguments_Storable(Encoding.Arguments);
+    QSet<QString> Names; // There may be a lot of files
+    for (const QStringList* List : { &Package.Inputs, &Operation.Inputs, &Encoding.Files })
+        for (const QString& Name : *List)
+            Names.insert(Name);
+    Names.insert(Operation.Output);
+    QStringList Result;
+    for (const QString& Argument : Arguments)
+    {
+        if (Argument == QLatin1String("--file") || Argument == QLatin1String("-o") || Argument == QLatin1String("-i") || Names.contains(Argument))
+            continue;
+        Result << (Argument.isEmpty() || Argument.contains(QLatin1Char(' ')) ? QLatin1Char('"') + Argument + QLatin1Char('"') : Argument);
+    }
+    return Result.join(QLatin1Char(' '));
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::History_Add(const gui_summary_item& Item)
+{
+    if (Options.Value(QStringLiteral("History")) != QLatin1String("1"))
+        return;
+    gui_summary_item Added = Item;
+    if (Added.Program.isEmpty())
+        Added.Program = GUI_Job::Library_Version();
+    QString Error;
+    if (!GUI_History::Add(Added, Error))
+    {
+        if (History_IsFailed)
+            return;
+        History_IsFailed = true;
+        const QString Text = tr("The history of the operations can not be written: %1").arg(Error);
+        Log->Add(Text + QLatin1Char('\n'));
+        History_Box = Message_Create(this, QMessageBox::Warning, Text, QMessageBox::Ok, QMessageBox::Ok, {});
+        History_Box->setInformativeText(QDir::toNativeSeparators(GUI_History::FileName()));
+        History_Box->setAttribute(Qt::WA_DeleteOnClose);
+        History_Box->setWindowModality(Qt::NonModal); // Nobody may be there
+        History_Box->show();
+        return;
+    }
+    History_IsFailed = false;
+    if (History_Window)
+        History_Window->Item_Add(Added);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::OnMenu_Actions_History()
+{
+    if (History_Window)
+    {
+        History_Window->raise();
+        History_Window->activateWindow();
+        return;
+    }
+    std::vector<gui_summary_item> Items;
+    QString Error;
+    if (!GUI_History::Read(Items, Error))
+    {
+        Message_Ask(QMessageBox::Warning, tr("The history can not be read."), Error, QMessageBox::Ok, QMessageBox::Ok);
+        return;
+    }
+    if (Items.empty())
+    {
+        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in the preferences"));
+        return;
+    }
+    History_Window = new GUI_Summary(Items, this, true);
+    History_Window->setAttribute(Qt::WA_DeleteOnClose);
+    History_Window->setWindowIcon(windowIcon());
+    History_Window->show();
+}
+
+//***************************************************************************
 // Queue kept for the next start
 //***************************************************************************
 
@@ -1070,24 +1153,15 @@ GUI_Main::operation GUI_Main::Queue_Kind(const QJsonObject& Json)
 //---------------------------------------------------------------------------
 QJsonObject GUI_Main::Queue_Json(const encoding& Encoding, const gui_package& Package)
 {
-    // A license key for the session is never stored
     const operation& Operation = Encoding.Operation;
-    QStringList Stored;
-    for (int i = 0; i < Encoding.Arguments.size(); i++)
-    {
-        if (Encoding.Arguments[i] == QLatin1String("--license"))
-            i++;
-        else
-            Stored << Encoding.Arguments[i];
-    }
     QJsonObject Object;
     Object.insert(QStringLiteral("Kind"), Queue_Kind(Operation));
     Object.insert(QStringLiteral("Inputs"), QJsonArray::fromStringList(Package.Inputs));
     Object.insert(QStringLiteral("IsDirectory"), Package.IsDirectory);
     Object.insert(QStringLiteral("Files"), QJsonArray::fromStringList(Encoding.Files.isEmpty() ? Operation.Inputs : Encoding.Files));
     Object.insert(QStringLiteral("Output"), Operation.Output);
-    Object.insert(QStringLiteral("MoreArguments"), QJsonArray::fromStringList(Operation.MoreArguments));
-    Object.insert(QStringLiteral("Arguments"), QJsonArray::fromStringList(Stored));
+    Object.insert(QStringLiteral("MoreArguments"), QJsonArray::fromStringList(GUI_Options::Arguments_Storable(Operation.MoreArguments)));
+    Object.insert(QStringLiteral("Arguments"), QJsonArray::fromStringList(GUI_Options::Arguments_Storable(Encoding.Arguments)));
     Object.insert(QStringLiteral("IsStarted"), Encoding.Worker || Operation.Part);
     return Object;
 }

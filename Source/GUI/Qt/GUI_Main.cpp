@@ -772,8 +772,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         return;
     }
 
-    // The summary asks for the name of a file: its window is not removed under this question
-    if (Summary_Window && Summary_Window->IsAsking())
+    // The summary or the history asks something (e.g. the name of a file): its window is not removed under this question
+    if ((Summary_Window && Summary_Window->IsAsking()) || (History_Window && History_Window->IsAsking()))
     {
         Event->ignore();
         QTimer::singleShot(500, this, &QWidget::close);
@@ -793,6 +793,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
     View_Refresh();
     if (Summary_Window)
         delete Summary_Window; // The program ends with the last window
+    if (History_Window)
+        delete History_Window;
     Event->accept();
 }
 
@@ -1400,7 +1402,16 @@ void GUI_Main::Save(const std::vector<size_t>& List)
             if (Packages[Pos].Tracks[Operation.Track].IsModified())
             {
                 Item.Next.push_back(Operation);
-                Item.Files_Total += Packages[Pos].Tracks[Operation.Track].FileCount;
+                const gui_track& Track = Packages[Pos].Tracks[Operation.Track];
+                Item.Files_Total += Track.FileCount;
+                Item.Changes += tr("%1 (%2 files):").arg(Track.Name, QString::number(Track.FileCount)) + QLatin1Char('\n');
+                for (const gui_field& Field : Track.Fields)
+                    if (Field.IsModified)
+                    {
+                        gui_field Before = Field;
+                        Before.IsModified = false;
+                        Item.Changes += QStringLiteral("- %1: %2 => %3\n").arg(Field.Name, Before.Display(), Field.Display());
+                    }
             }
 
         // Then the values are read back from the files

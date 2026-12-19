@@ -126,6 +126,7 @@ public Q_SLOTS:
     void                        OnMenu_Actions_Queue_Cancel();
     void                        OnMenu_Actions_Queue_After(int Action); // after
     void                        OnMenu_Actions_Summary();
+    void                        OnMenu_Actions_History();
     void                        OnMenu_Reports(int Report);
     void                        OnMenu_View_Files();
     void                        OnMenu_View_Metadata();
@@ -181,6 +182,7 @@ private:
     QMenu*                      Menu_Actions_Queue_After;
     std::vector<QAction*>       Menu_Actions_Queue_After_List; // In the order of after
     QAction*                    Menu_Actions_Summary;
+    QAction*                    Menu_Actions_History;
     QMenu*                      Menu_Reports;
     std::vector<QAction*>       Menu_Reports_List; // A report each, in the order of operation::report
     QMenu*                      Menu_View;
@@ -498,6 +500,9 @@ private:
     bool                        Summary_IsPending = false; // To be shown
     bool                        Summary_IsKept = false; // Shown again at the next start: nobody may have seen it
     QPointer<GUI_Summary>       Summary_Window; // If it is open
+    QPointer<GUI_Summary>       History_Window; // Same for the history
+    QPointer<QMessageBox>       History_Box;    // The history can not be written
+    bool                        History_IsFailed = false; // Said once
     after                       After = After_Nothing;
     bool                        After_IsPending = false; // The queue is empty, what the user asked for is not done yet
     static GUI_Job::phase       Encoding_Phase(const encoding& Encoding); // Of a running operation, also with --quiet for a decoding or a check
@@ -515,6 +520,8 @@ private:
     void                        After_Ask();    // Nothing is done if the user refuses it in time
     void                        After_Run(after Action);
     void                        Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled); // Operation which has just ended, with its results in Done and in the package
+    void                        History_Add(const gui_summary_item& Item);
+    static QString              Encoding_Options(const encoding& Encoding, const gui_package& Package); // Its arguments without the files nor the license key
 
     // The operations which are not finished are in a file: they can be done at the next start
     struct queue_item
@@ -549,6 +556,8 @@ private:
         GUI_Worker*             Worker = nullptr; // nullptr while queued
         QString                 Log;            // Text for the log, added at the end of each operation in one block
         QStringList             Warnings;       // Warnings of the edits, shown with the messages of the analysis
+        QString                 Changes;        // For the history: fields which are changed, with their values before and after
+        QDateTime               Start;          // Of its first process
         quint64                 Messages = 0;   // Of the process, when last seen
         int                     Silent = 0;     // Count of periods of the timer without message of the process
         int                     Canceling = 0;  // Count of periods of the timer since the cancellation

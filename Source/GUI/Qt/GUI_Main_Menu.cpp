@@ -312,6 +312,10 @@ void GUI_Main::Menu_Create()
     Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports of the last queue"));
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
 
+    Menu_Actions_History = new QAction(tr("&History..."), this);
+    Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of all the operations, also the ones of the previous sessions"));
+    connect(Menu_Actions_History, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_History);
+
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
     Menu_Actions->addAction(Menu_Actions_Encode);
     Menu_Actions->addAction(Menu_Actions_Decode);
@@ -326,6 +330,7 @@ void GUI_Main::Menu_Create()
     Menu_Actions->addAction(Menu_Actions_Queue_Cancel);
     Menu_Actions->addMenu(Menu_Actions_Queue_After);
     Menu_Actions->addAction(Menu_Actions_Summary);
+    Menu_Actions->addAction(Menu_Actions_History);
 
     //Menu Reports, in the order of operation::report
     static const struct

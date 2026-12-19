@@ -16,13 +16,16 @@
 #include <QString>
 #include <QStringList>
 #include <vector>
+class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QTreeWidget;
+class QTreeWidgetItem;
 //---------------------------------------------------------------------------
 
 //***************************************************************************
-// An encoding, a decoding, a check or a report which has ended
+// An encoding, a decoding, a check or a report which has ended, also a save of metadata in the history
 //***************************************************************************
 
 struct gui_summary_item
@@ -33,6 +36,7 @@ struct gui_summary_item
         Kind_Decode,
         Kind_Check,
         Kind_Report,
+        Kind_Save,
         Kind_Max
     };
     enum result
@@ -46,10 +50,12 @@ struct gui_summary_item
     quint64                     Id = 0;             // gui_package::Id, 0 if it is from a previous session
     QString                     Name;               // Of the package
     QString                     Input;              // What was opened, the first file if there are several
-    QString                     Output;             // Encode: Matroska file. Decode: directory of the decoded files, the first one if there are several. Check: directory of the original files, empty if none. Report: its file
+    QString                     Output;             // Encode: Matroska file. Decode: directory of the decoded files, the first one if there are several. Check: directory of the original files, empty if none. Report: its file. Save: empty
     result                      Result = Result_Ok;
     QString                     Status;             // As the package shows it
-    QString                     Details;            // Errors or warnings
+    QString                     Details;            // Errors or warnings. Save: first the fields which were changed
+    QString                     Options;            // As on the command line, without the files and without the license key
+    QString                     Program;            // Version of RAWcooked
     QStringList                 Hints;              // What the user can do about the errors
     quint64                     Original_Size = 0;  // Uncompressed files, in bytes, 0 if unknown
     quint64                     Encoded_Size = 0;   // Matroska files, 0 if there is no complete file
@@ -60,14 +66,15 @@ struct gui_summary_item
     QDateTime                   End;
     int                         Log_Mark = 0;       // Place in the log (GUI_Main_Output_Log::Add), 0 if none
 
-    bool                        IsFromFiles() const { return Kind == Kind_Encode || Kind == Kind_Report; } // Input is the original files, else the Matroska file
+    bool                        IsFromFiles() const { return Kind == Kind_Encode || Kind == Kind_Report || Kind == Kind_Save; } // Input is the original files, else the Matroska file
     QString                     Directory() const;  // Where its files are
     QJsonObject                 Json() const;       // Without what is only for this session
     static gui_summary_item     Json_From(const QJsonObject& Object);
 };
 
 //***************************************************************************
-// GUI_Summary: the operations of a queue, when they have ended.
+// GUI_Summary: the operations of a queue, when they have ended, or the
+// history of all the operations.
 // It is not modal, the main window stays usable
 //***************************************************************************
 
@@ -76,7 +83,8 @@ class GUI_Summary : public QDialog
     Q_OBJECT
 
 public:
-    GUI_Summary(const std::vector<gui_summary_item>& Items, QWidget* Parent);
+    GUI_Summary(const std::vector<gui_summary_item>& Items, QWidget* Parent, bool IsHistory = false); // IsHistory: the last one first
+    void                        Item_Add(const gui_summary_item& Item); // History: an operation has ended
 
     // Texts which the views share
     bool                        IsAsking() const { return Asking; } // A dialog of this window is open: it must not be deleted
@@ -92,6 +100,9 @@ Q_SIGNALS:
 
 private:
     std::vector<gui_summary_item> Items;
+    bool                        IsHistory;
+    QLabel*                     Total;
+    QLineEdit*                  Filter = nullptr;   // Of the history
     QTreeWidget*                Table;
     QPlainTextEdit*             Details;
     QPushButton*                Button_Package;
@@ -103,6 +114,11 @@ private:
     static QString              Result_Text(const gui_summary_item& Item);
     const gui_summary_item*     Current() const;    // Selected line, nullptr if none
     void                        Current_Changed();
+    void                        Line_Set(QTreeWidgetItem* Line, const gui_summary_item& Item) const;
+    void                        Filter_Set();       // Lines which have the text of the filter
+    std::vector<gui_summary_item> Shown() const;
+    void                        Total_Set();
+    void                        History_Clear();
     QString                     Text() const;       // Separated by tabulations, for a spreadsheet
     QString                     Csv() const;
     void                        Csv_Save();

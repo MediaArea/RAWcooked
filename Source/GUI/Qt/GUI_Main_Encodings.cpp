@@ -867,6 +867,7 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         {
             Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
             Summary.back().Log_Mark = Log_Mark;
+            History_Add(Summary.back());
             const auto IsFailed = [](const gui_summary_item& Item) { return Item.Result == gui_summary_item::Result_Failed; };
             if (!Encodings.empty() && !Close_Requested && IsFailed(Summary.back()) && std::count_if(Summary.begin(), Summary.end(), IsFailed) == 1)
                 Notify(tr("%1: %2").arg(Summary.back().Name, Summary.back().Status) + QLatin1Char('\n') + tr("The queue goes on."), true); // The first one only, then at the end of the queue
@@ -948,6 +949,8 @@ void GUI_Main::Saves_Start()
             Worker->Ask_Later = [this, Id](bool IsOverwrite, const QString& Text, const QString& ExtraText, bool CanApplyToAll, const GUI_Worker::answer& Answer) { Save_Ask(Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer); }; // No question of a save is modal
             connect(Worker, &GUI_Worker::Finished, this, [this, Worker]() { Save_Finished(Worker); });
             Save.Worker = Worker;
+            if (!Save.Start.isValid())
+                Save.Start = QDateTime::currentDateTime();
             Save.Refused = false;
             Save.Messages = 0;
             Save.Silent = 0;
@@ -1152,6 +1155,19 @@ void GUI_Main::Save_End()
             Result = Save.Warnings.isEmpty() ? tr("Metadata saved") : tr("Metadata saved, with warnings");
         Saved_Text = tr("%1: %2").arg(Package.Name(), Result);
         Status_Set(Saved_Text);
+
+        gui_summary_item Item;
+        Item.Kind = gui_summary_item::Kind_Save;
+        Item.Name = Package.Name();
+        Item.Input = Package.Inputs.value(0);
+        Item.Result = Save.IsCanceled || (Save.Edits_Canceled && !Save.Edits_Failed) ? gui_summary_item::Result_Canceled : (Save.IsFailed ? gui_summary_item::Result_Failed : gui_summary_item::Result_Ok);
+        Item.Status = Result;
+        Item.Details = (Save.Changes + (Save.Error.isEmpty() ? QString() : Save.Error + QLatin1Char('\n')) + Save.Warnings.join(QLatin1Char('\n'))).trimmed();
+        Item.Original_Size = Package.FileSize();
+        Item.Start = Save.Start;
+        Item.End = QDateTime::currentDateTime();
+        Item.Duration = Item.Start.msecsTo(Item.End);
+        History_Add(Item);
     }
     Files->Refresh();
     Metadata_IsOutdated = true; // Not filled again from here: a value may be being typed
