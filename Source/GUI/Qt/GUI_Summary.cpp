@@ -33,6 +33,7 @@
 enum
 {
     Column_Name,
+    Column_Kind,
     Column_Result,
     Column_Original,
     Column_Encoded,
@@ -46,10 +47,22 @@ enum
 //***************************************************************************
 
 //---------------------------------------------------------------------------
+QString gui_summary_item::Directory() const
+{
+    if (Kind == Kind_Decode)
+        return Output;
+    const QString FileName = Kind == Kind_Encode ? Output : Input;
+    if (Kind == Kind_Check && QFileInfo(FileName).isDir())
+        return FileName;
+    return FileName.isEmpty() ? QString() : QFileInfo(FileName).absolutePath();
+}
+
+//---------------------------------------------------------------------------
 QJsonObject gui_summary_item::Json() const
 {
     // The sizes as text: the numbers of JSON are not precise enough for all of them
     QJsonObject Object;
+    Object.insert(QStringLiteral("Kind"), (int)Kind);
     Object.insert(QStringLiteral("Name"), Name);
     Object.insert(QStringLiteral("Input"), Input);
     Object.insert(QStringLiteral("Output"), Output);
@@ -69,6 +82,7 @@ QJsonObject gui_summary_item::Json() const
 gui_summary_item gui_summary_item::Json_From(const QJsonObject& Object)
 {
     gui_summary_item Item;
+    Item.Kind = (kind)qBound((int)Kind_Encode, Object.value(QStringLiteral("Kind")).toInt(), (int)Kind_Check);
     Item.Name = Object.value(QStringLiteral("Name")).toString();
     Item.Input = Object.value(QStringLiteral("Input")).toString();
     Item.Output = Object.value(QStringLiteral("Output")).toString();
@@ -93,7 +107,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     : QDialog(Parent)
     , Items(Items_)
 {
-    setWindowTitle(tr("RAWcooked - Summary of the encodings"));
+    setWindowTitle(tr("RAWcooked - Summary of the queue"));
 
     QVBoxLayout* Layout = new QVBoxLayout(this);
     QLabel* Total = new QLabel(Total_Text(Items), this);
@@ -101,13 +115,13 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Total->setWordWrap(true);
     Layout->addWidget(Total);
 
-    // An encoding per line, what is said about the selected one is under them
+    // An operation per line, what is said about the selected one is under them
     QSplitter* Splitter = new QSplitter(Qt::Vertical, this);
     Splitter->setChildrenCollapsible(false);
     Table = new QTreeWidget(Splitter);
-    Table->setAccessibleName(tr("Encodings"));
+    Table->setAccessibleName(tr("Operations"));
     Table->setColumnCount(Column_Max);
-    Table->setHeaderLabels(QStringList() << tr("Package") << tr("Result") << tr("Original size") << tr("Matroska size") << tr("Ratio") << tr("Duration"));
+    Table->setHeaderLabels(QStringList() << tr("Package") << tr("Operation") << tr("Result") << tr("Original size") << tr("Matroska size") << tr("Ratio") << tr("Duration"));
     Table->setRootIsDecorated(false);
     Table->setAlternatingRowColors(true);
     Table->setUniformRowHeights(true);
@@ -117,7 +131,8 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
         QTreeWidgetItem* Line = new QTreeWidgetItem(Table);
         Line->setText(Column_Name, Item.Name);
         Line->setToolTip(Column_Name, QDir::toNativeSeparators(Item.Input));
-        Line->setText(Column_Result, Result_Text(Item.Result));
+        Line->setText(Column_Kind, Kind_Text(Item.Kind));
+        Line->setText(Column_Result, Result_Text(Item));
         Line->setToolTip(Column_Result, QStringLiteral("<span>") + Item.Status.toHtmlEscaped() + QStringLiteral("</span>"));
         if (Item.Original_Size)
             Line->setText(Column_Original, Size_Text(Item.Original_Size));
@@ -139,7 +154,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Splitter->setStretchFactor(1, 1);
     Layout->addWidget(Splitter, 1);
 
-    // Buttons about the selected encoding, then about all of them
+    // Buttons about the selected operation, then about all of them
     QHBoxLayout* Buttons = new QHBoxLayout;
     const auto Button = [this, Buttons](const QString& Text, const QString& ToolTip)
     {
@@ -151,9 +166,9 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     };
     Button_Package = Button(tr("Show the &package"), tr("Select the package in the Files view"));
     connect(Button_Package, &QPushButton::clicked, this, [this]() { if (const gui_summary_item* Item = Current()) Q_EMIT Package_Show(Item->Id); });
-    Button_Log = Button(tr("Show in the &log"), tr("What RAWcooked and FFmpeg said during this encoding"));
+    Button_Log = Button(tr("Show in the &log"), tr("What RAWcooked and FFmpeg said during this operation"));
     connect(Button_Log, &QPushButton::clicked, this, [this]() { if (const gui_summary_item* Item = Current()) Q_EMIT Log_Show(Item->Log_Mark); });
-    Button_Directory = Button(tr("&Open the directory"), tr("Open the directory of the Matroska file"));
+    Button_Directory = Button(tr("&Open the directory"), tr("Open the directory of the Matroska file or of the decoded files"));
     connect(Button_Directory, &QPushButton::clicked, this, &GUI_Summary::Directory_Open);
     Buttons->addStretch(1);
     connect(Button(tr("&Copy"), tr("Copy the summary, for a spreadsheet")), &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(Text()); });
@@ -224,12 +239,42 @@ QString GUI_Summary::Duration_Text(qint64 Milliseconds)
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Summary::Result_Text(gui_summary_item::result Result)
+QString GUI_Summary::Count_Text(size_t Encode, size_t Decode, size_t Check)
 {
-    switch (Result)
+    const size_t Count = Encode + Decode + Check;
+    if (Count == Encode)
+        return Count == 1 ? tr("1 encoding") : tr("%1 encodings").arg(Count);
+    if (Count == Decode)
+        return Count == 1 ? tr("1 decoding") : tr("%1 decodings").arg(Count);
+    if (Count == Check)
+        return Count == 1 ? tr("1 check") : tr("%1 checks").arg(Count);
+    return tr("%1 operations").arg(Count);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Summary::Kind_Text(gui_summary_item::kind Kind)
+{
+    switch (Kind)
+    {
+        case gui_summary_item::Kind_Decode      : return tr("Decoding");
+        case gui_summary_item::Kind_Check       : return tr("Check");
+        default                                 : return tr("Encoding");
+    }
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Summary::Result_Text(const gui_summary_item& Item)
+{
+    switch (Item.Result)
     {
         case gui_summary_item::Result_Failed    : return tr("Failed");
         case gui_summary_item::Result_Canceled  : return tr("Canceled");
+        default                                 : ;
+    }
+    switch (Item.Kind)
+    {
+        case gui_summary_item::Kind_Decode      : return tr("Decoded");
+        case gui_summary_item::Kind_Check       : return tr("Checked");
         default                                 : return tr("Encoded");
     }
 }
@@ -237,25 +282,32 @@ QString GUI_Summary::Result_Text(gui_summary_item::result Result)
 //---------------------------------------------------------------------------
 QString GUI_Summary::Total_Text(const std::vector<gui_summary_item>& Items)
 {
-    size_t Counts[3] = {};
-    quint64 Original_Size = 0, Encoded_Size = 0;
+    size_t Kinds[3] = {}, Ok[3] = {}, Counts[3] = {};
+    quint64 Original_Size = 0, Encoded_Size = 0; // Of the encodings
     for (const gui_summary_item& Item : Items)
     {
+        Kinds[Item.Kind]++;
         Counts[Item.Result]++;
-        if (Item.Original_Size && Item.Encoded_Size)
+        if (Item.Result == gui_summary_item::Result_Ok)
+            Ok[Item.Kind]++;
+        if (Item.Kind == gui_summary_item::Kind_Encode && Item.Original_Size && Item.Encoded_Size)
         {
             Original_Size += Item.Original_Size;
             Encoded_Size += Item.Encoded_Size;
         }
     }
     QStringList Texts;
-    if (Counts[gui_summary_item::Result_Ok])
-        Texts << tr("%1 encoded").arg(Counts[gui_summary_item::Result_Ok]);
+    if (Ok[gui_summary_item::Kind_Encode])
+        Texts << tr("%1 encoded").arg(Ok[gui_summary_item::Kind_Encode]);
+    if (Ok[gui_summary_item::Kind_Decode])
+        Texts << tr("%1 decoded").arg(Ok[gui_summary_item::Kind_Decode]);
+    if (Ok[gui_summary_item::Kind_Check])
+        Texts << tr("%1 checked").arg(Ok[gui_summary_item::Kind_Check]);
     if (Counts[gui_summary_item::Result_Failed])
         Texts << tr("%1 failed").arg(Counts[gui_summary_item::Result_Failed]);
     if (Counts[gui_summary_item::Result_Canceled])
         Texts << tr("%1 canceled").arg(Counts[gui_summary_item::Result_Canceled]);
-    QString Result = (Items.size() == 1 ? tr("1 encoding") : tr("%1 encodings").arg(Items.size())) + QStringLiteral(": ") + Texts.join(QStringLiteral(", "));
+    QString Result = Count_Text(Kinds[gui_summary_item::Kind_Encode], Kinds[gui_summary_item::Kind_Decode], Kinds[gui_summary_item::Kind_Check]) + QStringLiteral(": ") + Texts.join(QStringLiteral(", "));
     if (Encoded_Size)
         Result += QStringLiteral("; ") + tr("%1 of original files, %2 of Matroska files (%3)").arg(Size_Text(Original_Size), Size_Text(Encoded_Size), Percent_Text(Original_Size, Encoded_Size));
     return Result;
@@ -278,7 +330,7 @@ void GUI_Summary::Current_Changed()
     const gui_summary_item* Item = Current();
     Button_Package->setEnabled(Item && Item->Id);
     Button_Log->setEnabled(Item && Item->Log_Mark);
-    Button_Directory->setEnabled(Item && !Item->Output.isEmpty());
+    Button_Directory->setEnabled(Item && !Item->Directory().isEmpty());
     QStringList Lines;
     if (Item)
     {
@@ -287,7 +339,10 @@ void GUI_Summary::Current_Changed()
             Lines << QString() << Item->Details;
         if (!Item->Hints.isEmpty())
             Lines << QString() << Item->Hints;
-        Lines << QString() << tr("Original files: %1").arg(QDir::toNativeSeparators(Item->Input)) << tr("Matroska file: %1").arg(QDir::toNativeSeparators(Item->Output));
+        const bool IsEncode = Item->Kind == gui_summary_item::Kind_Encode;
+        Lines << QString() << (IsEncode ? tr("Original files: %1") : tr("Matroska file: %1")).arg(QDir::toNativeSeparators(Item->Input));
+        if (!Item->Output.isEmpty())
+            Lines << (IsEncode ? tr("Matroska file: %1") : (Item->Kind == gui_summary_item::Kind_Decode ? tr("Decoded files: %1") : tr("Original files: %1"))).arg(QDir::toNativeSeparators(Item->Output));
         if (Item->Start.isValid() && Item->End.isValid())
             Lines << tr("From %1 to %2").arg(Item->Start.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")), Item->End.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     }
@@ -300,7 +355,7 @@ void GUI_Summary::Directory_Open()
     const gui_summary_item* Item = Current();
     if (!Item)
         return;
-    const QString Directory = QFileInfo(Item->Output).absolutePath();
+    const QString Directory = Item->Directory();
     if (!QFileInfo(Directory).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(Directory)))
     {
         Asking = true;
@@ -324,9 +379,9 @@ static QString Cell_Text(const QString& Text)
 QString GUI_Summary::Text() const
 {
     QStringList Lines;
-    Lines << (QStringList() << tr("Package") << tr("Result") << tr("Original size") << tr("Matroska size") << tr("Ratio") << tr("Duration")).join(QLatin1Char('\t'));
+    Lines << (QStringList() << tr("Package") << tr("Operation") << tr("Result") << tr("Original size") << tr("Matroska size") << tr("Ratio") << tr("Duration")).join(QLatin1Char('\t'));
     for (const gui_summary_item& Item : Items)
-        Lines << (QStringList() << Cell_Text(Item.Name.simplified()) << Result_Text(Item.Result) << (Item.Original_Size ? Size_Text(Item.Original_Size) : QString()) << (Item.Encoded_Size ? Size_Text(Item.Encoded_Size) : QString())
+        Lines << (QStringList() << Cell_Text(Item.Name.simplified()) << Kind_Text(Item.Kind) << Result_Text(Item) << (Item.Original_Size ? Size_Text(Item.Original_Size) : QString()) << (Item.Encoded_Size ? Size_Text(Item.Encoded_Size) : QString())
                                 << Percent_Text(Item.Original_Size, Item.Encoded_Size) << Duration_Text(Item.Duration)).join(QLatin1Char('\t'));
     return Lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
@@ -336,13 +391,14 @@ QString GUI_Summary::Csv() const
 {
     // The numbers without unit, for computing with them
     const auto Quoted = [](QString Text) -> QString { return QLatin1Char('"') + Text.replace(QLatin1Char('"'), QLatin1String("\"\"")) + QLatin1Char('"'); };
-    QString Result = QStringLiteral("Package,Original files,Matroska file,Result,Original size (bytes),Matroska size (bytes),Ratio (%),Duration (seconds),Start,End,Message\r\n");
+    QString Result = QStringLiteral("Package,Operation,Original files,Matroska file,Result,Original size (bytes),Matroska size (bytes),Ratio (%),Duration (seconds),Start,End,Message\r\n");
     for (const gui_summary_item& Item : Items)
     {
         QString Percent = Percent_Text(Item.Original_Size, Item.Encoded_Size);
         Percent.chop(1);
+        const bool IsEncode = Item.Kind == gui_summary_item::Kind_Encode; // Else the input is the Matroska file
         QStringList Cells;
-        Cells << Quoted(Cell_Text(Item.Name)) << Quoted(QDir::toNativeSeparators(Item.Input)) << Quoted(QDir::toNativeSeparators(Item.Output)) << Quoted(Result_Text(Item.Result))
+        Cells << Quoted(Cell_Text(Item.Name)) << Quoted(Kind_Text(Item.Kind)) << Quoted(QDir::toNativeSeparators(IsEncode ? Item.Input : Item.Output)) << Quoted(QDir::toNativeSeparators(IsEncode ? Item.Output : Item.Input)) << Quoted(Result_Text(Item))
               << (Item.Original_Size ? QString::number(Item.Original_Size) : QString()) << (Item.Encoded_Size ? QString::number(Item.Encoded_Size) : QString()) << Percent
               << QString::number((Item.Duration + 500) / 1000) << Item.Start.toString(Qt::ISODate) << Item.End.toString(Qt::ISODate)
               << Quoted(Item.Details.isEmpty() ? Item.Status : Item.Status + QLatin1Char('\n') + Item.Details);
@@ -354,7 +410,7 @@ QString GUI_Summary::Csv() const
 //---------------------------------------------------------------------------
 void GUI_Summary::Csv_Save()
 {
-    const QString Directory = Items.empty() ? QString() : QFileInfo(Items.front().Output).absolutePath();
+    const QString Directory = Items.empty() ? QString() : Items.front().Directory();
     const QString Proposed = QDir(Directory).filePath(QStringLiteral("RAWcooked_%1.csv").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmm"))));
     Asking = true;
     const QString FileName = QFileDialog::getSaveFileName(this, tr("Save the summary"), Proposed, tr("CSV files (*.csv)"));

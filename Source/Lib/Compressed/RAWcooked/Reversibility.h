@@ -58,6 +58,7 @@ public:
     size_t                      RemainingCount() const;
     size_t                      ExtraCount() const;
     uint64_t                    FileSize() const;
+    uint64_t                    FileSize(size_t Pos) const { return FileSize_.Data(Pos); }
     file_metadata               FileMetadata() const { return FileMetadata(Pos_); } // File system metadata of the current frame, empty if none
     file_metadata               FileMetadata(size_t Pos) const;
 

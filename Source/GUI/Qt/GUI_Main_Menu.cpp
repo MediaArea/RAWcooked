@@ -274,12 +274,12 @@ void GUI_Main::Menu_Create()
     Menu_Actions_Command->setStatusTip(tr("FFmpeg command which would be used for the encoding (--display-command)"));
     connect(Menu_Actions_Command, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Command);
 
-    Menu_Actions_Queue_Pause = new QAction(tr("&Pause all the encodings"), this);
-    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, the waiting ones do not start meanwhile"));
+    Menu_Actions_Queue_Pause = new QAction(tr("&Pause the queue"), this);
+    Menu_Actions_Queue_Pause->setStatusTip(tr("Pause or resume all the encodings, decodings and checks, the waiting ones do not start meanwhile"));
     connect(Menu_Actions_Queue_Pause, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Pause);
 
-    Menu_Actions_Queue_Cancel = new QAction(tr("Cance&l all the encodings..."), this);
-    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings which run and the ones which wait"));
+    Menu_Actions_Queue_Cancel = new QAction(tr("Cance&l the queue..."), this);
+    Menu_Actions_Queue_Cancel->setStatusTip(tr("Cancel the encodings, decodings and checks which run and the ones which wait"));
     connect(Menu_Actions_Queue_Cancel, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Queue_Cancel);
 
     static const struct
@@ -289,12 +289,12 @@ void GUI_Main::Menu_Create()
     }
     After_Texts[After_Max] =
     {
-        { QT_TR_NOOP("Do &nothing"), QT_TR_NOOP("The window stays open when the encodings have finished") },
-        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the application when the encodings have finished, with a delay for refusing it. For this time only") },
-        { QT_TR_NOOP("&Sleep"), QT_TR_NOOP("Put the computer to sleep when the encodings have finished, with a delay for refusing it. For this time only") },
-        { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the encodings have finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("Do &nothing"), QT_TR_NOOP("The window stays open when the queue has finished") },
+        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the application when the queue has finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("&Sleep"), QT_TR_NOOP("Put the computer to sleep when the queue has finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the queue has finished, with a delay for refusing it. For this time only") },
     };
-    Menu_Actions_Queue_After = new QMenu(tr("&When the encodings have finished"), this);
+    Menu_Actions_Queue_After = new QMenu(tr("&When the queue has finished"), this);
     QActionGroup* After_Group = new QActionGroup(this);
     for (int i = 0; i < After_Max; i++)
     {
@@ -308,8 +308,8 @@ void GUI_Main::Menu_Create()
         Menu_Actions_Queue_After_List.push_back(Action);
     }
 
-    Menu_Actions_Summary = new QAction(tr("S&ummary of the encodings..."), this);
-    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings of the last queue"));
+    Menu_Actions_Summary = new QAction(tr("S&ummary of the queue..."), this);
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings and checks of the last queue"));
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
 
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
@@ -598,10 +598,8 @@ void GUI_Main::OnMenu_Actions_Decode()
     if (!Action_Begin())
         return;
 
-    //Running
-    Operations_Begin(tr("decoding"), tr("Decoding finished"));
-    Operations_Add_Compressed(operation::Decode, Selection_Decode());
-    Operations_Start();
+    //Running, in the background
+    Encodings_Add(Compressed_Operations(operation::Decode, Selection_Decode()));
 }
 
 //---------------------------------------------------------------------------
@@ -622,10 +620,8 @@ void GUI_Main::OnMenu_Actions_Decode_To()
     if (Directory.isEmpty())
         return;
 
-    //Running
-    Operations_Begin(tr("decoding"), tr("Decoding finished"));
-    Operations_Add_Compressed(operation::Decode, List, QDir::toNativeSeparators(Directory));
-    Operations_Start();
+    //Running, in the background
+    Encodings_Add(Compressed_Operations(operation::Decode, List, QDir::toNativeSeparators(Directory)));
 }
 
 //---------------------------------------------------------------------------
@@ -634,10 +630,8 @@ void GUI_Main::OnMenu_Actions_Check()
     if (!Action_Begin())
         return;
 
-    //Running
-    Operations_Begin(tr("checking"), tr("Check finished"));
-    Operations_Add_Compressed(operation::Check, Selection_Decode());
-    Operations_Start();
+    //Running, in the background
+    Encodings_Add(Compressed_Operations(operation::Check, Selection_Decode()));
 }
 
 //---------------------------------------------------------------------------
@@ -658,11 +652,11 @@ void GUI_Main::OnMenu_Actions_Check_Originals()
     if (Directory.isEmpty())
         return;
 
-    //Running
-    Operations_Begin(tr("checking"), tr("Check finished"));
-    for (const size_t Pos : List)
-        Operations_Add_Compressed(operation::Check, { Pos }, QDir::toNativeSeparators(Originals_Directory(Packages[Pos], Directory)));
-    Operations_Start();
+    //Running, in the background
+    std::vector<operation> Checks = Compressed_Operations(operation::Check, List, Directory);
+    for (operation& Operation : Checks)
+        Operation.Output = QDir::toNativeSeparators(Originals_Directory(Packages[Operation.Package], Directory));
+    Encodings_Add(Checks);
 }
 
 //---------------------------------------------------------------------------
@@ -856,7 +850,7 @@ void GUI_Main::OnMenu_Options_Preferences()
     GUI_Preferences Preferences(&Options, this);
     Preferences.exec();
 
-    //More encodings at the same time may be allowed: the next ones of the queue start now
+    //More operations at the same time may be allowed: the next ones of the queue start now
     Encodings_Start();
     //The saved preferences replace the temporary ones. The violations of all the rule sets are known: no new analysis for them
     Menu_Options_Temporary_Update();
@@ -1248,6 +1242,51 @@ bool GUI_Main::Check_IsFull(const operation& Operation) const
 }
 
 //---------------------------------------------------------------------------
+QStringList GUI_Main::Compressed_Files(const gui_package& Package)
+{
+    QStringList List;
+    const QDir Directory(Package.IsDirectory ? Package.Inputs.value(0) : QString());
+    for (const gui_compressed& Compressed : Package.Compressed)
+        List += QDir::toNativeSeparators(Package.IsDirectory ? Directory.absoluteFilePath(Compressed.FileName) : Compressed.FileName);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+std::vector<GUI_Main::operation> GUI_Main::Compressed_Operations(operation::kind Kind, const std::vector<size_t>& List, const QString& Output)
+{
+    // The files which are the output of an encoding are not complete
+    path_cache Cache;
+    QStringList Outputs;
+    for (const encoding& Encoding : Encodings)
+        if (Encoding.Operation.Kind == operation::Encode)
+            Outputs << Path_Key(Encoding.Operation.Output, false, &Cache);
+
+    std::vector<operation> Result;
+    QStringList Refused;
+    for (const size_t Pos : List)
+    {
+        const gui_package& Package = Packages[Pos];
+        const QStringList FileNames = Outputs.isEmpty() ? QStringList() : Compressed_Files(Package);
+        const auto FileName = std::find_if(FileNames.begin(), FileNames.end(), [&](const QString& Item) { return Outputs.contains(Path_Key(Item, false, &Cache)); });
+        if (FileName != FileNames.end())
+        {
+            Refused << *FileName;
+            continue;
+        }
+        operation Operation;
+        Operation.Kind = Kind;
+        Operation.Package = Pos;
+        Operation.Inputs = Decodable_Files(Package); // Only the ones created by RAWcooked
+        Operation.Output = Output;
+        Result.push_back(Operation);
+    }
+    if (!Refused.isEmpty())
+        Message_Ask(QMessageBox::Warning, Refused.size() == 1 ? tr("%1 is the output file of an encoding which is not finished.").arg(QFileInfo(Refused.front()).fileName()) : tr("%1 packages have output files of encodings which are not finished.").arg(Refused.size()),
+                    Kind == operation::Decode ? tr("The decoding is possible when the encoding is finished.") : tr("The check is possible when the encoding is finished."), QMessageBox::Ok, QMessageBox::Ok);
+    return Result;
+}
+
+//---------------------------------------------------------------------------
 QString GUI_Main::Output_Refused(const gui_package& Package, const QString& Output) const
 {
     path_cache Cache;
@@ -1274,10 +1313,21 @@ QString GUI_Main::Output_Refused(const gui_package& Package, const QString& Outp
                 return tr("The output file can not have the name of a file of the track %1.").arg(Track.Name);
         }
 
-    // The output of an encoding in the background
+    // The output of an encoding in the background, or a file which is decoded or checked
     for (const encoding& Encoding : Encodings)
-        if (!Encoding.Operation.Output.isEmpty() && Path_Key(Encoding.Operation.Output, false, &Cache) == Key)
-            return tr("The output file is the one of an encoding which is not finished.");
+    {
+        if (Encoding.Operation.Kind == operation::Encode)
+        {
+            if (Path_Key(Encoding.Operation.Output, false, &Cache) == Key)
+                return tr("The output file is the one of an encoding which is not finished.");
+            continue;
+        }
+        const size_t Pos = Package_Find(Encoding.Id);
+        if (Pos < Packages.size())
+            for (const QString& FileName : Compressed_Files(Packages[Pos]))
+                if (Path_Key(FileName, false, &Cache) == Key)
+                    return tr("The output file is in the queue, to be decoded or checked.");
+    }
 
     return QString();
 }

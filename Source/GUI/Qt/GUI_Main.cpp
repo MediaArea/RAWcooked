@@ -164,8 +164,7 @@ static QString Inputs_Text(const QStringList& Inputs)
 }
 
 //---------------------------------------------------------------------------
-// Text of a button, without the mark of its key
-static QString Button_Text(const QAbstractButton* Button)
+QString GUI_Main::Button_Text(const QAbstractButton* Button)
 {
     QString Text;
     const QString Source = Button->text();
@@ -700,7 +699,7 @@ void GUI_Main::dropEvent(QDropEvent* Event)
 //---------------------------------------------------------------------------
 void GUI_Main::closeEvent(QCloseEvent* Event)
 {
-    // An operation is running: it is canceled first, the window is closed when the job has finished. Same for the encodings and the saves in the background
+    // An operation is running: it is canceled first, the window is closed when the job has finished. Same for the queue and the saves in the background
     if (IsBusy() || !Encodings.empty() || !Saves.empty())
     {
         Event->ignore();
@@ -712,27 +711,30 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         if (Close_Requested || Close_Question)
             return;
         const size_t Count = Encodings.size() + Saves.size();
+        operation_count Queued;
+        for (const encoding& Encoding : Encodings)
+            Queued.Add(Encoding.Operation.Kind);
         const bool IsOne = IsBusy() ? !Count : Count == 1;
         QString Text;
         if (IsBusy())
             Text = tr("An operation is running.");
         else if (Saves.empty())
-            Text = IsOne ? tr("An encoding is not finished.") : tr("%1 encodings are not finished.").arg(Count);
+            Text = (IsOne ? tr("%1 is not finished.") : tr("%1 are not finished.")).arg(Queued.Text());
         else if (Encodings.empty())
             Text = IsOne ? tr("A save of the metadata is not finished.") : tr("%1 saves of the metadata are not finished.").arg(Count);
         else
             Text = tr("%1 operations are not finished.").arg(Count);
-        const bool CanKeep = !Encodings.empty() && Queue_Own(); // The encodings can be proposed at the next start
+        const bool CanKeep = !Encodings.empty() && Queue_Own(); // The queue can be proposed at the next start
         QMessageBox::StandardButtons Buttons = QMessageBox::Yes | QMessageBox::No;
         button_texts Texts = { { QMessageBox::Yes, IsOne ? tr("&Cancel it and quit") : tr("&Cancel them and quit") }, { QMessageBox::No, tr("C&ontinue") } };
         if (CanKeep)
         {
             Buttons |= QMessageBox::YesToAll;
-            Texts.push_back({ QMessageBox::YesToAll, tr("Quit, &encode at the next start") });
+            Texts.push_back({ QMessageBox::YesToAll, tr("Quit, &keep the queue for the next start") });
         }
         const QPointer<QMessageBox> Box = Message_Create(this, QMessageBox::Question, Text, Buttons, QMessageBox::No, Texts);
         Box->setInformativeText((IsOne ? tr("Do you want to cancel it and quit?") : tr("Do you want to cancel them and quit?"))
-                              + (CanKeep ? QLatin1Char('\n') + tr("The encodings which are not finished can be proposed at the next start, they are then done from their start.") : QString())
+                              + (CanKeep ? QLatin1Char('\n') + tr("What is not finished in the queue can be proposed at the next start, it is then done from its start.") : QString())
                               + (Saves.empty() ? QString() : QLatin1Char('\n') + tr("A file being written by a save is finished first."))); // A canceled save does not leave a file half written
         Close_Question = Box;
         Box->exec();
@@ -1067,8 +1069,10 @@ void GUI_Main::Menu_Update()
     // Actions
     const std::vector<size_t> Uncompressed = Selection_Encode();
     const bool HasCompressed = !Selection_Decode().empty();
+    const std::vector<size_t> Concerned = Selected(true);
+    const bool IsQueued = !HasCompressed && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return IsDecodable(Packages[Pos]) && (IsEncoding(Pos) || IsSaving(Pos)); });
     const QString NoEncode = Busy || Packages.empty() ? Nothing : (List.empty() ? tr("No package to encode") : tr("No package to encode in the selection"));
-    const QString NoMatroska = Busy || Packages.empty() ? Nothing : (List.empty() ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked in the selection"));
+    const QString NoMatroska = Busy || Packages.empty() ? Nothing : IsQueued ? tr("The Matroska file is in the queue or is being saved") : (List.empty() ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked in the selection"));
     Menu_Enable(Menu_Actions_Encode, !Busy && !Uncompressed.empty(), NoEncode);
     Menu_Enable(Menu_Actions_Decode, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Decode_To, !Busy && HasCompressed, NoMatroska);
@@ -1077,14 +1081,14 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Actions_Analyze, !Busy && !Packages.empty(), Nothing);
     Menu_Enable(Menu_Actions_Command, !Busy && Uncompressed.size() == 1, !Busy && Uncompressed.size() > 1 ? tr("Select one package: the FFmpeg command is the one of a package") : NoEncode);
 
-    // Queue of the encodings
-    const QString NoQueue = tr("No encoding runs or waits");
-    Menu_Actions_Queue_Pause->setText(Queue_IsPaused() ? tr("&Resume all the encodings") : tr("&Pause all the encodings"));
+    // Queue
+    const QString NoQueue = tr("The queue is empty: no encoding, decoding or check runs or waits");
+    Menu_Actions_Queue_Pause->setText(Queue_IsPaused() ? tr("&Resume the queue") : tr("&Pause the queue"));
     Menu_Enable(Menu_Actions_Queue_Pause, !Encodings.empty(), NoQueue);
     Menu_Enable(Menu_Actions_Queue_Cancel, !Encodings.empty(), NoQueue);
     for (size_t i = 0; i < Menu_Actions_Queue_After_List.size(); i++)
         Menu_Actions_Queue_After_List[i]->setChecked(i == (size_t)After);
-    Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding has ended"));
+    Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding, decoding or check has ended"));
 
     // View
     Menu_Enable(Menu_View_Filter, !Packages.empty(), Nothing);
@@ -1272,7 +1276,7 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
     if (IsBusy())
         return false;
 
-    // Not the packages being encoded or saved: they stay until the end of their encoding or of their save
+    // Not the packages in the queue or being saved: they stay until the end of their operation
     const std::vector<size_t> List = Idle(List_All);
     if (List.size() != List_All.size())
     {
@@ -1280,12 +1284,12 @@ bool GUI_Main::Close(const std::vector<size_t>& List_All, bool IsWindow)
         if (List.empty())
         {
             if (List_All.size() == 1)
-                Status_Set((HasSaves ? tr("%1 is not closed: its metadata is being saved") : tr("%1 is not closed: it is being encoded")).arg(Packages[List_All.front()].Name()));
+                Status_Set((HasSaves ? tr("%1 is not closed: its metadata is being saved") : tr("%1 is not closed: it is in the queue")).arg(Packages[List_All.front()].Name()));
             else
-                Status_Set(HasSaves ? tr("The packages are not closed: they are being encoded or saved") : tr("The packages are not closed: they are being encoded"));
+                Status_Set(HasSaves ? tr("The packages are not closed: they are in the queue or being saved") : tr("The packages are not closed: they are in the queue"));
             return false;
         }
-        Status_Set(HasSaves ? tr("Packages being encoded or saved are not closed") : tr("Packages being encoded are not closed"));
+        Status_Set(HasSaves ? tr("Packages in the queue or being saved are not closed") : tr("Packages in the queue are not closed"));
     }
 
     // Unsaved modifications
@@ -1435,34 +1439,6 @@ void GUI_Main::Operations_Add(operation::kind Kind, const std::vector<size_t>& L
     {
         Operation.Package = Pos;
         Operations_Add(Operation);
-    }
-}
-
-//---------------------------------------------------------------------------
-void GUI_Main::Operations_Add_Compressed(operation::kind Kind, const std::vector<size_t>& List, const QString& Output)
-{
-    // Only the Matroska files created by RAWcooked of a package of files; the library checks 1 file per run
-    operation Operation;
-    Operation.Kind = Kind;
-    Operation.Output = Output;
-    for (const size_t Pos : List)
-    {
-        Operation.Package = Pos;
-        const QStringList FileNames = Decodable_Files(Packages[Pos]);
-        if (Kind != operation::Check || FileNames.size() < 2)
-        {
-            Operation.Inputs = FileNames;
-            Operations_Add(Operation);
-            continue;
-        }
-        Operation.Parts = (size_t)FileNames.size();
-        for (Operation.Part = 0; Operation.Part < Operation.Parts; Operation.Part++)
-        {
-            Operation.Inputs = QStringList(FileNames.at((int)Operation.Part));
-            Operations_Add(Operation);
-        }
-        Operation.Part = 0;
-        Operation.Parts = 1;
     }
 }
 
@@ -1936,35 +1912,7 @@ void GUI_Main::OnJob_Timer()
 //---------------------------------------------------------------------------
 void GUI_Main::OnJob_Cancel()
 {
-    if (!Job || Operations_Canceled || Cancel_Question)
-        return;
-
-    // Hours of work are not canceled by a key or a click alone. The operation goes on while the question is shown
-    QString Text, Accept;
-    switch (Operation_Current.Kind)
-    {
-        case operation::Encode  : Text = tr("Cancel the encoding of %1?"); Accept = tr("&Cancel the encoding"); break;
-        case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Accept = tr("&Cancel the decoding"); break;
-        case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
-        default                 : ; // Short, and done again at no cost
-    }
-    if (!Text.isEmpty())
-    {
-        QWidget* Parent = this;
-        if (ProgressDialog && ProgressDialog->isVisible())
-            Parent = ProgressDialog;
-        const QString Name = Operation_Current.Package < Packages.size() ? Packages[Operation_Current.Package].Name() : QString();
-        const QPointer<QMessageBox> Box = Message_Create(Parent, QMessageBox::Question, Text.arg(Name), QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
-                                                         { { QMessageBox::Yes, Accept }, { QMessageBox::No, tr("C&ontinue") } });
-        Cancel_Question = Box;
-        Box->exec();
-        const bool IsCanceled = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes); // Closed without answer when the operation ends meanwhile
-        delete Box;
-        if (!IsCanceled)
-            return;
-    }
-
-    Operations_Cancel();
+    Operations_Cancel(); // Without question: these operations are short, and done again at no cost
 }
 
 //---------------------------------------------------------------------------
@@ -1973,8 +1921,6 @@ void GUI_Main::Operations_Cancel()
     if (!Job || Operations_Canceled)
         return;
     Operations_Canceled = true;
-    if (Cancel_Question)
-        Cancel_Question->reject(); // Asked by another way meanwhile
 
     // The other operations of the batch are dropped
     Operations.clear();
@@ -1996,10 +1942,6 @@ void GUI_Main::OnJob_Finished()
 {
     if (!Job || !Job->isFinished())
         return;
-
-    // A question about the cancellation of this job has no more object
-    if (Cancel_Question)
-        Cancel_Question->reject();
 
     // Results
     Job_End();
@@ -2027,6 +1969,17 @@ QString GUI_Main::Operation_Failed(operation::kind Kind)
         case operation::Report  : return tr("Report not written");
     }
     return QString();
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main::Operation_Canceled(operation::kind Kind)
+{
+    switch (Kind)
+    {
+        case operation::Decode  : return tr("Decoding canceled");
+        case operation::Check   : return tr("Check canceled");
+        default                 : return tr("Encoding canceled");
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -2192,7 +2145,7 @@ void GUI_Main::Operation_Finish(const operation& Operation)
     if (Operation.Kind == operation::Analyze && !IsKept && !Operation.Status_Keep)
         Package.Status_Analysis = Package.Status;
 
-    // For the message at the end of the batch, or when the queue of the encodings or of the saves is empty
+    // For the message at the end of the batch, or when the queue or the one of the saves is empty
     if (Result == Result_Failed && !IsHandled)
     {
         const bool IsBatch = Done == Job;
@@ -2572,7 +2525,7 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
         Package.IsError = false;
         if (Directories.isEmpty())
         {
-            Package.Status = tr("Decoding canceled");
+            Package.Status = Operation_Canceled(Operation.Kind);
             return;
         }
         Text = tr("Decoding canceled, the files already decoded stay");
@@ -2588,11 +2541,12 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
 void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, result Result)
 {
     Compressed_Merge(Package, Operation.Inputs, Done->Compressed);
-    if (!Operation.Part)
-        Check_Results.clear();
+    if (!Done_Checks)
+        return;
+    std::vector<check_result>& Check_Results = Done_Checks->Results;
     if (Result == Result_Canceled)
     {
-        Package.Status = tr("Check canceled");
+        Package.Status = Operation_Canceled(Operation.Kind);
         Package.IsError = false;
         return;
     }
@@ -2657,8 +2611,7 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
             Details += Last.Error;
         else
             Details += Last.Checked == gui_compressed::Checked_Reversibility ? tr("Reversibility was checked, no issue detected.") : tr("Decoding was checked, no issue detected.");
-        if (!Operation.Part)
-            Check_Messages.clear();
+        QString& Check_Messages = Done_Checks->Messages;
         Check_Messages += (Check_Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Details;
         Package.Messages = Check_Messages;
     }
@@ -2714,13 +2667,11 @@ void GUI_Main::Operations_End()
     Operations_ErrorText.clear();
     Operations_Hints.clear();
     Operations_Command.clear();
-    Check_Results.clear();
-    Check_Messages.clear();
 
     // Views
     View_Refresh();
 
-    // The window was waiting for the end of the job (and of the encodings and of the saves)
+    // The window was waiting for the end of the job (and of the queue and of the saves)
     if (Close_Requested && Encodings.empty() && Saves.empty())
     {
         Close_Requested = false;
@@ -2761,7 +2712,7 @@ void GUI_Main::Operations_End()
 }
 
 //---------------------------------------------------------------------------
-QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString& Informative, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts)
+QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts)
 {
     // The job waits for the answer in its thread, it can not finish meanwhile
     // The question is above the progress, which is above the window
@@ -2769,7 +2720,6 @@ QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString
     if (ProgressDialog && ProgressDialog->isVisible())
         Parent = ProgressDialog;
     QPointer<QMessageBox> Box = Message_Create(Parent, QMessageBox::Question, Text, Buttons, QMessageBox::No, Texts);
-    Box->setInformativeText(Informative);
     Box->setDetailedText(Details);
     Question = Box;
     Box->exec();
@@ -2809,14 +2759,6 @@ bool GUI_Main::Job_Ask_Overwrite(const QString& FileName, const QString& ExtraTe
         return true;
     }
 
-    // The library names a decoded file from the directory of the decoded files
-    QString Informative;
-    if (Operation_Current.Kind == operation::Decode)
-    {
-        const QString Directory = Decode_Directory(Operation_Current);
-        Informative = Directory.isEmpty() ? tr("Directory of the decoded files: next to each Matroska file.") : tr("Directory of the decoded files: %1").arg(QDir::toNativeSeparators(Directory));
-    }
-
     QMessageBox::StandardButtons Buttons = QMessageBox::Yes | QMessageBox::No;
     button_texts Texts = { { QMessageBox::Yes, tr("&Replace") }, { QMessageBox::No, tr("&Keep") } };
     if (CanApplyToAll)
@@ -2825,7 +2767,7 @@ bool GUI_Main::Job_Ask_Overwrite(const QString& FileName, const QString& ExtraTe
         Texts.push_back({ QMessageBox::YesToAll, tr("Replace &all") });
         Texts.push_back({ QMessageBox::NoToAll, tr("Keep a&ll") });
     }
-    switch (Job_Ask(tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText), Informative, QString(), Buttons, Texts))
+    switch (Job_Ask(tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText), QString(), Buttons, Texts))
     {
         case QMessageBox::Yes       : return true;
         case QMessageBox::YesToAll  : ApplyToAll = true;
@@ -2864,7 +2806,7 @@ bool GUI_Main::Job_Ask_Question(const QString& Text)
     if (Text.startsWith(QLatin1String("Do you want to continue")))
         Texts = { { QMessageBox::Yes, tr("&Continue") }, { QMessageBox::No, tr("&Stop") } };
 
-    const bool IsYes = Job_Ask(Text_Full, QString(), Details, QMessageBox::Yes | QMessageBox::No, Texts) == QMessageBox::Yes;
+    const bool IsYes = Job_Ask(Text_Full, Details, QMessageBox::Yes | QMessageBox::No, Texts) == QMessageBox::Yes;
     if (!IsYes)
         Job_Refused = true; // If the job stops there, it is the choice of the user, not a failure
     return IsYes;

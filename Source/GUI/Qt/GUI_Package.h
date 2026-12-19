@@ -117,6 +117,7 @@ struct gui_compressed
     QString                     LibraryNameVersion; // Program which created the reversibility data (e.g. RAWcooked 25.12), empty if there is none
     bool                        HasHashes = false;  // Hashes of the original files are in the reversibility data
     quint64                     HashFiles_Count = 0; // Hash files among the attachments, counted by an analysis (0 after a check or a decoding)
+    quint64                     DecodedSize = 0;    // Size of the files that a decoding writes, in bytes, 0 if unknown (known by an analysis)
     checked                     Checked = Checked_No; // What the last operation checked for this file without detecting an issue: Checked_No if it checked nothing or found issues
     QString                     OutputDirectory;    // Directory of the files decoded by the last operation (no separator at its end), empty if nothing was decoded (also with a check)
 };
