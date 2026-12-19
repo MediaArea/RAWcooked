@@ -1069,8 +1069,10 @@ void GUI_Main::Menu_Update()
         Menu_File_Close_Files->setText(tr("&Close %1").arg(Menu_Text(Packages[List.front()].Name())));
     else
         Menu_File_Close_Files->setText(tr("&Close %1 packages").arg(List.size()));
-    Menu_Enable(Menu_File_Close_Files, !Busy && !List.empty(), Busy || Packages.empty() ? Nothing : tr("Select a package in the Files view to close it"));
-    Menu_Enable(Menu_File_Close_All, !Busy && !Packages.empty(), Nothing);
+    const auto CanClose = [this](const std::vector<size_t>& Concerned) { return std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return !IsEncoding(Pos) && !IsSaving(Pos); }); }; // An analysis is stopped
+    const auto NoClose = [](size_t Count) { return Count == 1 ? tr("The package is in the queue, or it is being saved") : tr("The packages are in the queue, or they are being saved"); };
+    Menu_Enable(Menu_File_Close_Files, !Busy && CanClose(List), Busy || Packages.empty() ? Nothing : List.empty() ? tr("Select a package in the Files view to close it") : NoClose(List.size()));
+    Menu_Enable(Menu_File_Close_All, !Busy && CanClose(All()), Busy || Packages.empty() ? Nothing : NoClose(Packages.size()));
     size_t Modified = 0;
     for (const gui_package& Package : Packages)
         Modified += Package.Modified_Count();
