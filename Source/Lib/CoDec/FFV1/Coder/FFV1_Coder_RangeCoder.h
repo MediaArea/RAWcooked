@@ -40,6 +40,7 @@ public:
     void                        Frame_Init(rangecoder* E);
     void                        Line_Init(size_t quant_table_set_index);
     pixel_t                     Sample_Delta(int32_t context_idx);
+    RC_contexts                 Contexts() { return RC_Contexts_Current; }
 
     // Status
     bool                        IsUnderrun();

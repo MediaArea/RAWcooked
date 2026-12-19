@@ -41,6 +41,21 @@ struct state_transitions_struct
     uint8_t States[state_transitions_struct_size];
 };
 
+//---------------------------------------------------------------------------
+// Line of samples to decode
+struct range_coder_line
+{
+    states_struct*              Contexts;
+    const int32_t             (*QuantTables)[256];
+    int32_t*                    Current; // Content is the line before Top, with access to the 2 samples on the left
+    const int32_t*              Top; // With access to 1 sample on the left and on the right
+    size_t                      Width;
+    int32_t                     Mask;
+    bool                        Is5; // 5 context inputs, else 3
+    bool                        IsOverflow16bit;
+};
+
+//---------------------------------------------------------------------------
 class rangecoder
 {
 public:
@@ -57,6 +72,7 @@ public:
     bool                        b(uint8_t& State); // For quick access to bool with only 1 State value
     uint32_t                    u(states_struct& States);
     int32_t                     s(states_struct& States);
+    void                        Line(const range_coder_line& Line); // All samples of a line
 
     // Info
     size_t                      BytesUsed();
@@ -70,11 +86,15 @@ private:
     const uint8_t*              Buffer_Cur;
     const uint8_t*              Buffer_End;
 
-    state_transitions_struct    zero_state;
-    state_transitions_struct    one_state;
+    uint8_t                     Transitions[2 * state_transitions_struct_size]; // If 0, then if 1
 
     bool                        NextByte();
     void                        ForceUnderrun();
+
+    // Lines
+    template<bool Is5, bool IsOverflow16bit> void Line_Slow(const range_coder_line& Line, size_t x);
+    template<bool Is5, bool IsOverflow16bit> size_t Line_Fast(const range_coder_line& Line); // Return the count of decoded samples
+    template<bool Is5, bool IsOverflow16bit> void Line_Run(const range_coder_line& Line);
 };
 
 #endif

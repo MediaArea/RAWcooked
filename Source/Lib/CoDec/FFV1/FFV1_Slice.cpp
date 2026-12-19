@@ -471,6 +471,22 @@ void slice::Line(size_t quant_table_set_index, pixel_t *sample[2])
     quant_tables_struct& QuantTables = P->QuantTableSets[quant_table_set_indexes[quant_table_set_index].Index].QuantTables;
     pixel_t& bits_mask=P->bits_mask;
     bool Is5 = QuantTables[3][127] ? true : false;
+
+    if (P->coder_type == 1)
+    {
+        range_coder_line RangeCoderLine;
+        RangeCoderLine.Contexts = ((coder_rangecoder*)Coder)->Contexts();
+        RangeCoderLine.QuantTables = QuantTables;
+        RangeCoderLine.Current = sample[1];
+        RangeCoderLine.Top = sample[0];
+        RangeCoderLine.Width = slice_w;
+        RangeCoderLine.Mask = bits_mask;
+        RangeCoderLine.Is5 = Is5;
+        RangeCoderLine.IsOverflow16bit = P->IsOverflow16bit;
+        E.Line(RangeCoderLine);
+        return;
+    }
+
     pixel_t* s0c = sample[0];
     pixel_t* s0e = s0c + slice_w;
     pixel_t* s1c = sample[1];
