@@ -31,7 +31,7 @@
 //---------------------------------------------------------------------------
 
 //***************************************************************************
-// Encoding or save in the background: progress and buttons in the line of the package
+// Operation of the queue or save in the background: progress and buttons in the line of the package
 //***************************************************************************
 
 //---------------------------------------------------------------------------
@@ -80,12 +80,12 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
     };
     Up = Button();
     Up->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
-    Up->setToolTip(GUI_Main_Files::tr("Encode it earlier"));
+    Up->setToolTip(GUI_Main_Files::tr("Start it earlier"));
     Up->setAccessibleName(Up->toolTip());
     connect(Up, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, true); });
     Down = Button();
     Down->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
-    Down->setToolTip(GUI_Main_Files::tr("Encode it later"));
+    Down->setToolTip(GUI_Main_Files::tr("Start it later"));
     Down->setAccessibleName(Down->toolTip());
     connect(Down, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, false); });
     Pause = Button();
@@ -97,7 +97,7 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
         else
             Main->Encoding_Pause(Id);
     });
-    connect(Stop, &QToolButton::clicked, this, [this]() { Main->Encoding_Cancel(Id); }); // This widget may be destroyed meanwhile (question, end of the encoding)
+    connect(Stop, &QToolButton::clicked, this, [this]() { Main->Encoding_Cancel(Id); }); // This widget may be destroyed meanwhile (question, end of the operation)
 }
 
 //---------------------------------------------------------------------------
@@ -134,11 +134,11 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Pause->setVisible(!View.IsQueued && !View.IsSave); // A save is not paused: it has files open
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
-    Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume the encoding") : GUI_Main_Files::tr("Pause the encoding"));
+    Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume") : GUI_Main_Files::tr("Pause"));
     Pause->setAccessibleName(Pause->toolTip());
     Stop->setEnabled(!View.IsCanceling || View.IsSave); // A canceled save: what it waits for
     Stop->setIcon(style()->standardIcon(View.IsQueued ? QStyle::SP_DialogCancelButton : QStyle::SP_MediaStop));
-    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : (!View.IsSave ? GUI_Main_Files::tr("Cancel the encoding") : (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))));
+    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : (!View.IsSave ? GUI_Main_Files::tr("Cancel") : (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))));
     Stop->setAccessibleName(Stop->toolTip());
 }
 
@@ -542,6 +542,11 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
     {
         QString Text = Size_Shown(Size, IsEstimated);
         QString Details = (Package.Kind == gui_package::Kind_Compressed ? tr("Matroska files: %1") : tr("Original files: %1")).arg(Size_Details(Size, IsEstimated));
+        quint64 Decoded = 0;
+        for (const gui_compressed& Compressed : Package.Compressed)
+            Decoded += Compressed.DecodedSize;
+        if (Package.Kind == gui_package::Kind_Compressed && Decoded)
+            Details += QLatin1Char('\n') + tr("Decoded files: %1").arg(Size_Details(Decoded, false));
         if (Package.Encoded_Size)
         {
             const QString Percent = GUI_Summary::Percent_Text(Size, Package.Encoded_Size);

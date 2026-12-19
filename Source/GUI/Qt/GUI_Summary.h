@@ -22,11 +22,17 @@ class QTreeWidget;
 //---------------------------------------------------------------------------
 
 //***************************************************************************
-// An encoding which has ended
+// An encoding, a decoding or a check which has ended
 //***************************************************************************
 
 struct gui_summary_item
 {
+    enum kind
+    {
+        Kind_Encode,
+        Kind_Decode,
+        Kind_Check,
+    };
     enum result
     {
         Result_Ok,
@@ -34,27 +40,30 @@ struct gui_summary_item
         Result_Failed,
     };
 
-    quint64                     Id = 0;             // gui_package::Id, 0 if the encoding is from a previous session
+    kind                        Kind = Kind_Encode;
+    quint64                     Id = 0;             // gui_package::Id, 0 if it is from a previous session
     QString                     Name;               // Of the package
     QString                     Input;              // What was opened, the first file if there are several
-    QString                     Output;             // Matroska file
+    QString                     Output;             // Encode: Matroska file. Decode: directory of the decoded files, the first one if there are several. Check: directory of the original files, empty if none
     result                      Result = Result_Ok;
     QString                     Status;             // As the package shows it
     QString                     Details;            // Errors or warnings
     QStringList                 Hints;              // What the user can do about the errors
-    quint64                     Original_Size = 0;  // In bytes, 0 if unknown
-    quint64                     Encoded_Size = 0;   // 0 if there is no complete file
+    quint64                     Original_Size = 0;  // Uncompressed files, in bytes, 0 if unknown
+    quint64                     Encoded_Size = 0;   // Matroska files, 0 if there is no complete file
+    quint64                     Work_Size = 0;      // Its part in the progress of the queue, 0 if unknown. For this session only
     qint64                      Duration = 0;       // In milliseconds, without the pauses
     QDateTime                   Start;
     QDateTime                   End;
     int                         Log_Mark = 0;       // Place in the log (GUI_Main_Output_Log::Add), 0 if none
 
+    QString                     Directory() const;  // Where its files are
     QJsonObject                 Json() const;       // Without what is only for this session
     static gui_summary_item     Json_From(const QJsonObject& Object);
 };
 
 //***************************************************************************
-// GUI_Summary: the encodings of a queue, when they have ended.
+// GUI_Summary: the operations of a queue, when they have ended.
 // It is not modal, the main window stays usable
 //***************************************************************************
 
@@ -70,6 +79,7 @@ public:
     static QString              Size_Text(quint64 Size); // e.g. 1.21 TiB
     static QString              Percent_Text(quint64 Original_Size, quint64 Encoded_Size); // Encoded size in percent of the original one, empty if not known
     static QString              Duration_Text(qint64 Milliseconds); // H:MM:SS
+    static QString              Count_Text(size_t Encode, size_t Decode, size_t Check); // e.g. 1 encoding, 3 checks, 5 operations if they are of several kinds
     static QString              Total_Text(const std::vector<gui_summary_item>& Items); // Counts of the results and sizes, in one line
 
 Q_SIGNALS:
@@ -85,7 +95,8 @@ private:
     QPushButton*                Button_Directory;
     bool                        Asking = false;
 
-    static QString              Result_Text(gui_summary_item::result Result);
+    static QString              Kind_Text(gui_summary_item::kind Kind);
+    static QString              Result_Text(const gui_summary_item& Item);
     const gui_summary_item*     Current() const;    // Selected line, nullptr if none
     void                        Current_Changed();
     QString                     Text() const;       // Separated by tabulations, for a spreadsheet

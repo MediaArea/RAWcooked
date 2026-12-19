@@ -1516,6 +1516,7 @@ static gui_compressed Compressed_From(const compressed& Source)
     Compressed.LibraryNameVersion = FromLocal(Source.LibraryNameVersion);
     Compressed.HasHashes = Source.HasHashes;
     Compressed.HashFiles_Count = Source.HashFiles_Count;
+    Compressed.DecodedSize = Source.DecodedSize;
     Compressed.Checked = (gui_compressed::checked)Source.Checked;
     Compressed.OutputDirectory = FromLocal(Source.OutputDirectory);
     return Compressed;
@@ -1911,13 +1912,13 @@ static QDataStream& operator>>(QDataStream& Stream, gui_track& Track)
 static QDataStream& operator<<(QDataStream& Stream, const gui_compressed& Compressed)
 {
     return Stream << Compressed.FileName << Compressed.Name << Compressed.FileSize << Compressed.HasReversibilityData << Compressed.LibraryNameVersion << Compressed.HasHashes
-                  << Compressed.HashFiles_Count << (qint32)Compressed.Checked << Compressed.OutputDirectory;
+                  << Compressed.HashFiles_Count << Compressed.DecodedSize << (qint32)Compressed.Checked << Compressed.OutputDirectory;
 }
 static QDataStream& operator>>(QDataStream& Stream, gui_compressed& Compressed)
 {
     qint32 Checked;
     Stream >> Compressed.FileName >> Compressed.Name >> Compressed.FileSize >> Compressed.HasReversibilityData >> Compressed.LibraryNameVersion >> Compressed.HasHashes
-           >> Compressed.HashFiles_Count >> Checked >> Compressed.OutputDirectory;
+           >> Compressed.HashFiles_Count >> Compressed.DecodedSize >> Checked >> Compressed.OutputDirectory;
     Compressed.Checked = (gui_compressed::checked)Checked;
     return Stream;
 }

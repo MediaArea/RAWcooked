@@ -73,15 +73,15 @@ public:
     GUI_Options                 Options;
     bool                        IsBusy() const { return Job != nullptr; } // An operation is running, the content must not be changed
     bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package) || IsSaving(Package); } // Same for a package, also while it is encoded or saved
-    bool                        IsEncoding(size_t Package) const; // The package is encoded in the background or waits for it, it must not be changed
+    bool                        IsEncoding(size_t Package) const; // The package is encoded, decoded or checked in the background or waits for it, it must not be changed
     bool                        IsSaving(size_t Package) const; // The modified fields of the package are saved in the background or wait for it, it must not be changed
 
-    // Encodings and saves in the background, for the views
+    // Encodings, decodings, checks and saves in the background, for the views
     struct encoding_view
     {
         bool                    IsSave = false; // Save of the modified fields: it is not paused
         bool                    IsQueued = false;
-        bool                    CanUp = false;  // A queued encoding which can start before or after another queued one
+        bool                    CanUp = false;  // A queued operation which can start before or after another queued one
         bool                    CanDown = false;
         bool                    IsPaused = false;
         bool                    IsCanceling = false;
@@ -89,17 +89,17 @@ public:
         QString                 Text;           // What is shown with the progress
         QString                 Details;        // Progress line of the library or of the encoder
     };
-    bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if the package is not encoded, saved nor queued
+    bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if nothing is done nor queued for the package
     void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id
     void                        Encoding_Resume(quint64 Id);
-    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running encoding, a queued one is removed from the queue; a save is canceled without question
-    void                        Encoding_Move(quint64 Id, bool IsUp); // Place in the queue of a queued encoding
+    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running operation, a queued one is removed from the queue; a save is canceled without question
+    void                        Encoding_Move(quint64 Id, bool IsUp); // Place in the queue of a queued operation
     void                        Encoding_Show(quint64 Id);      // The user points at the progress: a question which waits for an answer about it comes to the front
 
     // Actions
     void                        Open(const QStringList& Paths); // Each directory is a package, the files together are one package
     void                        Menu_Update(); // After a change of content, of selection or of modified fields
-    void                        Queue_Restore(); // At the start: encodings which were not finished when the program was closed, if the user wants them, and results of the queue after which it was closed
+    void                        Queue_Restore(); // At the start: operations of the queue which were not finished when the program was closed, if the user wants them, and results of the queue after which it was closed
 
     // Helpers for the views
     static bool                 IsEncodable(const gui_package& Package);
@@ -117,7 +117,7 @@ public Q_SLOTS:
     void                        OnMenu_Actions_Check();
     void                        OnMenu_Actions_Analyze();
     void                        OnMenu_Actions_Command();
-    void                        OnMenu_Actions_Queue_Pause(); // Or resume, if all the encodings are paused
+    void                        OnMenu_Actions_Queue_Pause(); // Or resume, if everything is paused
     void                        OnMenu_Actions_Queue_Cancel();
     void                        OnMenu_Actions_Queue_After(int Action); // after
     void                        OnMenu_Actions_Summary();
@@ -225,14 +225,14 @@ private:
 
     // Status bar
     QLabel*                     Status_Result;  // Result of the last operation or last message, it stays until the next one
-    QLabel*                     Status_Queue;   // Progress of all the encodings, hidden if there is none
+    QLabel*                     Status_Queue;   // Progress of the queue, hidden if it is empty
     QLabel*                     Status_Counts;  // Counts of packages and of modified fields
     QString                     Status_Tip;     // Status tip of the status bar, in full
     QString                     Status_Tip_Shown; // What the status bar has of it, for the place it has
     void                        Status_Set(const QString& Text, quint64 Package = 0); // Result or message (a status names a file before its directory: the text is cut at its end). Package: the text is the status of this analyzed package (gui_package::Id)
     quint64                     Status_Package = 0;
     void                        Status_Update(); // Places of the result and of the status tip, for the width of the window
-    void                        Title_Update(); // The title of the window has the progress of the encodings, and says that the window is going to close (at the end of a save, of canceled operations)
+    void                        Title_Update(); // The title of the window has the progress of the queue, and says that the window is going to close (at the end of a save, of canceled operations)
     void                        Quit_Status(); // While the window waits for canceled operations before it closes: what it waits for
     void                        OnCommitDataRequest(QSessionManager& Manager); // The session of the user is ending
     void                        OnAboutToQuit();
@@ -287,11 +287,13 @@ private:
     size_t                      Operations_Count = 0; // Count of operations of the current batch, for the progress
     size_t                      Operations_Errors = 0; // Count of failed operations of the current batch
     GUI_Job*                    Job = nullptr;  // Current operation, nullptr if none
-    GUI_Job*                    Done = nullptr; // Job whose results are read: Job, or the results of an encoding or of a save in the background
+    GUI_Job*                    Done = nullptr; // Job whose results are read: Job, or the results of an operation of the queue or of a save in the background
     operation::kind             Done_Kind = operation::Analyze; // Its operation
     bool                        Done_Refused = false; // The user answered no to one of its questions
     bool                        Done_Canceled = false; // Its cancellation was asked (the results of another process may not say it)
     save*                       Done_Save = nullptr; // Its save in the background, nullptr if it is not an operation of a save
+    struct check_state;
+    check_state*                Done_Checks = nullptr; // Check: results of the files of the package, so far
     QProgressDialog*            ProgressDialog = nullptr;
     QTimer*                     Timer = nullptr;
     void                        Operations_Start(); // First of the list, if nothing is running
@@ -312,6 +314,7 @@ private:
     void                        Report_Finish(const operation& Operation, gui_package& Package, result Result);
     int                         Output_Remove(const operation& Operation); // Output of an encoding which did not end: 1 if removed, -1 if it can not be removed, 0 if the run did not change it
     static QString              Operation_Failed(operation::kind Kind); // Status of a failure without error message
+    static QString              Operation_Canceled(operation::kind Kind); // Status of an operation of the queue canceled before its start
     QString                     Job_Messages() const; // Messages of the job (errors, warnings, information)
     QString                     Job_Error() const; // Status of a failure of the job, in one line
     QString                     Job_Errors(const operation& Operation) const; // Text of the errors, for the dialog shown after the batch
@@ -338,19 +341,20 @@ private:
         gui_compressed::checked Checked = gui_compressed::Checked_No;
         QString                 Error;          // First error, empty if no issue was detected
     };
-    std::vector<check_result>   Check_Results;  // Check of a package file by file: results of its files, so far, and their messages
-    QString                     Check_Messages;
+    struct check_state                          // Check of a package file by file: results of its files, so far, and their messages
+    {
+        std::vector<check_result> Results;
+        QString                 Messages;
+    };
     QProgressBar*               ProgressBar = nullptr;
     QPushButton*                ProgressCancel = nullptr;
     QString                     Progress_Title; // Current operation, as shown with the progress
     QPointer<QMessageBox>       Question;       // Question of the current job, while it is shown
-    QPointer<QMessageBox>       Cancel_Question; // Question about the cancellation of the current operation, while it is shown
-    bool                        Close_Requested = false; // The window is closed when the current job, the encodings and the saves have finished
+    bool                        Close_Requested = false; // The window is closed when the current job, the queue and the saves have finished
     QPointer<QMessageBox>       Close_Question; // Question about closing while an operation runs, while it is shown
     void                        Operations_Begin(const QString& Name, const QString& Message); // Names of a new batch, nothing if a batch is running
     void                        Operations_Add(const operation& Operation);
     void                        Operations_Add(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Same operation for each package
-    void                        Operations_Add_Compressed(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Decode or Check of the Matroska files of each package
     void                        Operations_Cancel(); // Stops the job, the other operations are dropped
     void                        Operations_End(); // Batch finished: views, messages
     QStringList                 Operation_Arguments(const operation& Operation) const; // As on the command line
@@ -366,48 +370,72 @@ private:
     bool                        Job_Ask_Overwrite(const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll);
     bool                        Job_Ask_Question(const QString& Text);
     typedef std::vector<std::pair<QMessageBox::StandardButton, QString>> button_texts; // Texts of buttons which say what they do
-    QMessageBox::StandardButton Job_Ask(const QString& Text, const QString& Informative, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts = button_texts()); // While the job waits for the answer, No if the job is canceled
+    QMessageBox::StandardButton Job_Ask(const QString& Text, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts = button_texts()); // While the job waits for the answer, No if the job is canceled
     bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other closes the dialog (true)
     void                        Errors_Show(const QString& Name, const QString& Text, const QStringList& Hints);
     void                        Command_Show(const QString& Command);
 
-    // Encodings in the background: each one in a process of its own (GUI_Worker), the window stays usable.
+    // Encodings, decodings and checks in the background: each one in a process of its own (GUI_Worker), the window stays usable.
     // They run at the same time up to a count from the preferences, the other ones wait in the queue
     struct encoding
     {
-        operation               Operation;      // Package: index when the encoding starts, the package is known by its Id
+        operation               Operation;      // Encode, Decode or Check. Package: index when it starts, the package is known by its Id
         quint64                 Id = 0;         // gui_package::Id
+        QStringList             Files;          // Check of several files, one after the other (Operation.Part): the library checks 1 file per run
         QStringList             Arguments;      // As on the command line, from the preferences when it was queued
         GUI_Worker*             Worker = nullptr; // nullptr while queued
         QString                 Log;            // Text for the log, added at the end in one block
         bool                    Refused = false; // The user answered no to one of its questions
-        quint64                 Size = 0;       // Of the files of the package, in bytes, 0 if unknown
+        bool                    IsCanceled = false; // Asked by the user, also if the process had ended just before
+        quint64                 Size = 0;       // Of the uncompressed files of the package, in bytes, 0 if unknown
+        quint64                 Compressed_Size = 0; // Decode, Check: of the Matroska files which are read, 0 if unknown
+        quint64                 Files_Done = 0; // Same, of the ones this run has finished
+        quint64                 File_Size = 0;  // Of the one which is read now
+        quint64                 File_Current = 0; // Position in it
         qint64                  Active = 0;     // Time since its start without the pauses, in milliseconds
         qint64                  Active_Files = 0; // Same, for the analysis of the files only
         QDateTime               Start;
+        check_state             Checks;
+        size_t                  Errors = 0;     // Of the files already checked
+        QString                 ErrorText;
+        QStringList             Hints;
+        QStringList             Directories;    // As Path_Key() names them. Decode: where files are written. Check: where the original files are read. Encode: the ones of the files to encode, and their parents
     };
     std::vector<encoding>       Encodings;      // Running and queued, in the order of the requests
     QTimer*                     Encodings_Timer = nullptr;
-    size_t                      Encodings_Errors = 0; // Errors of the encoding which has just ended, for the summary
+    size_t                      Encodings_Errors = 0; // Errors of the operation which has just ended, for the summary
     QString                     Encodings_ErrorText;
     QStringList                 Encodings_Hints;
     quint64                     Packages_LastId = 0;
+    struct operation_count                      // Of operations of the queue, by kind
+    {
+        size_t                  Encode = 0;
+        size_t                  Decode = 0;
+        size_t                  Check = 0;
+        void                    Add(operation::kind Kind) { (Kind == operation::Encode ? Encode : (Kind == operation::Decode ? Decode : Check))++; }
+        size_t                  All() const { return Encode + Decode + Check; }
+        QString                 Text() const { return GUI_Summary::Count_Text(Encode, Decode, Check); } // e.g. 3 encodings
+    };
+    std::vector<operation>      Compressed_Operations(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Decode or Check of the Matroska files of each package, without the files being written
     void                        Encodings_Add(const std::vector<operation>& List);
     void                        Encodings_Add(const std::vector<encoding>& List);
     void                        Encodings_Start(); // Next ones of the queue, up to the count of the preferences
-    void                        Encodings_CancelAll(); // Queue emptied, running encodings canceled
+    void                        Encoding_Start(encoding& Encoding); // Its process
+    bool                        Encoding_IsBlocked(const encoding& Encoding) const; // It would write in the directory of a running one
+    static void                 Encoding_Files_Set(encoding& Encoding, const QStringList& Files); // Files given to the library, empty for the inputs of the package
+    void                        Encodings_CancelAll(); // Queue emptied, running operations canceled
     void                        Encoding_Finished(GUI_Worker* Worker);
     size_t                      Encodings_Max() const;
     size_t                      Package_Find(quint64 Id) const; // Index of the package, Packages.size() if it is closed
-    std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are encoded, saved or queued
-    bool                        Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll); // Questions of a process, About: its operation
-    bool                        Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text);
+    std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are in the queue or saved
+    bool                        Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text); // Questions of a process, About: its operation, Log_Text: question and answer for the log
+    bool                        Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text, QString& Log_Text);
     QMessageBox*                Worker_Overwrite_Box(const QString& About, const QString& Question, bool CanApplyToAll); // The questions themselves, not yet shown
     QMessageBox*                Worker_Question_Box(const QString& About, const QString& Text, const QString& Warnings_Text);
     bool                        Overwrite_IsLog(const QString& FileName) const; // The log file of the preferences: replaced without question
     void                        Workers_Timer(); // The progress is read while a process runs
 
-    // Queue of the encodings as a whole (GUI_Main_Queue.cpp)
+    // Queue as a whole (GUI_Main_Queue.cpp)
     enum after                                  // What is done when the queue is empty, for this time only
     {
         After_Nothing,
@@ -416,46 +444,52 @@ private:
         After_ShutDown,
         After_Max
     };
-    bool                        Queue_IsHeld = false; // Everything is paused: the waiting encodings do not start
+    bool                        Queue_IsHeld = false; // Everything is paused: the waiting operations do not start
     QElapsedTimer               Queue_Clock;    // Since the last update of the times
-    QString                     Queue_Title;    // Progress in the title of the window, empty if there is no encoding
+    QString                     Queue_Title;    // Progress in the title of the window, empty if the queue is empty
     QTimer*                     Queue_Timer = nullptr; // What follows the end of the queue waits
-    std::vector<gui_summary_item> Summary;      // Encodings ended since the queue was empty
+    std::vector<gui_summary_item> Summary;      // Operations ended since the queue was empty
     std::vector<gui_summary_item> Summary_Last; // Same for the previous queue
     bool                        Summary_IsPending = false; // To be shown
     bool                        Summary_IsKept = false; // Shown again at the next start: nobody may have seen it
     QPointer<GUI_Summary>       Summary_Window; // If it is open
     after                       After = After_Nothing;
     bool                        After_IsPending = false; // The queue is empty, what the user asked for is not done yet
-    double                      Encoding_Part(const encoding& Encoding) const; // Done part of an encoding, from 0 to 1
+    static GUI_Job::phase       Encoding_Phase(const encoding& Encoding); // Of a running operation, also with --quiet for a decoding or a check
+    static double               Encoding_Phase_Part(const encoding& Encoding); // Done part of the current phase, from 0 to 1, negative if unknown
+    double                      Encoding_Part(const encoding& Encoding) const; // Done part of an operation, from 0 to 1
     void                        Queue_Tick();   // Updates the times
     void                        Queue_Update(); // Updates the progress of the whole queue: status bar, title, system
     bool                        Queue_IsPaused() const; // Nothing works
     void                        Queue_Pause(bool IsPaused);
-    void                        Queue_End(bool IsCanceled); // There is no more encoding. IsCanceled: the user canceled the last one, what was asked for the end of the queue is not done
+    void                        Queue_End(bool IsCanceled); // The queue is empty. IsCanceled: the user canceled the last one, what was asked for the end of the queue is not done
     void                        Queue_End_Show(); // Summary or errors, then what was asked for the end of the queue, when it can be
     QPointer<QMessageBox>       After_Box;      // The question about it, during its delay
     void                        After_Ask();    // Nothing is done if the user refuses it in time
     void                        After_Run(after Action);
-    void                        Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled); // Encoding which has just ended, with its results in Done and in the package
+    void                        Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled); // Operation which has just ended, with its results in Done and in the package
 
-    // The encodings which are not finished are in a file: they can be encoded at the next start
+    // The operations which are not finished are in a file: they can be done at the next start
     struct queue_item
     {
         quint64                 Id = 0;         // gui_package::Id, 0 if the package is not open
         QJsonObject             Json;           // As in the file
-        bool                    IsMissing = false; // The files to encode are not found
+        bool                    IsMissing = false; // The files or the output directory are not found
         bool                    IsReplaced = false; // The output file exists, the user accepts that it is replaced
-        bool                    IsRestoring = false; // The package is being analyzed, then it is encoded
+        bool                    IsRestoring = false; // The package is being analyzed, then it is in the queue
     };
     std::vector<queue_item>     Queue_Kept;     // For the next start, not in Encodings
     QByteArray                  Queue_Saved;    // Content of the file
     std::unique_ptr<QLockFile>  Queue_Lock;     // The file is the one of a window at a time
     bool                        Queue_Own();    // False if the file is the one of another window
     void                        Queue_Save();   // After a change of the queue
-    void                        Queue_Keep();   // The encodings are kept for the next start even if they are canceled
-    void                        Queue_Forget(const gui_package& Package); // The opposite, also if it was opened in another way
-    static QString              Queue_Key(const QStringList& Inputs, bool IsDirectory); // What identifies the content to encode
+    QStringList                 Queue_NotRestored; // Names of the ones whose package is already open, e.g. for another kept operation
+    void                        Queue_Keep();   // The operations are kept for the next start even if they are canceled
+    static QJsonObject          Queue_Json(const encoding& Encoding, const gui_package& Package);
+    static QString              Queue_Kind(operation::kind Kind); // As in the file
+    static operation::kind      Queue_Kind(const QJsonObject& Json);
+    void                        Queue_Forget(const gui_package& Package, operation::kind Kind); // The opposite, also if it was opened in another way
+    static QString              Queue_Key(const QStringList& Inputs, bool IsDirectory); // What identifies the content
     void                        Queue_Restored(); // Second part of Queue_Restore(), when the packages are analyzed
 
     // Saves in the background: the modified fields of a package are written in its files, then read back, each operation in a process of its own (GUI_Worker)
@@ -551,6 +585,7 @@ private:
     bool                        Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // The framemd5 files which exist may be replaced, false if not
     bool                        Encode_Checks(operation::kind Kind, std::vector<operation>& List); // Checks the content needs (full check, padding bits), false if the user cancels
     bool                        Check_IsFull(const operation& Operation) const; // The encoding has the full check of reversibility after it
+    static QStringList          Compressed_Files(const gui_package& Package); // All the Matroska files of a package, with their directory
     QString                     Output_Refused(const gui_package& Package, const QString& Output) const; // Why a file can not be the output of an encoding of the package, empty if it can
     static QString              Originals_Directory(const gui_package& Package, const QString& Chosen); // Directory given to the check against the original files, from the one the user chose
     bool                        Padding_Ask(QStringList& Arguments, bool CanCheck, const QString& Accept); // Choice about padding bits (CanCheck: the full check after encoding is possible), false if the user cancels
@@ -559,6 +594,7 @@ private:
     // Paths
     typedef QHash<QString, QString> path_cache; // Directories already asked to the system
     static QString              Path_Key(const QString& Path, bool IsDirectory, path_cache* Cache = nullptr); // What identifies a file or a directory, for comparing: its directory is named as the system names it (links followed)
+    static QString              Button_Text(const QAbstractButton* Button); // Without the mark of its key
     static QString              Path_Key_Parent(const QString& Key); // Key of the directory of a key, empty for a root
 };
 

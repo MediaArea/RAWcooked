@@ -20,7 +20,7 @@
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-// Period of the update of the progress of the encodings (ms)
+// Period of the update of the progress of the queue (ms)
 static const int Encodings_Period = 250;
 
 //---------------------------------------------------------------------------
@@ -112,14 +112,20 @@ QMessageBox* GUI_Main::Worker_Overwrite_Box(const QString& About, const QString&
 }
 
 //---------------------------------------------------------------------------
-bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
+bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text)
 {
     ApplyToAll = false;
     if (Overwrite_IsLog(FileName))
+    {
+        Log_Text = tr("File '%1' already exists. Replace it? Replace (log file of the preferences)").arg(FileName);
         return true;
+    }
 
-    const QPointer<QMessageBox> Box = Worker_Overwrite_Box(About, tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText), CanApplyToAll);
+    const QString Question = tr("File '%1' already exists%2. Replace it?").arg(FileName, ExtraText);
+    const QPointer<QMessageBox> Box = Worker_Overwrite_Box(About, Question, CanApplyToAll);
     const QMessageBox::StandardButton Answer = (QMessageBox::StandardButton)Box->exec();
+    const QAbstractButton* Button = Box ? Box->button(Answer) : nullptr;
+    Log_Text = Question + QLatin1Char(' ') + (Button ? Button_Text(Button) : tr("No"));
     delete Box;
     ApplyToAll = Answer == QMessageBox::YesToAll || Answer == QMessageBox::NoToAll;
     return Answer == QMessageBox::Yes || Answer == QMessageBox::YesToAll;
@@ -153,11 +159,13 @@ QMessageBox* GUI_Main::Worker_Question_Box(const QString& About, const QString& 
 }
 
 //---------------------------------------------------------------------------
-bool GUI_Main::Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text)
+bool GUI_Main::Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text, QString& Log_Text)
 {
     const QPointer<QMessageBox> Box = Worker_Question_Box(About, Text, Warnings_Text);
     Box->exec();
     const bool IsYes = Box && Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes);
+    const QAbstractButton* Button = Box ? Box->button(IsYes ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+    Log_Text = Text + QLatin1Char(' ') + (Button ? Button_Text(Button) : tr("No"));
     delete Box;
     return IsYes;
 }
@@ -180,15 +188,29 @@ void GUI_Main::Encodings_Add(const std::vector<operation>& List)
     std::vector<encoding> New;
     for (const operation& Operation : List)
     {
-        if (Operation.Package >= Packages.size())
+        if (Operation.Package >= Packages.size() || IsEncoding(Operation.Package))
             continue;
         encoding Encoding;
         Encoding.Operation = Operation;
         Encoding.Id = Packages[Operation.Package].Id;
-        Encoding.Arguments = Operation_Arguments(Operation);
+        Encoding_Files_Set(Encoding, Operation.Inputs);
+        Encoding.Arguments = Operation_Arguments(Encoding.Operation);
         New.push_back(Encoding);
     }
-    Encodings_Add(New);
+    if (!New.empty())
+        Encodings_Add(New);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Encoding_Files_Set(encoding& Encoding, const QStringList& Files)
+{
+    operation& Operation = Encoding.Operation;
+    Operation.Inputs = Files;
+    if (Operation.Kind != operation::Check || Files.size() < 2)
+        return;
+    Encoding.Files = Files;
+    Operation.Inputs = QStringList(Files.front());
+    Operation.Parts = (size_t)Files.size();
 }
 
 //---------------------------------------------------------------------------
@@ -201,27 +223,60 @@ void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
         Queue_IsHeld = false;
     }
 
-    size_t Added = 0;
+    operation_count Added, Queued;
     for (const encoding& Item : List)
     {
         const size_t Pos = Package_Find(Item.Id);
         if (Pos >= Packages.size() || IsEncoding(Pos))
             continue;
         encoding Encoding = Item;
-        Encoding.Size = Packages[Pos].FileSize();
-        Queue_Forget(Packages[Pos]); // Not twice
+        const gui_package& Package = Packages[Pos];
+        Encoding.Size = Package.FileSize();
+        Encoding.Directories.clear();
+        path_cache Cache;
+        if (Encoding.Operation.Kind == operation::Encode)
+        {
+            for (const QString& Input : Package.Inputs)
+                for (QString Key = Package.IsDirectory ? Path_Key(Input, true, &Cache) : Path_Key_Parent(Path_Key(Input, false, &Cache)); !Key.isEmpty() && !Encoding.Directories.contains(Key); Key = Path_Key_Parent(Key))
+                    Encoding.Directories << Key;
+        }
+        else
+        {
+            // As for an encoding: the work is about the uncompressed content
+            quint64 Decoded = 0;
+            for (const gui_compressed& Compressed : Package.Compressed)
+            {
+                Decoded += Compressed.DecodedSize;
+                if (Compressed.HasReversibilityData)
+                    Encoding.Compressed_Size += Compressed.FileSize;
+            }
+            Encoding.Size = qMax(Encoding.Compressed_Size ? Encoding.Compressed_Size : Encoding.Size, Decoded);
+
+            // Directories of the decoded files, or of the original files for a check against them
+            QStringList Directories;
+            if (!Encoding.Operation.Output.isEmpty())
+                Directories << Encoding.Operation.Output;
+            else if (Encoding.Operation.Kind == operation::Decode)
+                for (const QString& FileName : Encoding.Operation.Inputs.isEmpty() ? Compressed_Files(Package) : Encoding.Operation.Inputs)
+                    Directories << FileName + QStringLiteral(".RAWcooked");
+            for (const QString& Directory : Directories)
+                Encoding.Directories << Path_Key(Directory, true, &Cache);
+        }
+        Queue_Forget(Package, Encoding.Operation.Kind); // Not twice
         Encodings.push_back(Encoding);
-        Added++;
+        Added.Add(Encoding.Operation.Kind);
     }
 
     Encodings_Start();
-    const size_t Queued = (size_t)std::count_if(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return !Encoding.Worker; });
-    if (Queued && Queue_IsHeld)
-        Status_Set(tr("The encodings are paused: %1 waiting").arg(Queued));
-    else if (Queued)
-        Status_Set(Queued == 1 ? tr("1 encoding waits for the end of another one") : tr("%1 encodings wait for the end of other ones").arg(Queued));
-    else if (Added)
-        Status_Set(Added == 1 ? tr("Encoding started") : tr("%1 encodings started").arg(Added));
+    for (const encoding& Encoding : Encodings)
+        if (!Encoding.Worker)
+            Queued.Add(Encoding.Operation.Kind);
+    if (Queued.All() && Queue_IsHeld)
+        Status_Set(tr("The queue is paused, %1 waiting").arg(Queued.Text()));
+    else if (Queued.All())
+        Status_Set(tr("%1 waiting in the queue").arg(Queued.Text()));
+    else if (Added.All())
+        Status_Set(tr("%1 started").arg(Added.Text()));
     Files->Refresh();
     Menu_Update();
 }
@@ -230,7 +285,7 @@ void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
 void GUI_Main::Encodings_Start()
 {
     if (Close_Requested)
-        return; // Nothing new while the window waits for the end of the encodings
+        return; // Nothing new while the window waits for the end of the queue
 
     size_t Running = (size_t)std::count_if(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return Encoding.Worker != nullptr; });
     const size_t Max = Queue_IsHeld ? 0 : Encodings_Max();
@@ -240,62 +295,115 @@ void GUI_Main::Encodings_Start()
     {
         if (Running >= Max)
             break;
-        if (Encoding.Worker)
+        if (Encoding.Worker || Encoding_IsBlocked(Encoding))
             continue;
-        const size_t Pos = Package_Find(Encoding.Id);
-        if (Pos >= Packages.size())
-            continue; // Not expected: a package is not closed while encoded or queued
-
-        // What the run changes in a file which has the name of the output
-        operation& Operation = Encoding.Operation;
-        Operation.Package = Pos;
-        const QFileInfo Info(Operation.Output);
-        Operation.Output_Existed = Info.exists();
-        Operation.Output_Size = Info.size();
-        Operation.Output_Time = Info.lastModified();
-
-        // Process
-        GUI_Worker* Worker = new GUI_Worker(this);
-        Worker->Arguments = Encoding.Arguments;
-        Worker->Overwrite = true; // Accepted by the user when the output file was chosen, or when the encoding was proposed again
-        const quint64 Id = Encoding.Id;
-        const auto About = [this, Id]()
-        {
-            const size_t Package = Package_Find(Id);
-            return Package < Packages.size() ? tr("Encoding of %1").arg(Packages[Package].Name()) : QString();
-        };
-        const auto Refused = [this, Id]()
-        {
-            for (encoding& Item : Encodings)
-                if (Item.Id == Id)
-                    Item.Refused = true; // If the encoding stops there, it is the choice of the user, not a failure
-        };
-        Worker->Ask_Overwrite = [this, About, Refused](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
-        {
-            const bool IsYes = Worker_Ask_Overwrite(About(), FileName, ExtraText, CanApplyToAll, ApplyToAll);
-            if (!IsYes)
-                Refused();
-            return IsYes;
-        };
-        Worker->Ask_Question = [this, About, Refused](const QString& Text, const QString& Warnings_Text)
-        {
-            const bool IsYes = Worker_Ask_Question(About(), Text, Warnings_Text);
-            if (!IsYes)
-                Refused();
-            return IsYes;
-        };
-        connect(Worker, &GUI_Worker::Finished, this, [this, Worker]() { Encoding_Finished(Worker); });
-        Encoding.Worker = Worker;
-        Worker->Start();
-        Encoding.Log = Log_Begin_Text(Operation, *Worker->Results());
-        Encoding.Start = QDateTime::currentDateTime();
-        Running++;
+        Encoding_Start(Encoding);
+        if (Encoding.Worker)
+            Running++;
     }
 
     Workers_Timer();
     Queue_Save();
     Queue_Update();
     Files->Encodings_Update();
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main::Encoding_IsBlocked(const encoding& Encoding) const
+{
+    // 2 decodings may have files with the same names for the same directory, and the files of a decoding in progress can not be encoded nor be the original files of a check
+    const auto IsDecode = [](const encoding& Item) { return Item.Operation.Kind == operation::Decode; };
+    return std::any_of(Encodings.begin(), Encodings.end(), [&](const encoding& Other)
+    {
+        return Other.Worker && (IsDecode(Other) || IsDecode(Encoding))
+            && std::any_of(Encoding.Directories.begin(), Encoding.Directories.end(), [&Other](const QString& Directory) { return Other.Directories.contains(Directory); });
+    });
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Encoding_Start(encoding& Encoding)
+{
+    const size_t Pos = Package_Find(Encoding.Id);
+    if (Pos >= Packages.size())
+        return; // Not expected: a package is not closed while it is in the queue
+
+    operation& Operation = Encoding.Operation;
+    Operation.Package = Pos;
+    QStringList Arguments = Encoding.Arguments;
+    if (Operation.Kind == operation::Encode)
+    {
+        // What the run changes in a file which has the name of the output
+        const QFileInfo Info(Operation.Output);
+        Operation.Output_Existed = Info.exists();
+        Operation.Output_Size = Info.size();
+        Operation.Output_Time = Info.lastModified();
+    }
+    else if (Operation.Parts > 1)
+    {
+        // Next file of the check, in place of the first one
+        Operation.Inputs = QStringList(Encoding.Files.at((int)Operation.Part));
+        const auto File = Arguments.lastIndexOf(QStringLiteral("--file"));
+        if (File >= 0 && File + 1 < Arguments.size())
+            Arguments[File + 1] = Operation.Inputs.front();
+    }
+
+    // Process
+    GUI_Worker* Worker = new GUI_Worker(this);
+    Worker->Arguments = Arguments;
+    Worker->Overwrite = Operation.Kind == operation::Encode; // Accepted by the user when the output file was chosen, or when the encoding was proposed again
+    const quint64 Id = Encoding.Id;
+    const auto About = [this, Id](bool IsFile) -> QString
+    {
+        for (const encoding& Item : Encodings)
+        {
+            const size_t Package = Package_Find(Id);
+            if (Item.Id != Id || Package >= Packages.size())
+                continue;
+            operation Operation = Item.Operation;
+            Operation.Package = Package; // Other packages may have been closed meanwhile
+            QString Text = Operation_Title(Operation);
+            if (IsFile && Operation.Kind == operation::Decode)
+            {
+                // The library names a decoded file from the directory of the decoded files
+                const QString Directory = Decode_Directory(Operation);
+                Text += QLatin1Char('\n') + (Directory.isEmpty() ? tr("Directory of the decoded files: next to each Matroska file.") : tr("Directory of the decoded files: %1").arg(QDir::toNativeSeparators(Directory)));
+            }
+            return Text;
+        }
+        return QString();
+    };
+    const auto Answered = [this, Id](bool IsYes, const QString& Log_Text)
+    {
+        for (encoding& Item : Encodings)
+            if (Item.Id == Id && Item.Worker)
+            {
+                if (!IsYes)
+                    Item.Refused = true; // If the operation stops there, it is the choice of the user, not a failure
+                if (!Item.Worker->IsCanceled()) // Else the question was closed without answer
+                    Item.Log += Item.Worker->Log_Take() + Log_Text + QLatin1Char('\n');
+            }
+    };
+    Worker->Ask_Overwrite = [this, About, Answered](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
+    {
+        QString Log_Text;
+        const bool IsYes = Worker_Ask_Overwrite(About(true), FileName, ExtraText, CanApplyToAll, ApplyToAll, Log_Text);
+        Answered(IsYes, Log_Text);
+        return IsYes;
+    };
+    Worker->Ask_Question = [this, About, Answered](const QString& Text, const QString& Warnings_Text)
+    {
+        QString Log_Text;
+        const bool IsYes = Worker_Ask_Question(About(false), Text, Warnings_Text, Log_Text);
+        Answered(IsYes, Log_Text);
+        return IsYes;
+    };
+    connect(Worker, &GUI_Worker::Finished, this, [this, Worker]() { Encoding_Finished(Worker); });
+    Encoding.Worker = Worker;
+    Encoding.Refused = false;
+    Worker->Start();
+    Encoding.Log = Log_Begin_Text(Operation, *Worker->Results());
+    if (!Operation.Part)
+        Encoding.Start = QDateTime::currentDateTime();
 }
 
 //---------------------------------------------------------------------------
@@ -312,13 +420,16 @@ void GUI_Main::Encodings_CancelAll()
         const size_t Pos = Package_Find(Encoding->Id);
         if (Pos < Packages.size())
         {
-            Packages[Pos].Status = tr("Encoding canceled");
+            Packages[Pos].Status = Operation_Canceled(Encoding->Operation.Kind);
             Packages[Pos].IsError = false;
         }
         Encoding = Encodings.erase(Encoding);
     }
     for (encoding& Encoding : Encodings)
+    {
+        Encoding.IsCanceled = true;
         Encoding.Worker->Cancel();
+    }
     if (Encodings.empty())
         Queue_End(true);
     Queue_Save();
@@ -362,12 +473,13 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     const size_t Pos = Package_Find(Id);
 
     // A queued one did nothing yet
+    const operation::kind Kind = Encoding->Operation.Kind;
     if (!Encoding->Worker)
     {
         Encodings.erase(Encoding);
         if (Pos < Packages.size())
         {
-            Packages[Pos].Status = tr("Encoding canceled");
+            Packages[Pos].Status = Operation_Canceled(Kind);
             Packages[Pos].IsError = false;
             Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
         }
@@ -380,16 +492,29 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
         return;
     }
 
-    // Hours of work are not canceled by a click alone. The encoding goes on while the question is shown
+    // Hours of work are not canceled by a click alone. The operation goes on while the question is shown
     if (Encoding->Worker->IsCanceled())
         return;
-    if (Message_Ask(QMessageBox::Question, tr("Cancel the encoding of %1?").arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), QString(),
+    QString Text, Informative, Accept;
+    switch (Kind)
+    {
+        case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Informative = tr("The files already decoded stay."); Accept = tr("&Cancel the decoding"); break;
+        case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
+        default                 : Text = tr("Cancel the encoding of %1?"); Accept = tr("&Cancel the encoding"); break;
+    }
+    if (Message_Ask(QMessageBox::Question, Text.arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), Informative,
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
-                    { { QMessageBox::Yes, tr("&Cancel the encoding") }, { QMessageBox::No, tr("C&ontinue") } }) != QMessageBox::Yes)
+                    { { QMessageBox::Yes, Accept }, { QMessageBox::No, tr("C&ontinue") } }) != QMessageBox::Yes)
         return;
     Encoding = Find(); // It may have ended meanwhile
-    if (Encoding == Encodings.end() || !Encoding->Worker)
+    if (Encoding == Encodings.end())
         return;
+    if (!Encoding->Worker)
+    {
+        Encoding_Cancel(Id); // It waits between 2 files
+        return;
+    }
+    Encoding->IsCanceled = true;
     Encoding->Worker->Cancel();
     Files->Encodings_Update();
 }
@@ -462,20 +587,30 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         const GUI_Worker* Worker = Encoding.Worker;
         quint64 Current, Total;
         Worker->Progress(Current, Total, View.Details);
-        if (Total)
-            View.Percent = Current >= Total ? 100 : (int)((double)Current / (double)Total * 100);
+        const double Part = Encoding_Phase_Part(Encoding);
+        if (Part >= 0)
+            View.Percent = (int)(Part * 100);
+        if (Encoding.Operation.Parts > 1)
+        {
+            // All the files of the check
+            View.Percent = (int)(Encoding_Part(Encoding) * 100);
+            const QString File = tr("File %1 of %2: %3").arg(Encoding.Operation.Part + 1).arg(Encoding.Operation.Parts).arg(QFileInfo(Encoding.Operation.Inputs.value(0)).fileName());
+            View.Details = View.Details.isEmpty() ? File : File + QLatin1Char('\n') + View.Details;
+        }
         View.IsPaused = Worker->IsPaused();
         View.IsCanceling = Worker->IsCanceled();
         if (View.IsCanceling)
             View.Text = tr("Canceling...");
         else
         {
-            switch (Worker->Phase())
+            switch (Encoding_Phase(Encoding))
             {
                 case GUI_Job::Phase_Files   : View.Text = tr("Analyzing"); break;
                 case GUI_Job::Phase_Encoder : View.Text = tr("Encoding"); break;
-                case GUI_Job::Phase_Check   : View.Text = tr("Checking"); break;
+                case GUI_Job::Phase_Check   : View.Text = Encoding.Operation.Kind == operation::Decode ? tr("Decoding") : tr("Checking"); break;
             }
+            if (Encoding.Operation.Parts > 1)
+                View.Text = tr("Checking");
             if (View.Percent >= 0)
                 View.Text = tr("%1 %2%").arg(View.Text).arg(View.Percent);
             if (View.IsPaused)
@@ -611,7 +746,7 @@ void GUI_Main::Save_Stop_Ask(quint64 Id, bool IsAuto)
 }
 
 //***************************************************************************
-// End of an encoding
+// End of an encoding, of a decoding or of a check
 //***************************************************************************
 
 //---------------------------------------------------------------------------
@@ -622,38 +757,67 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         return;
     Queue_Tick();
     encoding Encoding = *Item;
-    Encodings.erase(Item);
+    const bool HasNext = Encoding.Operation.Part + 1 < Encoding.Operation.Parts;
+    const bool IsCanceled = Worker->IsCanceled() || (HasNext && (Encoding.IsCanceled || Close_Requested)); // The process of a file may have ended just before the cancellation
+    const bool IsLast = IsCanceled || !HasNext || Package_Find(Encoding.Id) >= Packages.size(); // Else the check goes on with the next file
+    if (IsLast)
+        Encodings.erase(Item);
     Worker->deleteLater();
 
     // Log, in one block
     QString Text = Encoding.Log + Worker->Log_Take();
-    if (Worker->IsCanceled())
+    if (IsCanceled)
         Text += tr("Canceled by the user") + QLatin1Char('\n');
     const int Log_Mark = Log_Block(Text);
 
     // Results in the package, as for an operation of the window, and in the summary
-    const bool IsCanceled = Worker->IsCanceled();
     const size_t Pos = Package_Find(Encoding.Id);
     if (Pos < Packages.size())
     {
-        Encodings_Errors = 0;
-        Encodings_ErrorText.clear();
-        Encodings_Hints.clear();
+        const operation::kind Kind = Encoding.Operation.Kind;
+        Encodings_Errors = Encoding.Errors; // With the ones of the files already checked
+        Encodings_ErrorText = Encoding.ErrorText;
+        Encodings_Hints = Encoding.Hints;
         Encoding.Operation.Package = Pos;
         Done = Worker->Results();
-        Done_Kind = operation::Encode;
+        Done_Kind = Kind;
         Done_Refused = Encoding.Refused;
+        Done_Checks = &Encoding.Checks;
         Operation_Finish(Encoding.Operation);
-        Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
-        Summary.back().Log_Mark = Log_Mark;
-        if (Done->IsEncoded && !IsCanceled)
-            Queue_Forget(Packages[Pos]); // Finished before its cancellation
-        else if (Done->IsEncoded)
-            for (queue_item& Kept : Queue_Kept)
-                if (Kept.Id == Encoding.Id)
-                    Kept.Json.insert(QStringLiteral("IsEncoded"), true); // Only its check was canceled
+        Done_Checks = nullptr;
+        if (IsCanceled && !Worker->IsCanceled())
+        {
+            Packages[Pos].Status = Operation_Canceled(Kind); // Not the result of the first files
+            Packages[Pos].IsError = false;
+        }
+        if (!IsLast)
+        {
+            // Next file, also if this one has errors
+            const auto Next = std::find_if(Encodings.begin(), Encodings.end(), [Worker](const encoding& Other) { return Other.Worker == Worker; });
+            Encoding.Worker = nullptr;
+            Encoding.Errors = Encodings_Errors;
+            Encoding.ErrorText = Encodings_ErrorText;
+            Encoding.Hints = Encodings_Hints;
+            Encoding.Log.clear();
+            Encoding.Operation.Part++;
+            *Next = Encoding;
+            if (!Queue_IsHeld)
+                Encoding_Start(*Next); // It keeps its place among the running ones
+        }
+        else
+        {
+            Summary_Add(Encoding, Packages[Pos], IsCanceled || Encoding.Refused);
+            Summary.back().Log_Mark = Log_Mark;
+            const bool IsEncoded = Kind == operation::Encode && Done->IsEncoded;
+            if (!IsCanceled && (Kind == operation::Encode ? Done->IsEncoded : !Done->ExitCode))
+                Queue_Forget(Packages[Pos], Kind); // Finished before its cancellation
+            else if (IsEncoded)
+                for (queue_item& Kept : Queue_Kept)
+                    if (Kept.Id == Encoding.Id)
+                        Kept.Json.insert(QStringLiteral("IsEncoded"), true); // Only its check was canceled
+            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
+        }
         Done = nullptr;
-        Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Packages[Pos].Status));
     }
 
     // Next ones
