@@ -134,6 +134,7 @@ private:
     QString                     Csv() const;
     void                        Csv_Save();
     void                        Directory_Open();
+    bool                        eventFilter(QObject* Object, QEvent* Event) override;
 };
 
 #endif

@@ -130,7 +130,7 @@ QString GUI_Templates::Name_Ask(QWidget* Parent, const QString& Title, const QSt
             Message_Show(Parent, tr("The template %1 already exists.").arg(Name));
             continue;
         }
-        QMessageBox Box(QMessageBox::Warning, Title, tr("The template %1 already exists.").arg(Name), QMessageBox::Cancel, Parent);
+        QMessageBox Box(QMessageBox::Warning, tr("RAWcooked - Templates"), tr("The template %1 already exists.").arg(Name), QMessageBox::Cancel, Parent);
         Box.setTextFormat(Qt::PlainText);
         Box.setInformativeText(tr("Its values are replaced."));
         const QAbstractButton* Replace = Box.addButton(tr("&Replace"), QMessageBox::AcceptRole);

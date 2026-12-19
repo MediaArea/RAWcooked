@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -71,7 +72,7 @@ static QString Date_Text(const gui_summary_item& Item)
 // Names of files are not rich text
 static void Warning_Show(QWidget* Parent, const QString& Text)
 {
-    QMessageBox Box(QMessageBox::Warning, QStringLiteral("RAWcooked"), Text, QMessageBox::Ok, Parent);
+    QMessageBox Box(QMessageBox::Warning, Parent->windowTitle(), Text, QMessageBox::Ok, Parent);
     Box.setTextFormat(Qt::PlainText);
     Box.exec();
 }
@@ -164,6 +165,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
         Filter->setAccessibleName(tr("Filter"));
         Filter->setClearButtonEnabled(true);
         connect(Filter, &QLineEdit::textChanged, this, [this]() { Filter_Set(); });
+        Filter->installEventFilter(this);
         Layout->addWidget(Filter);
     }
 
@@ -299,6 +301,19 @@ void GUI_Summary::Item_Add(const gui_summary_item& Item)
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Summary::eventFilter(QObject* Object, QEvent* Event)
+{
+    // Escape in the text of the filter: back to all the lines, as in the Files view; without text it closes the window
+    if (Object == Filter && Event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Escape && !Filter->text().isEmpty())
+    {
+        Filter->clear();
+        Table->setFocus();
+        return true;
+    }
+    return QDialog::eventFilter(Object, Event);
+}
+
+//---------------------------------------------------------------------------
 void GUI_Summary::Filter_Set()
 {
     // All the words, anywhere
@@ -338,7 +353,7 @@ void GUI_Summary::History_Clear()
 {
     if (Items.empty())
         return;
-    QMessageBox Box(QMessageBox::Warning, QStringLiteral("RAWcooked"), tr("Remove all the operations from the history, also the ones which the filter hides?"), QMessageBox::Yes | QMessageBox::Cancel, this);
+    QMessageBox Box(QMessageBox::Warning, windowTitle(), tr("Remove all the operations from the history, also the ones which the filter hides?"), QMessageBox::Yes | QMessageBox::Cancel, this);
     Box.setInformativeText(tr("They can not be restored. The files of the packages are not changed."));
     Box.button(QMessageBox::Yes)->setText(tr("&Remove all"));
     Box.setDefaultButton(QMessageBox::Cancel);
