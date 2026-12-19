@@ -318,8 +318,30 @@ void GUI_Main::Encodings_Start()
 }
 
 //---------------------------------------------------------------------------
+// Reversibility data file chosen by the user, empty if it is the default one, whose name is different for each process
+static QString Reversibility_FileName(const QStringList& Arguments)
+{
+    // What follows --encode is the files and the options of the encoder, which has a -r too
+    for (auto i = Arguments.lastIndexOf(QStringLiteral("--encode")) - 2; i >= 0; i--)
+        if (Arguments[i] == QLatin1String("--rawcooked-file-name") || Arguments[i] == QLatin1String("-r"))
+            return Arguments[i + 1];
+    return QString();
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Main::Encoding_IsBlocked(const encoding& Encoding) const
 {
+    // A reversibility data file with a fixed name is for one encoding at a time
+    const QString FileName = Encoding.Operation.Kind == operation::Encode ? Reversibility_FileName(Encoding.Arguments) : QString();
+    if (!FileName.isEmpty() && std::any_of(Encodings.begin(), Encodings.end(), [&FileName](const encoding& Other)
+    {
+        if (!Other.Worker || Other.Operation.Kind != operation::Encode)
+            return false;
+        const QString Other_FileName = Reversibility_FileName(Other.Arguments);
+        return !Other_FileName.isEmpty() && Path_Key(Other_FileName, false) == Path_Key(FileName, false);
+    }))
+        return true;
+
     // 2 decodings may have files with the same names for the same directory, and the files of a decoding in progress can not be encoded, be in a report nor be the original files of a check
     const auto IsDecode = [](const encoding& Item) { return Item.Operation.Kind == operation::Decode; };
     return std::any_of(Encodings.begin(), Encodings.end(), [&](const encoding& Other)
@@ -536,7 +558,7 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
         case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Informative = tr("The files already decoded stay."); Accept = tr("&Cancel the decoding"); break;
         case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
         case operation::Report  : Text = tr("Cancel the report about %1?"); Accept = tr("&Cancel the report"); break;
-        default                 : Text = tr("Cancel the encoding of %1?"); Accept = tr("&Cancel the encoding"); break;
+        default                 : Text = tr("Cancel the encoding of %1?"); Informative = tr("The Matroska file is removed if it is incomplete."); Accept = tr("&Cancel the encoding"); break;
     }
     if (Message_Ask(QMessageBox::Question, Text.arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), Informative,
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
@@ -553,6 +575,7 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     Encoding->IsCanceled = true;
     Encoding->Worker->Cancel();
     Files->Encodings_Update();
+    Menu_Update();
 }
 
 //---------------------------------------------------------------------------
@@ -572,7 +595,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         if (!Save.Worker)
         {
             View.IsQueued = true;
-            View.Text = tr("Waiting (%1 in the queue)").arg(Pos); // The first one runs
+            View.Text = tr("Waiting"); // For the end of the other saves, not in the queue of the encodings
             return true;
         }
         quint64 Current, Total;
@@ -650,7 +673,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
             if (Encoding.Operation.Parts > 1)
                 View.Text = tr("Checking");
             if (IsReport)
-                View.Text = tr("Report");
+                View.Text = tr("Writing the report");
             if (View.Percent >= 0)
                 View.Text = tr("%1 %2%").arg(View.Text).arg(View.Percent);
             if (View.IsPaused)
@@ -747,7 +770,7 @@ GUI_Main::save_waiting GUI_Main::Save_Waiting(const save& Save, QString* Text) c
     if (Writing)
     {
         if (Text)
-            *Text = Writing == 1 ? tr("waiting for the end of the write of %1").arg(FileName) : tr("waiting for the end of the write of %1 and of %2 other files").arg(FileName).arg(Writing - 1);
+            *Text = Writing == 1 ? tr("waiting for the end of the write of %1").arg(FileName) : (Writing == 2 ? tr("waiting for the end of the write of %1 and of 1 other file").arg(FileName) : tr("waiting for the end of the write of %1 and of %2 other files").arg(FileName).arg(Writing - 1));
         return Save_Waiting_File;
     }
     if (Text)
@@ -1158,7 +1181,7 @@ void GUI_Main::Save_End()
                 if (Warning.contains(QLatin1String("file used by another program, not edited")))
                     Lines += Warning;
             Saves_Errors++;
-            Saves_ErrorText += (Saves_ErrorText.isEmpty() ? QString() : QStringLiteral("\n\n")) + tr("Save of the metadata of %1").arg(Package.Name()) + QStringLiteral(":\n") + Lines.join(QLatin1Char('\n'));
+            Saves_ErrorText += (Saves_ErrorText.isEmpty() ? QString() : QStringLiteral("\n\n")) + tr("Saving the metadata of %1").arg(Package.Name()) + QStringLiteral(":\n") + Lines.join(QLatin1Char('\n'));
         }
         else
             Result = Save.Warnings.isEmpty() ? tr("Metadata saved") : tr("Metadata saved, with warnings");
@@ -1191,14 +1214,19 @@ void GUI_Main::Save_End()
             {
                 Close_Requested = false;
                 Title_Update();
+                Menu_Update(); // The window may stay, for the modified metadata
                 QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection); // The window was waiting for the end of the saves
             }
             return;
         }
-        if (Saves_Count > 1)
-            Notify(Saves_Failed ? tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count) : tr("%1 saves of metadata finished").arg(Saves_Count), Saves_Failed != 0);
-        else
-            Notify(Saved_Text, Saves_Failed != 0);
+        if (!Save.IsCanceled) // Else the user is there
+        {
+            const bool IsProblem = Saves_Failed || Saves_Errors; // Also files which were not edited, they are in the dialog of the errors
+            if (Saves_Count > 1)
+                Notify(!Saves_Failed ? tr("%1 saves of metadata finished").arg(Saves_Count) : (Saves_Failed == 1 ? tr("1 of %1 saves failed").arg(Saves_Count) : tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count)), IsProblem);
+            else
+                Notify(Saved_Text, IsProblem);
+        }
         Saves_Pending = true;
     }
     QMetaObject::invokeMethod(this, [this]() { Saves_After(); }, Qt::QueuedConnection); // Not from the end of a process
@@ -1273,7 +1301,7 @@ void GUI_Main::Saves_After()
         if (Count > 1 && Failed)
             Status_Set(Failed == 1 ? tr("1 of %1 saves failed").arg(Count) : tr("%1 of %2 saves failed").arg(Failed).arg(Count));
         else if (Count > 1 && !Canceled)
-            Status_Set(tr("Metadata of %1 packages saved").arg(Count));
+            Status_Set(tr("%1 saves of metadata finished").arg(Count));
         if (Errors)
             Errors_Show(tr("saving the metadata"), ErrorText, Hints);
 

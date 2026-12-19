@@ -205,7 +205,7 @@ void GUI_Main::Analysis_Cancel(quint64 Id)
     // The package is as before. For the Metadata view: not again while it is shown
     const size_t Pos = Package_Find(Id);
     if (Pos < Packages.size())
-        Status_Set(tr("%1: analysis of all the files canceled").arg(Packages[Pos].Name()));
+        Status_Set(tr("%1: Analysis of all the files canceled").arg(Packages[Pos].Name()));
     Analysis_Stop(*Analysis);
     Analyses.erase(Analysis);
     Analyses_Start();
@@ -333,8 +333,11 @@ void GUI_Main::Analyses_End()
     Analyses_Errors = 0;
     Analyses_ErrorText.clear();
     Analyses_Hints.clear();
+    const QString Text = Count <= 1 ? Analyses_Text : (!Failed ? tr("%1 analyses finished").arg(Count) : (Failed == 1 ? tr("1 of %1 analyses failed").arg(Count) : tr("%1 of %2 analyses failed").arg(Failed).arg(Count)));
     if (Count > 1)
-        Status_Set(!Failed ? tr("%1 analyses finished").arg(Count) : (Failed == 1 ? tr("1 of %1 analyses failed").arg(Count) : tr("%1 of %2 analyses failed").arg(Failed).arg(Count)));
+        Status_Set(Text);
+    if (Count && !Analyses_IsCanceled) // Else the user is there
+        Notify(Text, Failed != 0);
     if (Errors)
         Errors_Show(tr("analyzing"), ErrorText, Hints);
 }
@@ -381,7 +384,9 @@ void GUI_Main::Analysis_Finish(analysis& Analysis)
         Analyses_Count++;
         if (Analyses_Errors != Errors_Before)
             Analyses_Failed++;
-        Status_Set(tr("%1: %2").arg(Package.Name(), Package.Status), Package.Id);
+        Analyses_Text = tr("%1: %2").arg(Package.Name(), Package.Status);
+        Analyses_IsCanceled = Analysis.IsCanceled;
+        Status_Set(Analyses_Text, Package.Id);
     }
     else if (Status_Package == Package.Id)
     {

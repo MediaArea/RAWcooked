@@ -228,7 +228,7 @@ void GUI_Main::Menu_Create()
 
     Menu_File_Quit = new QAction(tr("&Quit"), this);
     Menu_File_Quit->setShortcut(QKeySequence(tr("Ctrl+Q")));
-    Menu_File_Quit->setStatusTip(tr("Quit the application"));
+    Menu_File_Quit->setStatusTip(tr("Quit the program"));
     Menu_File_Quit->setMenuRole(QAction::QuitRole);
     connect(Menu_File_Quit, &QAction::triggered, this, &GUI_Main::close);
 
@@ -250,19 +250,19 @@ void GUI_Main::Menu_Create()
     connect(Menu_Actions_Encode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Encode);
 
     Menu_Actions_Decode = new QAction(Menu_Icon("Action_Decode.svg"), tr("&Decode"), this);
-    Menu_Actions_Decode->setStatusTip(tr("Restore the original files next to the Matroska file"));
+    Menu_Actions_Decode->setStatusTip(tr("Restore the original files of the selected packages, next to each Matroska file"));
     connect(Menu_Actions_Decode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode);
 
     Menu_Actions_Decode_To = new QAction(tr("Decode &to..."), this);
-    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files in another directory"));
+    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files of the selected packages in another directory"));
     connect(Menu_Actions_Decode_To, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode_To);
 
     Menu_Actions_Check = new QAction(Menu_Icon("Action_Check.svg"), tr("&Check"), this);
-    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska file can be decoded to the original files"));
+    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska files of the selected packages can be decoded to the original files"));
     connect(Menu_Actions_Check, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check);
 
     Menu_Actions_Check_Originals = new QAction(tr("Check against the &original files..."), this);
-    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska file decodes to the original files: choose the directory which holds their directory"));
+    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska files of the selected packages decode to the original files: choose the directory which holds their directory"));
     connect(Menu_Actions_Check_Originals, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check_Originals);
 
     Menu_Actions_Analyze = new QAction(tr("&Analyze again"), this);
@@ -271,7 +271,7 @@ void GUI_Main::Menu_Create()
     connect(Menu_Actions_Analyze, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Analyze);
 
     Menu_Actions_Command = new QAction(tr("&Show the FFmpeg command..."), this);
-    Menu_Actions_Command->setStatusTip(tr("FFmpeg command which would be used for the encoding (--display-command)"));
+    Menu_Actions_Command->setStatusTip(tr("FFmpeg command which would be used for the encoding of the selected package (--display-command)"));
     connect(Menu_Actions_Command, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Command);
 
     Menu_Actions_Queue_Pause = new QAction(tr("&Pause the queue"), this);
@@ -290,7 +290,7 @@ void GUI_Main::Menu_Create()
     After_Texts[After_Max] =
     {
         { QT_TR_NOOP("Do &nothing"), QT_TR_NOOP("The window stays open when the queue has finished") },
-        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the application when the queue has finished, with a delay for refusing it. For this time only") },
+        { QT_TR_NOOP("&Quit"), QT_TR_NOOP("Quit the program when the queue has finished, with a delay for refusing it. For this time only") },
         { QT_TR_NOOP("&Sleep"), QT_TR_NOOP("Put the computer to sleep when the queue has finished, with a delay for refusing it. For this time only") },
         { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the queue has finished, with a delay for refusing it. For this time only") },
     };
@@ -404,8 +404,8 @@ void GUI_Main::Menu_Create()
     Menu_Options_License->setMenuRole(QAction::NoRole);
     connect(Menu_Options_License, &QAction::triggered, this, &GUI_Main::OnMenu_Options_License);
 
-    // Options of the preferences which are often changed for a package: here they are for this instance of the program only, nothing is saved
-    Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this instance only)"), this);
+    // Options of the preferences which are often changed for a package: here they are for this session only, nothing is saved
+    Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this session only)"), this);
     Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
     const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
@@ -737,6 +737,8 @@ void GUI_Main::OnMenu_Reports(int Report)
     const std::vector<size_t> List = Report == operation::Report_FrameMd5 ? Selection_Encode() : Selection(gui_package::Kind_Uncompressed); // FFmpeg computes the checksums: it must be able to read the package
     if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
         return; // A report is about the files of a package
+    if (Report == operation::Report_Rules && !Options.RuleSets())
+        return; // The library would take all the rule sets
     const gui_package Package = Packages[List.front()]; // The results of other operations may come while the name is asked
 
     //User interaction: the modified metadata is not in the files, then the file to write (by default next to the package, with the name the library gives it)
@@ -746,8 +748,8 @@ void GUI_Main::OnMenu_Reports(int Report)
     switch (Report)
     {
         case operation::Report_Rules         : Title = tr("RAWcooked - Rule violations report"); Extension = QStringLiteral(".rules.csv"); break;
-        case operation::Report_Checksum      : Title = tr("RAWcooked - Image data checksums (CRC-32C)"); break;
-        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums by FFmpeg"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
+        case operation::Report_Checksum      : Title = tr("RAWcooked - Image data checksums report (CRC-32C)"); break;
+        case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums report by FFmpeg (framemd5)"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
         case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
         case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
         default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
@@ -762,25 +764,25 @@ void GUI_Main::OnMenu_Reports(int Report)
         Proposed = QFileInfo(Proposed).dir().filePath(GUI_Job::ChecksumReport_DefaultName()); // Name of embARC, in the same directory
     else
         Proposed += Extension;
-    QString FileName = QFileDialog::getSaveFileName(this, Title, Proposed, Filter);
-    if (FileName.isEmpty() || IsBusy())
-        return;
-    FileName = QDir::toNativeSeparators(FileName);
-    const size_t Pos = Package_Find(Package.Id);
-    if (Pos >= Packages.size())
-        return;
 
-    // The user accepted that a file having this name is replaced: it is when the report starts
-    const QString Refused = Report_Refused(Package, FileName);
-    if (!Refused.isEmpty())
+    // It is shown again while the name can not be used. The user accepted that a file having this name is replaced: it is when the report starts
+    QString FileName;
+    size_t Pos;
+    for (;;)
     {
+        FileName = QFileDialog::getSaveFileName(this, Title, Proposed, Filter);
+        if (FileName.isEmpty() || IsBusy() || Close_Requested)
+            return;
+        FileName = QDir::toNativeSeparators(FileName);
+        Pos = Package_Find(Package.Id);
+        if (Pos >= Packages.size())
+            return;
+        QString Refused = Report_Refused(Package, FileName);
+        if (Refused.isEmpty() && QFileInfo::exists(FileName) && !QFile(FileName).open(QIODevice::ReadWrite))
+            Refused = tr("The file %1 can not be replaced.").arg(FileName);
+        if (Refused.isEmpty())
+            break;
         Message_Ask(QMessageBox::Warning, Refused, QString(), QMessageBox::Ok, QMessageBox::Ok);
-        return;
-    }
-    if (QFileInfo::exists(FileName) && !QFile(FileName).open(QIODevice::ReadWrite))
-    {
-        Message_Ask(QMessageBox::Warning, tr("The file %1 can not be replaced.").arg(FileName), QString(), QMessageBox::Ok, QMessageBox::Ok);
-        return;
     }
 
     //Running
@@ -1081,7 +1083,7 @@ bool GUI_Main::Encode_Outputs(operation::kind Kind, std::vector<operation>& List
         {
             // The encoder would refuse it, with messages of its own
             Refused = tr("The output file already exists.");
-            Refused_Why = tr("It is not replaced because the preference Questions is Always no (-n).");
+            Refused_Why = tr("It is not replaced because the preference %1 is Always no (-n).").arg(GUI_Options::Where(QStringLiteral("Prompts")));
         }
         if (Refused.isEmpty())
             return true;
@@ -1090,11 +1092,11 @@ bool GUI_Main::Encode_Outputs(operation::kind Kind, std::vector<operation>& List
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Main::FrameMd5_Output(const QStringList& Inputs) const
+QString GUI_Main::FrameMd5_Output(const QStringList& Inputs, const QStringList& Arguments) const
 {
-    if (!Options.FrameMd5_IsSet())
+    if (!GUI_Options::FrameMd5_IsSet(Arguments))
         return QString();
-    QString FileName = Options.FrameMd5_FileName();
+    QString FileName = GUI_Options::FrameMd5_FileName(Arguments);
     if (FileName.isEmpty())
     {
         // As the library names it: after the first input
@@ -1110,13 +1112,14 @@ QString GUI_Main::FrameMd5_Output(const QStringList& Inputs) const
 bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo)
 {
     // The encoder replaces its outputs without asking: the user accepted the Matroska file, not this file
-    if (!Options.FrameMd5_IsSet())
+    const QStringList Arguments = Options.Arguments(Operation_Encode);
+    if (!GUI_Options::FrameMd5_IsSet(Arguments))
         return true;
-    const QString Name = Options.FrameMd5_FileName();
+    const QString Name = GUI_Options::FrameMd5_FileName(Arguments);
     QStringList Existing;
     for (const operation& Operation : List)
     {
-        const QString FileName = FrameMd5_Output(Packages[Operation.Package].Inputs);
+        const QString FileName = FrameMd5_Output(Packages[Operation.Package].Inputs, Arguments);
         if (QFileInfo::exists(FileName) && !Existing.contains(FileName))
             Existing += FileName;
     }
@@ -1127,7 +1130,7 @@ bool GUI_Main::Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYe
                                               : tr("%1 framemd5 files already exist, e.g. %2.").arg(Existing.size()).arg(Existing.first());
     if (AlwaysNo)
     {
-        Message_Ask(QMessageBox::Warning, Text, Existing.size() == 1 ? tr("It is not replaced because the preference Questions is Always no (-n).") : tr("They are not replaced because the preference Questions is Always no (-n)."), QMessageBox::Ok, QMessageBox::Ok);
+        Message_Ask(QMessageBox::Warning, Text, (Existing.size() == 1 ? tr("It is not replaced because the preference %1 is Always no (-n).") : tr("They are not replaced because the preference %1 is Always no (-n).")).arg(GUI_Options::Where(QStringLiteral("Prompts"))), QMessageBox::Ok, QMessageBox::Ok);
         return false;
     }
     QString Informative = Existing.size() == 1 ? tr("The encoding replaces it.") : tr("The encodings replace them.");
@@ -1416,13 +1419,20 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
         Item->setToolTip(Column_Output, Operation.Output);
 
         // A package whose output file can not have the usual name needs the choice of a name
-        QString Why;
+        QString Why, Why_ToolTip;
         if (Operation.Output.isEmpty())
             Why = tr("Not encoded: no name for the root of a volume, encode it alone to choose one");
-        else if (!Output_Refused(Package, Operation.Output).isEmpty())
-            Why = tr("Not encoded: this name is the one of a file to encode, encode it alone to choose another one");
+        else
+        {
+            const QString Output_Why = Output_Refused(Package, Operation.Output);
+            if (!Output_Why.isEmpty())
+            {
+                Why = tr("Not encoded: %1").arg(Output_Why);
+                Why_ToolTip = Why + QLatin1Char('\n') + tr("Encode it alone to choose another name.");
+            }
+        }
         Item->setText(Column_State, Why);
-        Item->setToolTip(Column_State, Why);
+        Item->setToolTip(Column_State, Why_ToolTip.isEmpty() ? Why : Why_ToolTip);
         Refused.push_back(!Why.isEmpty());
         Exists.push_back(Why.isEmpty() && QFileInfo::exists(Operation.Output));
         if (Exists.back())
@@ -1445,8 +1455,8 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
     }
     else if (Existing)
     {
-        QLabel* NoteLabel = new QLabel(AlwaysYes ? tr("The Matroska files which already exist are replaced because the preference Questions is Always yes (-y).")
-                                                 : tr("The Matroska files which already exist are not replaced because the preference Questions is Always no (-n)."), &Dialog);
+        QLabel* NoteLabel = new QLabel((AlwaysYes ? tr("The Matroska files which already exist are replaced because the preference %1 is Always yes (-y).")
+                                                  : tr("The Matroska files which already exist are not replaced because the preference %1 is Always no (-n).")).arg(GUI_Options::Where(QStringLiteral("Prompts"))), &Dialog);
         NoteLabel->setWordWrap(true);
         Layout->addWidget(NoteLabel);
     }
@@ -1589,7 +1599,7 @@ bool GUI_Main::Remember(const QString& Option, const QString& Value)
 //---------------------------------------------------------------------------
 void GUI_Main::ToolBar_Create()
 {
-    ToolBar = new QToolBar(tr("ToolBar"));
+    ToolBar = new QToolBar(tr("Tool bar"));
     ToolBar->setIconSize(QSize(32, 32));
 
     ToolBar->addAction(Menu_File_Open_Files);

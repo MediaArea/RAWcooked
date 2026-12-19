@@ -73,7 +73,7 @@ public:
     std::vector<gui_package>    Packages;
     GUI_Options                 Options;
     bool                        IsBusy() const { return Job != nullptr; } // An operation is running, the content must not be changed
-    bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package) || IsSaving(Package) || IsAnalyzing(Package); } // Same for a package, also while it is encoded, saved or analyzed
+    bool                        IsBusy(size_t Package) const { return IsBusy() || IsEncoding(Package) || IsSaving(Package) || IsAnalyzing(Package); } // Same for a package, also while it is in the queue, saved or analyzed
     bool                        IsEncoding(size_t Package) const; // The package is encoded, decoded, checked or has a report in the background or waits for it, it must not be changed
     bool                        IsSaving(size_t Package) const; // The modified fields of the package are saved in the background or wait for it, it must not be changed
     bool                        IsAnalyzing(size_t Package) const; // The user asked for another analysis of the package, which runs in the background or waits for it: it must not be changed
@@ -97,7 +97,7 @@ public:
     bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if nothing is done nor queued for the package
     void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id
     void                        Encoding_Resume(quint64 Id);
-    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running operation, a queued one is removed from the queue; a save is canceled without question
+    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running operation, a queued one is removed from the queue; a save and an analysis are canceled without question
     void                        Encoding_Move(quint64 Id, bool IsUp); // Place in the queue of a queued operation
     void                        Encoding_Show(quint64 Id);      // The user points at the progress: a question which waits for an answer about it comes to the front
 
@@ -365,7 +365,6 @@ private:
     QPointer<QMessageBox>       Close_Question; // Question about closing while an operation runs, while it is shown
     void                        Operations_Begin(const QString& Name, const QString& Message); // Names of a new batch, nothing if a batch is running
     void                        Operations_Add(const operation& Operation);
-    void                        Operations_Add(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Same operation for each package
     void                        Operations_Cancel(); // Stops the job, the other operations are dropped
     void                        Operations_End(); // Batch finished: views, messages
     QStringList                 Operation_Arguments(const operation& Operation) const; // As on the command line
@@ -382,7 +381,8 @@ private:
     bool                        Job_Ask_Question(const QString& Text);
     typedef std::vector<std::pair<QMessageBox::StandardButton, QString>> button_texts; // Texts of buttons which say what they do
     QMessageBox::StandardButton Job_Ask(const QString& Text, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts = button_texts()); // While the job waits for the answer, No if the job is canceled
-    bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other closes the dialog (true)
+    QDialog*                    Text_Create(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other accepts the dialog
+    bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Same, shown until it is closed; true if it is by Other
     void                        Errors_Show(const QString& Name, const QString& Text, const QStringList& Hints);
     void                        Command_Show(const QString& Command);
 
@@ -444,7 +444,7 @@ private:
     void                        Encodings_Add(const std::vector<encoding>& List);
     void                        Encodings_Start(); // Next ones of the queue, up to the count of the preferences
     void                        Encoding_Start(encoding& Encoding); // Its process
-    bool                        Encoding_IsBlocked(const encoding& Encoding) const; // It would write in the directory of a running one
+    bool                        Encoding_IsBlocked(const encoding& Encoding) const; // It would write in the directory of a running one, or use the same reversibility data file
     static void                 Encoding_Files_Set(encoding& Encoding, const QStringList& Files); // Files given to the library, empty for the inputs of the package
     void                        Encodings_CancelAll(); // Queue emptied, running operations canceled
     void                        Encoding_Removed(const encoding& Encoding); // Canceled before its start: status of its package
@@ -539,15 +539,16 @@ private:
         bool                    IsRestoring = false; // The package is being analyzed, then it is in the queue
         bool                    IsAgain = false; // From the summary: not kept if it can not be started
         quint64                 Number = 0;     // Then gui_summary_item::Number
-        bool                    IsFrameMd5Replaced = false; // Then the framemd5 file exists, the user accepts that it is replaced
+        bool                    IsFrameMd5Replaced = false; // The framemd5 file exists, the user accepts that it is replaced
     };
     std::vector<queue_item>     Queue_Kept;     // For the next start, not in Encodings
     QByteArray                  Queue_Saved;    // Content of the file
     std::unique_ptr<QLockFile>  Queue_Lock;     // The file is the one of a window at a time
     bool                        Queue_Own();    // False if the file is the one of another window
-    void                        Queue_Save();   // After a change of the queue
+    bool                        Queue_Save();   // After a change of the queue. False if the file can not be written
     QStringList                 Queue_NotRestored; // Names of the ones whose package is already open, e.g. for another kept operation
-    void                        Queue_Keep();   // The operations are kept for the next start even if they are canceled
+    bool                        Queue_Keep(bool IsForced = false); // The operations are kept for the next start even if they are canceled. False if the file can not be written; IsForced: they are kept anyway, the next change of the queue tries again
+    bool                        Queue_Keep_Ask(); // Same, if they can not be the user is asked: false if the user does not want to quit
     static QJsonObject          Queue_Json(const encoding& Encoding, const gui_package& Package);
     static QString              Queue_Kind(const operation& Operation); // As in the file, a kind for each report
     static operation            Queue_Kind(const QJsonObject& Json); // Only its kind
@@ -641,6 +642,8 @@ private:
     size_t                      Analyses_Count = 0; // Analyses the user asked for which ended since there was none, for the messages
     size_t                      Analyses_Failed = 0; // Failed ones among them
     size_t                      Analyses_Errors = 0; // Failed ones, also for the Metadata view
+    QString                     Analyses_Text;  // Result of the last one the user asked for
+    bool                        Analyses_IsCanceled = false; // The user canceled it
     QString                     Analyses_ErrorText;
     QStringList                 Analyses_Hints;
     QTimer*                     Analyses_Timer = nullptr; // Something waits for the end of a question or of the typing of a value
@@ -682,7 +685,7 @@ private:
     bool                        Encode_License(operation::kind Kind, std::vector<operation>& List); // Packages with tracks which are not in the license are not encoded, false if none is left or the user cancels
     bool                        Encode_Outputs(operation::kind Kind, std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // Output files, false if the user cancels
     bool                        Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // Confirmation of the encoding of several packages, with their output files; false if the user cancels
-    QString                     FrameMd5_Output(const QStringList& Inputs) const; // framemd5 file an encoding of these files writes, empty if none
+    QString                     FrameMd5_Output(const QStringList& Inputs, const QStringList& Arguments) const; // framemd5 file an encoding of these files with these arguments writes, empty if none
     bool                        Encode_FrameMd5(const std::vector<operation>& List, bool AlwaysYes, bool AlwaysNo); // The framemd5 files which exist may be replaced, false if not
     bool                        Encode_Checks(operation::kind Kind, std::vector<operation>& List); // Checks the content needs (full check, padding bits), false if the user cancels
     bool                        Check_IsFull(const operation& Operation) const; // The encoding has the full check of reversibility after it

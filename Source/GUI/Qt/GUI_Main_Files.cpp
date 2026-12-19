@@ -138,7 +138,8 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Pause->setAccessibleName(Pause->toolTip());
     Stop->setEnabled(!View.IsCanceling || View.IsSave); // A canceled save: what it waits for
     Stop->setIcon(style()->standardIcon(View.IsQueued ? QStyle::SP_DialogCancelButton : QStyle::SP_MediaStop));
-    Stop->setToolTip(View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : (!View.IsSave ? GUI_Main_Files::tr("Cancel") : (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))));
+    Stop->setToolTip(View.IsSave ? (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))
+                                 : (View.IsAnalysis ? GUI_Main_Files::tr("Cancel the analysis") : (View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : GUI_Main_Files::tr("Cancel"))));
     Stop->setAccessibleName(Stop->toolTip());
 }
 
@@ -761,11 +762,11 @@ bool GUI_Main_Files::Filter_IsActive() const
 bool GUI_Main_Files::Filter_Match(size_t Pos) const
 {
     const gui_package& Package = Main->Packages[Pos];
-    const bool IsRunning = Main->IsEncoding(Pos) || Main->IsSaving(Pos);
+    const bool IsRunning = Main->IsEncoding(Pos) || Main->IsSaving(Pos) || Main->IsAnalyzing(Pos);
     switch (Filter_State->currentIndex())
     {
         case State_ToEncode     : if (IsRunning || !GUI_Main::IsEncodable(Package) || !Package.Encoded_FileName.isEmpty()) return false; break;
-        case State_Queue        : if (!IsRunning && !Main->IsAnalyzing(Pos)) return false; break;
+        case State_Queue        : if (!IsRunning) return false; break;
         case State_Encoded      : if (IsRunning || Package.Encoded_FileName.isEmpty()) return false; break;
         case State_Errors       : if (!Package.IsError && !Package.IsNotEncodable) return false; break;
         case State_Warnings     : if (!Package.HasWarnings) return false; break;

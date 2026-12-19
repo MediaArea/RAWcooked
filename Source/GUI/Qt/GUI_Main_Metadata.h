@@ -43,7 +43,7 @@ public:
 
     // The track is made visible (expanded, scrolled to)
     void                        Track_Show(size_t Package, size_t Track);
-    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package encoded or saved)
+    bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package in the queue, saved or analyzed)
 
     // Focus in the filter of the fields
     void                        Filter_Show();
@@ -115,6 +115,7 @@ private:
     void                        Help_Color(); // Hint in the grey of the place holders of the theme
     void                        Palette_Changed(); // Colors of a new theme
     void                        showEvent(QShowEvent* Event) override;
+    bool                        eventFilter(QObject* Object, QEvent* Event) override;
 };
 
 #endif

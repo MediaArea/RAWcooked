@@ -108,8 +108,9 @@ static const gui_option Options_List[] =
         "Prompts", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Questions (existing files, warnings)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "Ask: the questions are shown. "
-        "Always yes: yes is answered to all the questions, existing files are replaced. "
-        "Always no: no is answered to all the questions, existing files are not replaced and an operation with a warning is not done."),
+        "Always yes: yes is answered to the questions of an encoding, a decoding or a check, existing files are replaced. "
+        "Always no: no is answered to these questions, existing files are not replaced and an operation with a warning is not done. "
+        "The other questions are always shown: the choices before the start (e.g. padding bits, free disk space), the file of a report, the operations put again in the queue and the saves of metadata."),
         gui_option::Type_Choice,
         QT_TRANSLATE_NOOP("GUI_Options", "Ask") "=|"
         QT_TRANSLATE_NOOP("GUI_Options", "Always yes (-y)") "=-y|"
@@ -148,7 +149,7 @@ static const gui_option Options_List[] =
     {
         "Notifications", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Notifications of the system"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "When another program is used, a notification of the system says that the queue has finished, that an operation failed, "
+        "When another program is used, a notification of the system says that the queue, the saves of metadata or the analyses have finished, that an operation failed, "
         "that the queue is paused because a disk is nearly full or that an operation waits for an answer."),
         gui_option::Type_Bool,
         "|",
@@ -158,7 +159,7 @@ static const gui_option Options_List[] =
         "History", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "History of the operations"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the settings. "
-        "Actions > History shows them."),
+        "Actions > History... shows them."),
         gui_option::Type_Bool,
         "|",
         "1", 0, nullptr, // Not an option of the library
@@ -210,7 +211,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "All checks or Fewest checks sets the options below, down to the hash of the Matroska file, as the preset has them. "
         "Each of them can then be changed: the options are used as they are shown. "
-        "With a preset the hash of the Matroska file is always computed, and with All checks the question about missing files is not available."),
+        "Both presets compute the hash of the Matroska file, except if its option is then unchecked. With All checks the question about missing files is not available."),
         gui_option::Type_Choice,
         QT_TRANSLATE_NOOP("GUI_Options", "No preset") "=|"
         QT_TRANSLATE_NOOP("GUI_Options", "All checks (--all)") "=--all|"
@@ -388,7 +389,7 @@ static const gui_option Options_List[] =
     {
         "Context", Group_Encoding, QT_TRANSLATE_NOOP("GUI_Options", "FFV1 context (-context)"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "Context model of the FFV1 format: small or large."),
+        "Context model of the FFV1 format: small or large. The default value is large; with the Vulkan encoder FFmpeg decides."),
         gui_option::Type_Choice,
         QT_TRANSLATE_NOOP("GUI_Options", "Default") "=|"
         QT_TRANSLATE_NOOP("GUI_Options", "0: small") "=-context 0|"
@@ -467,7 +468,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "Arguments given as they are to FFmpeg after the name of the Matroska file, e.g. for another output of FFmpeg. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
-        "The license options and --display-command are not accepted here: see Options > License and Actions > Show the FFmpeg command."),
+        "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,
         "",
         "", 0, Empty_None,
@@ -549,7 +550,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "File in which RAWcooked writes the reversibility data during an encoding, before FFmpeg puts it in the Matroska file; it is then deleted. "
         "By default the name of the Matroska file followed by .rawcooked_reversibility_data, with the process identifier, in the temporary directory of the system. "
-        "The same file is used by all the encodings."),
+        "The same file is used by all the encodings: with it they run one after the other."),
         gui_option::Type_FileSave,
         "--rawcooked-file-name %1",
         "", E, Empty_Name,
@@ -571,7 +572,7 @@ static const gui_option Options_List[] =
         QT_TRANSLATE_NOOP("GUI_Options",
         "Other options of the command line of rawcooked (the tab Options of the help lists them), added as they are after the options of the preferences: they have the priority. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
-        "The license options and --display-command are not accepted here: see Options > License and Actions > Show the FFmpeg command."),
+        "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,
         "",
         "", E | D | C, Empty_None,
@@ -819,7 +820,7 @@ bool GUI_Options::Value_IsValid(const gui_option& Option, const QString& Value, 
                 if (Argument.startsWith(QLatin1String("--")) && (Argument.contains(QLatin1String("license")) || Argument.contains(QLatin1String("licence"))))
                 {
                     if (Why)
-                        *Why = tr("The license options are not accepted here: the license has its own dialog (Options > License).");
+                        *Why = tr("The license options are not accepted here: the license has its own dialog (Options > License...).");
                     return false;
                 }
 
@@ -827,7 +828,7 @@ bool GUI_Options::Value_IsValid(const gui_option& Option, const QString& Value, 
                 if (Argument == QLatin1String("--display-command") || Argument == QLatin1String("-d"))
                 {
                     if (Why)
-                        *Why = tr("%1 is not accepted here: the FFmpeg command has its own menu item (Actions > Show the FFmpeg command).").arg(Argument);
+                        *Why = tr("%1 is not accepted here: the FFmpeg command has its own menu item (Actions > Show the FFmpeg command...).").arg(Argument);
                     return false;
                 }
             }
@@ -1163,15 +1164,15 @@ bool GUI_Options::CheckPadding_IsSet() const
 }
 
 //---------------------------------------------------------------------------
-bool GUI_Options::FrameMd5_IsSet() const
+bool GUI_Options::FrameMd5_IsSet(const QStringList& Arguments)
 {
-    return options_requests(Arguments(Operation_Encode)).FrameMd5_IsSet;
+    return options_requests(Arguments).FrameMd5_IsSet;
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Options::FrameMd5_FileName() const
+QString GUI_Options::FrameMd5_FileName(const QStringList& Arguments)
 {
-    return options_requests(Arguments(Operation_Encode)).FrameMd5_FileName;
+    return options_requests(Arguments).FrameMd5_FileName;
 }
 
 //---------------------------------------------------------------------------

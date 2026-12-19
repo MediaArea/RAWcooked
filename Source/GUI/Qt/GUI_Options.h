@@ -96,7 +96,7 @@ public:
     // Values
     QString                     Value(const QString& Name, bool WithTemporary = true) const; // If not set: the value the preset gives, else the default value. WithTemporary: the temporary value if there is one, else the one of the preferences
     void                        Value_Set(const QString& Name, const QString& Value); // Value of the preferences, a temporary value of the option is forgotten
-    void                        Value_Temporary_Set(const QString& Name, const QString& Value); // Value for this instance of the program only, never saved
+    void                        Value_Temporary_Set(const QString& Name, const QString& Value); // Value for this session only, never saved
     bool                        Save(); // False if the settings can not be written
     static QString              Settings_FileName();
     static QString              Templates_Directory(); // Directory of the templates of edits, next to the settings file; it exists once a template is saved
@@ -110,8 +110,8 @@ public:
     bool                        Check_IsFull() const;           // Full check after the encoding
     static bool                 Check_IsFull(const QStringList& Arguments); // Same, with the arguments of an encoding
     bool                        CheckPadding_IsSet() const;     // Padding bits checked in all the files or not checked, else the library decides from the first file
-    bool                        FrameMd5_IsSet() const;         // A framemd5 file is written
-    QString                     FrameMd5_FileName() const;      // Empty: name of the first input followed by .framemd5
+    static bool                 FrameMd5_IsSet(const QStringList& Arguments); // Same for a framemd5 file which is written
+    static QString              FrameMd5_FileName(const QStringList& Arguments); // Empty: name of the first input followed by .framemd5
     QString                     Log_FileName() const;           // Also the one of a decoding and of a check; empty: no log file
 
     // Not stored in the settings
@@ -124,7 +124,7 @@ public:
 
 private:
     QMap<QString, QString>      Values;         // Only the values which are set
-    QMap<QString, QString>      Values_Temporary; // Values for this instance of the program only, used instead of the ones of the preferences
+    QMap<QString, QString>      Values_Temporary; // Values for this session only, used instead of the ones of the preferences
     static const gui_option*    Find(const QString& Name); // nullptr if unknown
     void                        Load();
 };

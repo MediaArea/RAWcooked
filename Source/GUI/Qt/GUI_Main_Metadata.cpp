@@ -35,6 +35,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QValidator>
+#include <algorithm>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -1082,14 +1083,17 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     Filter = new QLineEdit(this);
     Filter->setPlaceholderText(tr("Filter fields"));
     Filter->setClearButtonEnabled(true);
+    Filter->setAcceptDrops(false); // The files dropped there are opened too
+    Filter->installEventFilter(this);
     Filter->setMaximumWidth(320);
     Filter->setToolTip(tr("Only the fields having this text in their name or in their value are shown"));
     connect(Filter, &QLineEdit::textChanged, this, [this]()
     {
         Filter_Apply();
     });
+    connect(Filter, &QLineEdit::returnPressed, this, [this]() { Tree->setFocus(); });
     Violations = new QCheckBox(tr("Violations only"), this);
-    Violations->setToolTip(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in Options > Preferences > Rules)"));
+    Violations->setToolTip(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in Options > Preferences... > Rules)"));
     connect(Violations, &QCheckBox::toggled, this, [this]()
     {
         Filter_Apply();
@@ -1169,6 +1173,20 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     connect(this, &GUI_Main_Metadata::Modified, this, &GUI_Main_Metadata::Help_Update); // Modified fields change what the hint says about the reading of all the files
 
     Filter_Apply(); // Text of the empty view
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main_Metadata::eventFilter(QObject* Object, QEvent* Event)
+{
+    // Escape in the text of the filter: back to all the fields, as in the Files view
+    if (Object == Filter && Event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Escape)
+    {
+        Filter->clear();
+        Violations->setChecked(false);
+        Tree->setFocus();
+        return true;
+    }
+    return QWidget::eventFilter(Object, Event);
 }
 
 //***************************************************************************
@@ -1351,7 +1369,7 @@ void GUI_Main_Metadata::Help_Update()
             IsPartial |= Track.IsMetadataPartial;
         if (Package.Kind != gui_package::Kind_Uncompressed || !IsPartial)
             continue;
-        if (Package.IsModified())
+        if (Package.IsModified() && !Main->IsDiscarded(i)) // Else the user accepted to lose them: the files are being read
         {
             Text = tr("First and last files only: the other files are read after the save of the modified values");
             break;
@@ -1369,9 +1387,16 @@ void GUI_Main_Metadata::Help_Update()
             Text = tr("First and last files only for the moment, the other files are being read");
         }
     }
-    Help->setToolTip(Text); // It may not have the place for the whole text
     if (Text.isEmpty() && HasEditable)
-        Text = tr("Double-click a value to edit it");
+    {
+        bool CanEdit = false;
+        for (size_t i = 0; i < Main->Packages.size() && !CanEdit; i++)
+            if (!Main->IsEncoding(i) && !Main->IsSaving(i) && !Main->IsAnalyzing(i))
+                for (const gui_track& Track : Main->Packages[i].Tracks)
+                    CanEdit = CanEdit || std::any_of(Track.Fields.begin(), Track.Fields.end(), [](const gui_field& Field) { return Field.IsEditable; });
+        Text = CanEdit ? tr("Double-click a value to edit it") : tr("In the queue, or being saved or analyzed: the values can not be edited now");
+    }
+    Help->setToolTip(Text); // It may not have the place for the whole text
     Help->setText(Text); // Not hidden: it keeps the filter at the left
 }
 
@@ -1406,7 +1431,7 @@ void GUI_Main_Metadata::Track_Show(size_t Package, size_t Track)
 //---------------------------------------------------------------------------
 bool GUI_Main_Metadata::IsBusy(const QTreeWidgetItem* Item) const
 {
-    // The package of the item may be encoded or saved in the background
+    // The package of the item may be in the queue, saved or analyzed in the background
     Item = Item_Track_Get(Item);
     if (!Item)
         return Main->IsBusy();
@@ -1671,26 +1696,26 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     QAction* FromFileName = nullptr;
     if (Field && Field->IsEditable)
     {
-        Edit = Menu.addAction(tr("Edit value"));
+        Edit = Menu.addAction(tr("&Edit value"));
         Edit->setEnabled(CanChange);
     }
     if (Field && Field->IsEditable && Field->Type == gui_field::Type_Text && Field->Name == QLatin1String("Image filename"))
     {
         // The field which has the name of its file: each file gets its own name
-        FromFileName = Menu.addAction(tr("Set from file name"));
+        FromFileName = Menu.addAction(tr("Set from &file name"));
         FromFileName->setEnabled(CanChange);
     }
     if (Field && Field->IsModified)
     {
-        Revert = Menu.addAction(tr("Revert this field"));
+        Revert = Menu.addAction(tr("&Revert this field"));
         Revert->setEnabled(CanChange);
     }
-    QAction* Revert_All = Menu.addAction(tr("Revert all fields of this track"));
+    QAction* Revert_All = Menu.addAction(tr("Revert &all fields of this track"));
     Revert_All->setEnabled(CanChange && Track->IsModified());
     if (Field)
     {
         Menu.addSeparator();
-        Copy = Menu.addAction(tr("Copy value"));
+        Copy = Menu.addAction(tr("&Copy value"));
     }
 
     const size_t Generation_Before = Generation;
@@ -1747,7 +1772,7 @@ void GUI_Main_Metadata::Templates_Menu()
     const QTreeWidgetItem* Item = Templates_Track();
     const gui_track* Track = Track_Get(Item);
     const bool CanChange = !Main->IsBusy();
-    const bool CanEdit = Track && !IsBusy(Item); // Not the fields of a package being encoded or saved
+    const bool CanEdit = Track && !IsBusy(Item); // Not the fields of a package in the queue, saved or analyzed
     const QString Title = Item ? Item->data(Column_Field, Role_Title).toString() : QString();
     const QString NoTrack = tr("No track is shown: open files first");
     const QStringList Names = GUI_Templates::List();
@@ -1755,7 +1780,7 @@ void GUI_Main_Metadata::Templates_Menu()
     {
         QAction* Action = Menu->addAction(QString(Name).replace(QLatin1Char('&'), QLatin1String("&&")));
         Action->setEnabled(CanEdit);
-        Action->setToolTip(!Track ? NoTrack : (CanEdit || !CanChange ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : tr("%1 is being encoded or saved: its fields can not be modified now").arg(Title)));
+        Action->setToolTip(!Track ? NoTrack : (CanEdit || !CanChange ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : tr("The package of %1 is in the queue, or it is being saved or analyzed: its fields can not be modified now").arg(Title)));
         connect(Action, &QAction::triggered, this, [this, Name]() { Template_Apply(Name); });
     }
     if (Names.isEmpty())
