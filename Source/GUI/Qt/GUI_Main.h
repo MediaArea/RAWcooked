@@ -13,6 +13,7 @@
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_Package.h"
 #include "GUI/Qt/GUI_Options.h"
+#include "GUI/Qt/GUI_Space.h"
 #include "GUI/Qt/GUI_Summary.h"
 #include <QMainWindow>
 #include <QMenu>
@@ -400,6 +401,12 @@ private:
         QString                 ErrorText;
         QStringList             Hints;
         QStringList             Directories;    // As Path_Key() names them. Decode: where files are written. Check: where the original files are read. Encode: the ones of the files to encode, and their parents
+        QString                 Space_Path;     // Encode, Decode: directory of what is written
+        QString                 Space_Root;     // Its disk (gui_volume::Root), empty if unknown
+        quint64                 Space_Need = 0; // Maximum size of what is written, in bytes, 0 if unknown
+        bool                    Space_IsMinimum = false; // Space_Need is a minimum (decoded size not known)
+        bool                    Space_IsPaused = false; // Paused because a disk is nearly full
+        bool                    Space_IsResumed = false; // Then resumed alone by the user
     };
     std::vector<encoding>       Encodings;      // Running and queued, in the order of the requests
     QTimer*                     Encodings_Timer = nullptr;
@@ -417,7 +424,7 @@ private:
         QString                 Text() const { return GUI_Summary::Count_Text(Encode, Decode, Check); } // e.g. 3 encodings
     };
     std::vector<operation>      Compressed_Operations(operation::kind Kind, const std::vector<size_t>& List, const QString& Output = QString()); // Decode or Check of the Matroska files of each package, without the files being written
-    void                        Encodings_Add(const std::vector<operation>& List);
+    void                        Encodings_Add(const std::vector<operation>& List); // The user is asked if a disk may not have enough space
     void                        Encodings_Add(const std::vector<encoding>& List);
     void                        Encodings_Start(); // Next ones of the queue, up to the count of the preferences
     void                        Encoding_Start(encoding& Encoding); // Its process
@@ -434,6 +441,29 @@ private:
     QMessageBox*                Worker_Question_Box(const QString& About, const QString& Text, const QString& Warnings_Text);
     bool                        Overwrite_IsLog(const QString& FileName) const; // The log file of the preferences: replaced without question
     void                        Workers_Timer(); // The progress is read while a process runs
+
+    // Free space of the disks: asked before the start, then read while files are written. The queue is paused when a disk is nearly full
+    // and goes on by itself when there is space again (GUI_Main_Queue.cpp)
+    GUI_Space                   Space;
+    QElapsedTimer               Space_Clock;    // Since the last request
+    QHash<QString, qint64>      Space_Free;     // Last known free space of each disk
+    QSet<QString>               Space_Ignored;  // Disks which are nearly full and the user resumed the queue
+    bool                        Space_IsHeld = false;
+    QString                     Space_Root;     // Because of this disk
+    qint64                      Space_Margin = 0; // Free space under which the queue was paused
+    QPointer<QMessageBox>       Space_Box;      // Message about it, the window stays usable
+    bool                        Space_IsToSay = false; // The message is not shown yet, a question is in front of the window
+    typedef QHash<QString, gui_volume> volume_cache; // Disk of each directory, for asking the system once for all the operations
+    void                        Space_Set(encoding& Encoding, volume_cache& Cache) const; // What it writes
+    quint64                     Space_Left(const encoding& Encoding) const; // What it may still write
+    bool                        Space_Ask(const std::vector<encoding>& List, const volume_cache& Cache); // False if there may not be enough space and the user cancels
+    void                        Space_Check();  // While the queue runs
+    void                        Space_Update(const std::vector<gui_volume>& Volumes);
+    qint64                      Space_Enough() const; // Free space from which the paused queue goes on
+    void                        Space_Hold(const gui_volume& Volume, qint64 Margin);
+    void                        Space_Say();    // Message about the pause
+    void                        Space_Release(bool IsResumed); // End of this pause, IsResumed: what it paused is resumed
+    void                        Space_Resume(); // Same, and the queue goes on
 
     // Queue as a whole (GUI_Main_Queue.cpp)
     enum after                                  // What is done when the queue is empty, for this time only
@@ -460,7 +490,7 @@ private:
     double                      Encoding_Part(const encoding& Encoding) const; // Done part of an operation, from 0 to 1
     void                        Queue_Tick();   // Updates the times
     void                        Queue_Update(); // Updates the progress of the whole queue: status bar, title, system
-    bool                        Queue_IsPaused() const; // Nothing works
+    bool                        Queue_IsPaused() const; // Nothing works, or a disk is nearly full
     void                        Queue_Pause(bool IsPaused);
     void                        Queue_End(bool IsCanceled); // The queue is empty. IsCanceled: the user canceled the last one, what was asked for the end of the queue is not done
     void                        Queue_End_Show(); // Summary or errors, then what was asked for the end of the queue, when it can be

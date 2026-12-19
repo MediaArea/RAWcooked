@@ -48,6 +48,13 @@ static const int After_Delay = 60;
 // Names listed in a question, the other ones are counted
 static const int Names_Max = 10;
 
+//---------------------------------------------------------------------------
+// Free space: period of its reading (ms), and free space under which a disk is nearly full, more if it decreases quickly (count of periods) up to a maximum
+static const qint64 Space_Period = 1000;
+static const qint64 Space_Margin_Min = (qint64)1 << 30;
+static const qint64 Space_Margin_Max = (qint64)4 << 30;
+static const qint64 Space_Margin_Periods = 4;
+
 //***************************************************************************
 // Progress of the whole queue
 //***************************************************************************
@@ -246,7 +253,9 @@ void GUI_Main::Queue_Update()
         QStringList Texts;
         Texts << (Count.All() > 1 ? tr("%1 of %2 done, %3%").arg(Ended).arg(Count.Text()).arg(Percent)
                                   : (Count.Encode ? tr("Encoding: %1%") : (Count.Decode ? tr("Decoding: %1%") : tr("Check: %1%"))).arg(Percent));
-        if (IsPaused)
+        if (Space_IsHeld && IsPaused)
+            Texts << tr("paused, %1 is nearly full").arg(QDir::toNativeSeparators(Space_Root));
+        else if (IsPaused)
             Texts << tr("paused");
         else if (Work > 0 && Work_Active >= Left_Active_Min)
         {
@@ -282,6 +291,9 @@ void GUI_Main::Queue_Update()
 //---------------------------------------------------------------------------
 bool GUI_Main::Queue_IsPaused() const
 {
+    if (Space_IsHeld)
+        return true; // Also if the user resumed one operation alone: the other ones can be resumed
+
     // Also if the user paused each running operation
     size_t Running = 0;
     for (const encoding& Encoding : Encodings)
@@ -299,6 +311,9 @@ void GUI_Main::Queue_Pause(bool IsPaused)
 {
     // The waiting operations do not start meanwhile
     Queue_Tick();
+    if (!IsPaused && Space_IsHeld)
+        Space_Ignored.insert(Space_Root); // The user accepts it, until there is enough space
+    Space_Release(!IsPaused); // Now as the user says
     Queue_IsHeld = IsPaused && !Encodings.empty();
     for (encoding& Encoding : Encodings)
         if (Encoding.Worker)
@@ -386,12 +401,285 @@ void GUI_Main::OnMenu_Actions_Queue_After(int Action)
 }
 
 //***************************************************************************
+// Free space of the disks
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Set(encoding& Encoding, volume_cache& Cache) const
+{
+    const operation& Operation = Encoding.Operation;
+    if (Operation.Package >= Packages.size())
+        return;
+    const gui_package& Package = Packages[Operation.Package];
+    switch (Operation.Kind)
+    {
+        case operation::Encode :
+            Encoding.Space_Path = QFileInfo(Operation.Output).absolutePath();
+            Encoding.Space_Need = Package.FileSize(); // The Matroska file is usually smaller
+            break;
+        case operation::Decode :
+            if (!Operation.Output.isEmpty())
+                Encoding.Space_Path = Operation.Output;
+            else if (Operation.Inputs.isEmpty())
+                Encoding.Space_Path = Package.IsDirectory ? Package.Inputs.value(0) : QFileInfo(Package.Inputs.value(0)).absolutePath();
+            else
+                Encoding.Space_Path = QFileInfo(Operation.Inputs.front()).absolutePath();
+            for (const gui_compressed& Compressed : Package.Compressed)
+            {
+                if (!Compressed.HasReversibilityData)
+                    continue;
+                Encoding.Space_Need += Compressed.DecodedSize ? Compressed.DecodedSize : Compressed.FileSize;
+                if (!Compressed.DecodedSize)
+                    Encoding.Space_IsMinimum = true; // The decoded files are bigger
+            }
+            break;
+        default :
+            return; // Nothing is written
+    }
+    auto Volume = Cache.find(Encoding.Space_Path);
+    if (Volume == Cache.end())
+        Volume = Cache.insert(Encoding.Space_Path, GUI_Space::Volume(Encoding.Space_Path));
+    Encoding.Space_Root = Volume.value().Root;
+}
+
+//---------------------------------------------------------------------------
+quint64 GUI_Main::Space_Left(const encoding& Encoding) const
+{
+    if (!Encoding.Worker)
+        return Encoding.Space_Need;
+    const GUI_Job::phase Phase = Encoding_Phase(Encoding);
+    if (Phase == GUI_Job::Phase_Files)
+        return Encoding.Space_Need;
+    if (Encoding.Operation.Kind == operation::Encode && Phase == GUI_Job::Phase_Check)
+        return 0; // The file is complete
+    return (quint64)((double)Encoding.Space_Need * (1 - qMax(Encoding_Phase_Part(Encoding), 0.)));
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main::Space_Ask(const std::vector<encoding>& List, const volume_cache& Cache)
+{
+    // Each disk once, with what the queue still writes on it
+    QStringList Roots, Lines;
+    bool HasEncode = false, HasDecode = false;
+    for (const encoding& Item : List)
+    {
+        if (Item.Space_Root.isEmpty() || Roots.contains(Item.Space_Root))
+            continue;
+        Roots << Item.Space_Root;
+        qint64 Free = Cache.value(Item.Space_Path).Free;
+        if (Free < 0)
+            continue; // Not known
+        quint64 Needed = 0, Queued = 0;
+        bool IsMinimum = false, IsEncode = false, IsDecode = false;
+        for (const encoding& Encoding : List)
+        {
+            if (Encoding.Space_Root != Item.Space_Root)
+                continue;
+            Needed += Encoding.Space_Need;
+            IsMinimum = IsMinimum || Encoding.Space_IsMinimum;
+            if (Encoding.Operation.Kind == operation::Encode)
+            {
+                IsEncode = true;
+                Free += QFileInfo(Encoding.Operation.Output).size(); // Replaced, 0 if it does not exist
+            }
+            else
+                IsDecode = true;
+        }
+        for (const encoding& Encoding : Encodings)
+            if (Encoding.Space_Root == Item.Space_Root)
+            {
+                Queued += Space_Left(Encoding);
+                IsMinimum = IsMinimum || Encoding.Space_IsMinimum;
+            }
+        if (Needed + Queued <= (quint64)Free)
+            continue;
+        HasEncode = HasEncode || IsEncode;
+        HasDecode = HasDecode || IsDecode;
+        QString Line = (IsMinimum ? tr("%1: %2 free, at least %3 needed") : tr("%1: %2 free, up to %3 needed")).arg(QDir::toNativeSeparators(Item.Space_Root), GUI_Summary::Size_Text((quint64)Free), GUI_Summary::Size_Text(Needed + Queued));
+        if (Queued)
+            Line += tr(" (%1 for what is already in the queue)").arg(GUI_Summary::Size_Text(Queued));
+        Lines << Line;
+    }
+    if (Lines.isEmpty())
+        return true;
+
+    if (HasEncode)
+        Lines << tr("A Matroska file is usually smaller than the original files.");
+    if (HasDecode)
+        Lines << tr("The files which are already decoded are counted too.");
+    Lines << tr("If a disk is nearly full the queue is paused, it goes on by itself when there is space again.");
+    return Message_Ask(QMessageBox::Warning, tr("There may not be enough free space."), Lines.join(QLatin1Char('\n')),
+                       QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel,
+                       { { QMessageBox::Ok, tr("C&ontinue anyway") } }) == QMessageBox::Ok;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Check()
+{
+    Space_Update(Space.Take());
+    Space_Say();
+    if (Space_Clock.isValid() && Space_Clock.elapsed() < Space_Period)
+        return;
+
+    // The disks on which something is written now, and the one which must have more free space
+    QStringList Roots;
+    for (const encoding& Encoding : Encodings)
+        if (!Encoding.Space_Root.isEmpty() && !Roots.contains(Encoding.Space_Root) && ((Space_IsHeld && Encoding.Space_Root == Space_Root) || (Encoding.Worker && !(Space_IsHeld && Encoding.Worker->IsPaused()))))
+        {
+            Roots << Encoding.Space_Root;
+            Space.Ask(Encoding.Space_Root, Encoding.Space_Path);
+        }
+    if (Space_IsHeld && !Roots.contains(Space_Root))
+    {
+        Space_Resume(); // What needed this disk was canceled
+        return;
+    }
+    for (auto Free = Space_Free.begin(); Free != Space_Free.end();) // An old value says nothing about the speed
+    {
+        if (Roots.contains(Free.key()))
+            ++Free;
+        else
+            Free = Space_Free.erase(Free);
+    }
+    Space_Clock.start();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Update(const std::vector<gui_volume>& Volumes)
+{
+    for (const gui_volume& Volume : Volumes)
+    {
+        if (Volume.Free < 0)
+            continue;
+        if (Space_IsHeld && Volume.Root == Space_Root)
+        {
+            if (Volume.Free < Space_Enough())
+                continue;
+            Space_Resume();
+            Status_Set(tr("There is free space again on %1: the queue goes on").arg(QDir::toNativeSeparators(Volume.Root)));
+            return;
+        }
+
+        // What is written before the next reading must fit
+        const qint64 Written = Space_Free.value(Volume.Root, Volume.Free) - Volume.Free;
+        const qint64 Margin = qBound(Space_Margin_Min, Written * Space_Margin_Periods, Space_Margin_Max);
+        Space_Free.insert(Volume.Root, Volume.Free);
+        quint64 Left = 0;
+        bool IsUnknown = false;
+        for (const encoding& Encoding : Encodings)
+            if (Encoding.Space_Root == Volume.Root && Encoding.Worker && !Encoding.Worker->IsPaused() && !Encoding.Worker->IsCanceled())
+            {
+                Left += Space_Left(Encoding);
+                IsUnknown = IsUnknown || Encoding.Space_IsMinimum || !Encoding.Space_Need;
+            }
+        if (!IsUnknown && !Left)
+            continue; // Nothing is written
+        const bool IsEnough = !IsUnknown && Left <= (quint64)Volume.Free;
+        if (IsEnough || Volume.Free >= 2 * Space_Margin_Max) // Whatever the margin is at the next readings
+            Space_Ignored.remove(Volume.Root);
+        if (IsEnough || Volume.Free >= Margin || Space_Ignored.contains(Volume.Root))
+            continue;
+        Space_Hold(Volume, Margin);
+        return;
+    }
+}
+
+//---------------------------------------------------------------------------
+qint64 GUI_Main::Space_Enough() const
+{
+    // Well above the margin, for not being paused again at once, or enough for all the queue
+    const qint64 Enough = 2 * Space_Margin;
+    quint64 Left = 0;
+    for (const encoding& Encoding : Encodings)
+        if (Encoding.Space_Root == Space_Root)
+        {
+            if (Encoding.Space_IsMinimum || !Encoding.Space_Need)
+                return Enough; // Not known
+            Left += Space_Left(Encoding);
+        }
+    return Left < (quint64)Enough ? (qint64)Left : Enough;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Hold(const gui_volume& Volume, qint64 Margin)
+{
+    // As a pause by the user, but what the user paused before stays paused at the end
+    Queue_Tick();
+    Space_IsHeld = true;
+    Space_Root = Volume.Root;
+    Space_Margin = Margin;
+    Queue_IsHeld = true;
+    for (encoding& Encoding : Encodings)
+        if (Encoding.Worker && !Encoding.Worker->IsPaused())
+        {
+            Encoding.Worker->Pause();
+            Encoding.Space_IsPaused = true;
+            Encoding.Space_IsResumed = false; // It was for another disk
+        }
+    Encodings_Start(); // Nothing starts, the views are updated
+    Menu_Update();
+
+    Status_Set(tr("The queue is paused: %1 is nearly full").arg(QDir::toNativeSeparators(Volume.Root)));
+    Space_IsToSay = true;
+    Space_Say();
+    QApplication::alert(this);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Say()
+{
+    if (!Space_IsToSay || QApplication::activeModalWidget())
+        return; // Behind a question it could not be closed
+    Space_IsToSay = false;
+    const QString Name = QDir::toNativeSeparators(Space_Root);
+    delete Space_Box;
+    Space_Box = Message_Create(this, QMessageBox::Warning, tr("%1 is nearly full: the queue is paused.").arg(Name), QMessageBox::Ok, QMessageBox::Ok, {});
+    Space_Box->setInformativeText(tr("%1 free. The queue goes on by itself when %2 are free. Actions > Resume the queue makes it go on anyway.").arg(GUI_Summary::Size_Text((quint64)Space_Free.value(Space_Root)), GUI_Summary::Size_Text((quint64)Space_Enough())));
+    Space_Box->setAttribute(Qt::WA_DeleteOnClose);
+    Space_Box->setWindowModality(Qt::NonModal); // Nobody may be there, and the window stays usable
+    Space_Box->show();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Release(bool IsResumed)
+{
+    if (!Space_IsHeld)
+        return;
+    Space_IsHeld = false;
+    Space_IsToSay = false;
+    if (Space_Box)
+        Space_Box->deleteLater();
+    Space_Box = nullptr;
+    Queue_IsHeld = false;
+    for (encoding& Encoding : Encodings)
+    {
+        if (IsResumed && Encoding.Space_IsPaused && Encoding.Worker)
+            Encoding.Worker->Resume();
+        Encoding.Space_IsPaused = false;
+        Encoding.Space_IsResumed = false;
+    }
+    Workers_Timer();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Space_Resume()
+{
+    Space_Release(true);
+    Encodings_Start();
+    Menu_Update();
+}
+
+//***************************************************************************
 // End of the queue
 //***************************************************************************
 
 //---------------------------------------------------------------------------
 void GUI_Main::Queue_End(bool IsCanceled)
 {
+    Space_Release(false);
+    Space_Ignored.clear();
+    Space_Free.clear();
+    Space.Clear();
     Queue_IsHeld = false;
     if (IsCanceled && After != After_Nothing)
     {
@@ -940,6 +1228,7 @@ void GUI_Main::Queue_Restored()
 {
     // The packages are analyzed
     std::vector<encoding> List;
+    volume_cache Volumes;
     QStringList Failed = Queue_NotRestored, NotLicensed;
     Queue_NotRestored.clear();
     for (queue_item& Item : Queue_Kept)
@@ -980,10 +1269,18 @@ void GUI_Main::Queue_Restored()
             Encoding.Arguments.removeAll(QStringLiteral("-n")); // What the interrupted encoding left is replaced, the user accepted it
         if (!Options.LicenseKey.isEmpty())
             Encoding.Arguments = QStringList { QStringLiteral("--license"), Options.LicenseKey } + Encoding.Arguments;
+        Space_Set(Encoding, Volumes);
         List.push_back(Encoding);
     }
     if (!List.empty())
+    {
+        if (!Space_Ask(List, Volumes))
+        {
+            Status_Set(tr("Not started, the queue is proposed again at the next start"));
+            return;
+        }
         Encodings_Add(List);
+    }
     if (!NotLicensed.isEmpty())
         Status_Set(NotLicensed.size() == 1 ? tr("%1 is not in the license (Options > License), it is not encoded").arg(NotLicensed.front()) : tr("%1 packages are not in the license (Options > License), they are not encoded").arg(NotLicensed.size()));
     else if (!Failed.isEmpty())

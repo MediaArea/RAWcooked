@@ -115,6 +115,7 @@ HEADERS += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.h \
     $$PWD/../../Source/GUI/Qt/GUI_Package.h \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.h \
+    $$PWD/../../Source/GUI/Qt/GUI_Space.h \
     $$PWD/../../Source/GUI/Qt/GUI_Summary.h \
     $$PWD/../../Source/GUI/Qt/GUI_System.h \
     $$PWD/../../Source/GUI/Qt/GUI_Templates.h \
@@ -223,6 +224,7 @@ SOURCES += \
     $$PWD/../../Source/GUI/Qt/GUI_Options.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Package.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Preferences.cpp \
+    $$PWD/../../Source/GUI/Qt/GUI_Space.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Summary.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_System.cpp \
     $$PWD/../../Source/GUI/Qt/GUI_Templates.cpp \

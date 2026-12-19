@@ -77,7 +77,7 @@ void GUI_Main::Workers_Timer()
 {
     const bool IsRunning = std::any_of(Encodings.begin(), Encodings.end(), [](const encoding& Encoding) { return Encoding.Worker != nullptr; })
                         || std::any_of(Saves.begin(), Saves.end(), [](const save& Save) { return Save.Worker != nullptr; });
-    if (!IsRunning)
+    if (!IsRunning && !Space_IsHeld) // Held: the free space is read
         Encodings_Timer->stop();
     else if (!Encodings_Timer->isActive())
         Encodings_Timer->start(Encodings_Period);
@@ -186,6 +186,7 @@ void GUI_Main::Encodings_Add(const std::vector<operation>& List)
 {
     // The arguments come from the preferences as they are now, as the choices made for the encoding
     std::vector<encoding> New;
+    volume_cache Volumes;
     for (const operation& Operation : List)
     {
         if (Operation.Package >= Packages.size() || IsEncoding(Operation.Package))
@@ -195,9 +196,10 @@ void GUI_Main::Encodings_Add(const std::vector<operation>& List)
         Encoding.Id = Packages[Operation.Package].Id;
         Encoding_Files_Set(Encoding, Operation.Inputs);
         Encoding.Arguments = Operation_Arguments(Encoding.Operation);
+        Space_Set(Encoding, Volumes);
         New.push_back(Encoding);
     }
-    if (!New.empty())
+    if (!New.empty() && Space_Ask(New, Volumes))
         Encodings_Add(New);
 }
 
@@ -443,7 +445,11 @@ void GUI_Main::Encoding_Pause(quint64 Id)
 {
     for (encoding& Encoding : Encodings)
         if (Encoding.Id == Id && Encoding.Worker)
+        {
             Encoding.Worker->Pause();
+            Encoding.Space_IsPaused = false;
+            Encoding.Space_IsResumed = false;
+        }
     Queue_Update();
     Files->Encodings_Update();
     Menu_Update();
@@ -454,8 +460,13 @@ void GUI_Main::Encoding_Resume(quint64 Id)
 {
     for (encoding& Encoding : Encodings)
         if (Encoding.Id == Id && Encoding.Worker)
+        {
             Encoding.Worker->Resume();
-    Queue_IsHeld = false; // The waiting ones follow it, as before the pause of all
+            Encoding.Space_IsPaused = false;
+            Encoding.Space_IsResumed = Space_IsHeld;
+        }
+    if (!Space_IsHeld) // Else the other ones still wait for the free space
+        Queue_IsHeld = false; // The waiting ones follow it, as before the pause of all
     Encodings_Start();
     Menu_Update();
 }
@@ -655,6 +666,7 @@ void GUI_Main::OnEncodings_Timer()
             }
         }
     }
+    Space_Check();
     Files->Encodings_Update();
     if (!Encodings.empty())
         Queue_Update();
@@ -801,7 +813,7 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
             Encoding.Log.clear();
             Encoding.Operation.Part++;
             *Next = Encoding;
-            if (!Queue_IsHeld)
+            if (!Queue_IsHeld || Encoding.Space_IsResumed)
                 Encoding_Start(*Next); // It keeps its place among the running ones
         }
         else
