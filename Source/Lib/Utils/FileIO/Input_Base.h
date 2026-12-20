@@ -247,6 +247,7 @@ protected:
 
     // Error message
     void                        Undecodable(error::undecodable::code Code) { Error(error::type::Undecodable, (error::generic::code)Code); }
+    void                        Undecodable(error::undecodable::code Code, const string& Detail) { Error(error::type::Undecodable, (error::generic::code)Code, &Detail); } // Detail listed after the message
     void                        Unsupported(error::unsupported::code Code) { if (!Actions[Action_Encode]) return;  Error(error::type::Unsupported, (error::generic::code)Code); }
     void                        Invalid(error::invalid::code Code) { Error(error::type::Invalid, (error::generic::code)Code); }
 
@@ -264,7 +265,7 @@ protected:
     void                        Hash();
 
     // Errors
-    void                        Error(error::type Type, error::generic::code Code);
+    void                        Error(error::type Type, error::generic::code Code, const string* Detail = nullptr);
     errors*                     Errors = NULL;
 
     // Info
