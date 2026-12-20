@@ -102,7 +102,17 @@ static void Stats_DecoderNotUsed(const ffmpeg_decode_failure& Failure)
 }
 
 //---------------------------------------------------------------------------
-// Speed compared to the duration of the content, else frames per second if the duration of the content is unknown, else duration
+// Duration as HH:MM:SS.mmm
+static string Stats_Duration(double Seconds)
+{
+    auto Milliseconds = (uint64_t)(Seconds * 1000 + 0.5);
+    ostringstream Result;
+    Result << setfill('0') << setw(2) << Milliseconds / 3600000 << ':' << setw(2) << Milliseconds / 60000 % 60 << ':' << setw(2) << Milliseconds / 1000 % 60 << '.' << setw(3) << Milliseconds % 1000;
+    return Result.str();
+}
+
+//---------------------------------------------------------------------------
+// Speed compared to the duration of the content, else frames per second if the duration of the content is unknown, then duration
 static string Stats_Speed(size_t Frames, double Content_Seconds, double Seconds)
 {
     ostringstream Result;
@@ -110,12 +120,11 @@ static string Stats_Speed(size_t Frames, double Content_Seconds, double Seconds)
     if (Content_Seconds > 0 && Seconds > 0)
     {
         auto RealTime = Content_Seconds / Seconds;
-        Result << setprecision(RealTime < 0.1 ? 3 : 2) << RealTime << "x realtime";
+        Result << setprecision(RealTime < 0.1 ? 3 : 2) << RealTime << "x realtime in ";
     }
     else if (Frames && Seconds > 0)
-        Result << setprecision(1) << Frames / Seconds << " fps";
-    else
-        Result << setprecision(2) << Seconds << " s";
+        Result << setprecision(1) << Frames / Seconds << " fps in ";
+    Result << Stats_Duration(Seconds);
     return Result.str();
 }
 
@@ -1680,6 +1689,7 @@ int core::Run(const char* argv[], int argc)
         return 1;
     }
     HasRun = true;
+    const auto Run_Start = chrono::steady_clock::now();
     filemap::ReadErrors_Take(&Global.Errors); // Read errors of a previous core with the same address, if any
 
     // Nothing is kept from a previous run in the same process, except the FFmpeg libraries if they are loaded
@@ -2239,6 +2249,16 @@ int core::Run(const char* argv[], int argc)
     };
     Restored_Show(Global.Restored, "Info: file half written by an interrupted edit, restored from its backup (.rawcooked.orig, deleted)");
     Restored_Show(Global.Restore_Failed, "Warning: file half written by an interrupted edit, its restore from its backup (.rawcooked.orig) failed, the file and its backup are kept");
+
+    // Duration of the whole run (analysis, encoding or decoding, check)
+    if (Global.ShowStats && !Global.DisplayCommand && !Global.Cancel)
+    {
+        Global.ProgressIndicator_Stop();
+        string Info = "Info: Total duration: " + Stats_Duration(chrono::duration<double>(chrono::steady_clock::now() - Run_Start).count()) + ".\n";
+        cout << Info << flush;
+        if (Global.Log)
+            *Global.Log += Info;
+    }
 
     // Log
     if (Global.Cancel)

@@ -122,6 +122,18 @@ pushd "${files_path}" >/dev/null 2>&1
     run_rawcooked --check "${file}"
     check_success "test failed on valid mkv" "test succeeded on valid mkv"
 
+    # durations in the statistics
+    run_rawcooked --show-stats --check "${file}"
+    if check_success "test failed on valid mkv with statistics" "test succeeded on valid mkv with statistics" ; then
+        duration="[0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9][0-9][0-9]"
+        decoding_pattern="Info: Decoding: [^"$'\n'"]* in ${duration}"
+        total_pattern="Info: Total duration: ${duration}[.]"
+        if ! [[ "${cmd_stdout}" =~ ${decoding_pattern} ]] || ! [[ "${cmd_stdout}" =~ ${total_pattern} ]] ; then
+            echo "NOK: ${test}/${file}, durations missing in the statistics: ${cmd_stdout}" >&${fd}
+            status=1
+        fi
+    fi
+
     # missing video frames
     cp -f "${file}.orig" "${file}" || fatal "internal" "mv command failed"
 
