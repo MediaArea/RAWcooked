@@ -80,6 +80,27 @@ string Cmd_PercentEscaped(const string& Command)
 #endif
 
 //***************************************************************************
+// File names
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+bool FileName_FrameNumber(const string& Name, size_t& Number_Pos, size_t& Number_Size)
+{
+    // Only digits in the file name part are a frame number, not digits in the folder names
+    size_t Name_Pos = Name.find_last_of("/\\") + 1; // 0 if no folder
+    size_t After_Pos = Name.find_last_of("0123456789");
+    if (After_Pos == (size_t)-1 || After_Pos < Name_Pos)
+        return false; // No frame number, single file
+
+    size_t Before_Pos = Name.find_last_not_of("0123456789", After_Pos);
+    if (Before_Pos + 9 < After_Pos)
+        Before_Pos = After_Pos - 9;
+    Number_Pos = Before_Pos + 1; // 0 if all characters before are digits
+    Number_Size = After_Pos + 1 - Number_Pos;
+    return true;
+}
+
+//***************************************************************************
 // Conversions
 //***************************************************************************
 

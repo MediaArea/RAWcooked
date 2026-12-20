@@ -79,6 +79,10 @@ string QuotedName(const string& Name); // Name between double quotes for the com
 #endif
 
 //---------------------------------------------------------------------------
+// File names
+bool FileName_FrameNumber(const string& Name, size_t& Number_Pos, size_t& Number_Size); // Frame number of a file of a sequence: the last digits (up to 9) of the file name, not of the directory names; Number_Pos is the position of its first digit and Number_Size its count of digits, false if the file name has no digit
+
+//---------------------------------------------------------------------------
 // Common types
 typedef uint8_t bitdepth;
 enum class sign : uint8_t
