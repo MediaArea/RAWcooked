@@ -147,8 +147,10 @@ static QString Arguments_Text(const QStringList& Arguments)
     {
         if (IsKey)
             Result += QStringLiteral("***");
+        else if (Argument.isEmpty() || Argument.contains(QLatin1Char(' ')) || Argument.contains(QLatin1Char('\t')) || Argument.contains(QLatin1Char('"')))
+            Result += QLatin1Char('"') + QString(Argument).replace(QLatin1Char('"'), QLatin1String("\\\"")) + QLatin1Char('"'); // As the commands of the log
         else
-            Result += Argument.contains(QLatin1Char(' ')) ? QLatin1Char('"') + Argument + QLatin1Char('"') : Argument;
+            Result += Argument;
         IsKey = Argument == QLatin1String("--license") || Argument == QLatin1String("--licence") || Argument == QLatin1String("--store-license") || Argument == QLatin1String("--store-licence");
     }
     return Result.join(QLatin1Char(' '));
@@ -1580,6 +1582,9 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
                 // Not only an analysis: FFmpeg then reads the content for the checksums, without encoding
                 if (Options.Arguments(Operation_Encode).contains(QStringLiteral("--framemd5-an")))
                     Arguments << QStringLiteral("--framemd5-an"); // Same content as the file written during an encoding
+                const QString BinName = Options.Value(QStringLiteral("BinName"));
+                if (!BinName.isEmpty())
+                    Arguments << QStringLiteral("--bin-name") << BinName; // The FFmpeg program of the encodings
                 Arguments << QStringLiteral("--framemd5-name") << Operation.Output;
                 Arguments << QStringLiteral("--no-decode") << QStringLiteral("--no-encode");
                 if (!Package.IsDirectory)

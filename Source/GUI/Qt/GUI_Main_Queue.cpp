@@ -1128,12 +1128,12 @@ void GUI_Main::OnMenu_Actions_History()
     QString Error;
     if (!GUI_History::Read(Items, Error))
     {
-        Message_Ask(QMessageBox::Warning, tr("The history can not be read."), Error, QMessageBox::Ok, QMessageBox::Ok);
+        Message_Ask(QMessageBox::Warning, tr("The history of the operations can not be read: %1").arg(Error), QDir::toNativeSeparators(GUI_History::FileName()), QMessageBox::Ok, QMessageBox::Ok); // As when it can not be written
         return;
     }
     if (Items.empty())
     {
-        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in the preferences"));
+        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in Options > Preferences... > %1").arg(GUI_Options::Where(QStringLiteral("History"))));
         return;
     }
     History_Window = new GUI_Summary(Items, this, true);
@@ -1379,9 +1379,10 @@ void GUI_Main::Queue_Item_Check(queue_item& Item, QString& Name, QString& Replac
     const QString Directory = IsFile ? QFileInfo(Output).absolutePath() : Output; // Empty: next to the Matroska file
     Item.IsMissing = !IsInput || (!Directory.isEmpty() && !QFileInfo(Directory).isDir());
     Item.IsReplaced = IsFile && !Item.IsMissing && QFileInfo::exists(Output);
-    Name = QFileInfo(Inputs.value(0)).fileName();
-    if (Name.isEmpty())
-        Name = Inputs.value(0);
+    gui_package Named; // The name the views give to the package
+    Named.Inputs = Inputs;
+    Named.IsDirectory = Item.Json.value(QStringLiteral("IsDirectory")).toBool();
+    Name = Named.Name();
     Name = (Kind == operation::Encode ? tr("Encoding of %1") : (Kind == operation::Decode ? tr("Decoding of %1") : (Kind == operation::Check ? tr("Check of %1") : tr("Report about %1")))).arg(Name);
     if (Item.Json.value(QStringLiteral("IsEncoded")).toBool())
         Name = tr("%1 (encoded, its check was interrupted)").arg(Name);

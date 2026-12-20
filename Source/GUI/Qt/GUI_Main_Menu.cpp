@@ -395,7 +395,7 @@ void GUI_Main::Menu_Create()
 
     //Menu Options
     Menu_Options_Preferences = new QAction(Menu_Icon("Options_Prefs.svg"), tr("&Preferences..."), this);
-    Menu_Options_Preferences->setStatusTip(tr("Analysis, encoding, decoding and check options"));
+    Menu_Options_Preferences->setStatusTip(tr("Options of the analyses, encodings, decodings, checks, reports and saves of metadata, rules about the metadata, queue, notifications and history"));
     Menu_Options_Preferences->setMenuRole(QAction::PreferencesRole);
     connect(Menu_Options_Preferences, &QAction::triggered, this, &GUI_Main::OnMenu_Options_Preferences);
 
@@ -414,7 +414,7 @@ void GUI_Main::Menu_Create()
     {
         QAction* Action = new QAction(GUI_Options::Label(RuleSets[i]), this);
         Action->setCheckable(true);
-        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed: the preferences are not changed"));
+        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed or the preferences are saved: the preferences are not changed"));
         Action->setMenuRole(QAction::NoRole);
         connect(Action, &QAction::triggered, this, [this, i](bool IsChecked) { OnMenu_Options_Temporary_Rules(i, IsChecked); });
         Menu_Options_Temporary_Rules->addAction(Action);
@@ -427,7 +427,7 @@ void GUI_Main::Menu_Create()
                 continue;
             QAction* Exception = new QAction(QStringLiteral("      ") + GUI_Options::Label(RuleExceptions[j]), this);
             Exception->setCheckable(true);
-            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed: the preferences are not changed"));
+            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed or the preferences are saved: the preferences are not changed"));
             Exception->setMenuRole(QAction::NoRole);
             connect(Exception, &QAction::triggered, this, [this, j](bool IsChecked) { OnMenu_Options_Temporary_RuleException(j, IsChecked); });
             Menu_Options_Temporary_Rules->addAction(Exception);
@@ -443,7 +443,7 @@ void GUI_Main::Menu_Create()
 
     //Menu Help
     Menu_Help_Help = new QAction(Menu_Icon("Help.svg"), tr("&Help"), this);
-    Menu_Help_Help->setShortcut(QKeySequence(tr("F1")));
+    Menu_Help_Help->setShortcut(QKeySequence(QKeySequence::HelpContents)); // F1, Cmd+? on macOS
     Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields"));
     connect(Menu_Help_Help, &QAction::triggered, this, &GUI_Main::OnMenu_Help_Help);
 
@@ -1306,8 +1306,16 @@ std::vector<GUI_Main::operation> GUI_Main::Compressed_Operations(operation::kind
         Result.push_back(Operation);
     }
     if (!Refused.isEmpty())
-        Message_Ask(QMessageBox::Warning, Refused.size() == 1 ? tr("%1 is the output file of an encoding which is not finished.").arg(QFileInfo(Refused.front()).fileName()) : tr("%1 packages have output files of encodings which are not finished.").arg(Refused.size()),
-                    Kind == operation::Decode ? tr("The decoding is possible when the encoding is finished.") : tr("The check is possible when the encoding is finished."), QMessageBox::Ok, QMessageBox::Ok);
+    {
+        // As before an encoding: the other packages only if the user wants
+        const QString Text = Refused.size() == 1 ? tr("%1 is the output file of an encoding which is not finished.").arg(QFileInfo(Refused.front()).fileName()) : tr("%1 packages have output files of encodings which are not finished.").arg(Refused.size());
+        const QString Informative = Kind == operation::Decode ? tr("The decoding is possible when the encoding is finished.") : tr("The check is possible when the encoding is finished.");
+        if (Result.empty())
+            Message_Ask(QMessageBox::Warning, Text, Informative, QMessageBox::Ok, QMessageBox::Ok);
+        else if (Message_Ask(QMessageBox::Warning, Text, Informative, QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel,
+                             { { QMessageBox::Ok, Kind == operation::Decode ? tr("&Decode the other packages") : tr("C&heck the other packages") } }) != QMessageBox::Ok)
+            Result.clear();
+    }
     return Result;
 }
 

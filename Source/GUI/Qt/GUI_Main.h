@@ -581,6 +581,7 @@ private:
         bool                    IsFailed = false; // An operation failed
         quint64                 Files_Total = 0; // Files of the tracks to edit
         quint64                 Files_Done = 0; // Files having the new values, as the edits which ended say it
+        size_t                  Steps_Done = 0; // Operations of the save which ended, for its progress
         quint64                 Files_InUse = 0; // Files left as they are because they are used by another program (choice of the user)
         bool                    Files_IsUnknown = false; // An edit ended without saying what its files have
         bool                    Edits_Failed = false; // An edit failed

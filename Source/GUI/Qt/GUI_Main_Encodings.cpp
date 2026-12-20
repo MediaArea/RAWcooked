@@ -613,8 +613,8 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         }
         quint64 Current, Total;
         Save.Worker->Progress(Current, Total, View.Details);
-        if (Total)
-            View.Percent = Current >= Total ? 100 : (int)((double)Current / (double)Total * 100);
+        if (Total || Save.Steps_Done)
+            View.Percent = qBound(0, (int)(((double)Save.Steps_Done + (Total ? (double)Current / (double)Total : 0.0)) / (double)(Save.Steps_Done + 1 + Save.Next.size()) * 100), 99); // Of the whole save, as for the operations of the queue. The text says which step runs
         static const QLatin1String Analyzing("Analyzing files"); // Progress line of the library while it reads the files, also when it edits each of them
         if (Save.Operation.Kind == operation::Edit && View.Details.startsWith(Analyzing))
         {
@@ -709,7 +709,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         quint64 Current, Total;
         Analysis.Worker->Progress(Current, Total, View.Details);
         if (Total)
-            View.Percent = Current >= Total ? 100 : (int)((double)Current / (double)Total * 100);
+            View.Percent = qBound(0, (int)((double)Current / (double)Total * 100), 99); // Not finished, as for the operations of the queue
         View.IsCanceling = Analysis.IsCanceled;
         View.Text = View.IsCanceling ? tr("Canceling...") : (View.Percent >= 0 ? tr("%1 %2%").arg(tr("Analyzing")).arg(View.Percent) : tr("Analyzing"));
         return true;
@@ -1113,6 +1113,7 @@ void GUI_Main::Save_Finished(GUI_Worker* Worker)
     }
     save& Save = Saves.front();
     Save.Worker = nullptr;
+    Save.Steps_Done++;
     Worker->deleteLater();
 
     // Log, in one block
@@ -1136,6 +1137,8 @@ void GUI_Main::Save_Finished(GUI_Worker* Worker)
         Operation_Finish(Save.Operation);
         if (Done->ExitCode && Save.Next.size() <= Next_Before)
             Save.IsFailed = true; // Not an analysis which is done again
+        else if (Save.Next.size() > Next_Before && Save.Steps_Done)
+            Save.Steps_Done--; // The same step, for the progress
         if (Save.Operation.Kind == operation::Edit)
             for (const QString& Warning : Edit_Warnings()) // E.g. the files which were left as they are
                 if (!Save.Warnings.contains(Warning))
@@ -1233,7 +1236,7 @@ void GUI_Main::Save_End()
         if (!Save.IsCanceled) // Else the user is there
         {
             const bool IsProblem = Saves_Failed || Saves_Errors; // Also files which were not edited, they are in the dialog of the errors
-            if (Saves_Count > 1)
+            if (Saves_Count > 1 && (Saves_Failed || !Saves_Canceled)) // As the status bar: with a canceled one, the result of the last save
                 Notify(!Saves_Failed ? tr("%1 saves of metadata finished").arg(Saves_Count) : (Saves_Failed == 1 ? tr("1 of %1 saves failed").arg(Saves_Count) : tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count)), IsProblem);
             else
                 Notify(Saved_Text, IsProblem);
