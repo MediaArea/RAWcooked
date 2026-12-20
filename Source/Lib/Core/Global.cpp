@@ -2032,8 +2032,18 @@ int global::ManageCommandLine(const char* argv[], int argc)
         cerr << "Error: option " << Edit_Refused << " can not be used with --edit." << endl;
         return 1;
     }
-    if (Edits_Enabled && Range.IsSet())
-        return Range_Refuse("can not be used with --edit");
+    if (Edits_Enabled && Range.IsSet()) {
+        // Range of files of the image sequence to edit: frame numbers or count of files, the frame rate of the files is not known
+        const auto& Time_Option = Range.Start_Unit == file_range::Unit_Time ? Range.Start_Option : (Range.End_Unit == file_range::Unit_Time || Range.End_Unit == file_range::Unit_Duration) ? Range.End_Option : string();
+        if (!Time_Option.empty()) {
+            cerr << "Error: option " << Time_Option << " can not be used with --edit, the frame rate of the files is not known, use " << (Time_Option == "-ss" ? "--start" : Time_Option == "-t" ? "--count" : "--end or --count") << " instead." << endl;
+            return 1;
+        }
+        if (!Edits_Only()) {
+            cerr << "Error: option " << Range_Option << " can be used with --edit only if the files are only edited." << endl;
+            return 1;
+        }
+    }
     if (Edits_Enabled && OutputFileName_IsProvided) {
         cerr << "Error: output file name '" << OutputFileName << "' can not be used with --edit." << endl;
         return 1;
@@ -2043,8 +2053,8 @@ int global::ManageCommandLine(const char* argv[], int argc)
     if (BinName.empty())
         BinName = FFmpeg_BinName();
 
-    // Range of files: only for the decoding or the check of a package (inputs are checked before their parsing)
-    if (Range.IsSet() && ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch]))
+    // Range of files: only for the decoding or the check of a package, or for an edit (inputs are checked before their parsing)
+    if (Range.IsSet() && !Edits_Enabled && ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch]))
         return Range_Refuse("is only for the decoding or the check of a RAWcooked file");
 
     // Vulkan is wanted if the video encoder is ffv1_vulkan, so the decoder for checking is auto if no decoder is provided (Vulkan also if it is a CPU implementation)

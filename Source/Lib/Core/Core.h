@@ -52,7 +52,7 @@ private:
     // Parsing of the inputs
     bool                        ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding = false);
     bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis);
-    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis);
+    bool                        ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis, size_t Files_Begin = 1, size_t Files_End = (size_t)-1); // Files from the position Files_Begin (not 0, the first file is already parsed) to before Files_End
     int                         ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos);
     int                         ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName);
     int                         ParseFile(size_t Files_Pos);

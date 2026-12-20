@@ -313,7 +313,7 @@ public:
     virtual size_t              HeaderSize() { return 0; } // Count of bytes needed for parsing and editing the header if no other action needs the content, 0 if unknown
     bool                        IsEditable() { return !ListEditsParser().empty(); } // False if the format can not be edited
     int                         AddEdits(const map<string, string>& Edits); // Only if the format can be edited
-    int                         AddEdits(const map<string, string>& Edits, rule_sets RuleSets); // Same, and an edit whose value violates a rule of these rule sets is refused; a value with variables is checked for each file, a file is not edited if its value violates a rule
+    int                         AddEdits(const map<string, string>& Edits, rule_sets RuleSets, bool IsEdited = true); // Same, and an edit whose value violates a rule of these rule sets is refused; a value with variables is checked for each file, a file is not edited if its value violates a rule; the parsed file is not edited if !IsEdited (e.g. out of a range of files)
     static bool                 Edit_HasVariable(const string& Value); // True if the value of an edit has a variable, replaced for each file: %FileName% (name of the file without directory), %FramePosition% (position of the file in its track, first is 1), %FrameCount% (count of files of the track)
     static string               Edit_Variables(const string& Value, const string& FileName, uint64_t FramePosition, uint64_t FrameCount); // Value of an edit with its variables replaced, FileName with or without directory
     uint64_t                    Track_FileCount = 0; // Count of files of the track of the file, for the variables of the edits; before AddEdits()

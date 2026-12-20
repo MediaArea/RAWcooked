@@ -167,6 +167,92 @@ check_check() {
     echo "OK: ${test}/${file}, exit code ${cmd_status}" >&${fd}
 }
 
+# files ${1}... (glob patterns) present, in present_files (no pattern kept when nothing matches)
+present() {
+    shopt -s nullglob
+    present_files=(${@})
+    shopt -u nullglob
+}
+
+# edit of a copy of the directory range with the edit options ${edit_options[@]} and the options ${3}...: the info line begins with ${1},
+# the image files having the frame numbers ${2} are the files of the edit of all the files (range_edit_all), the other files (all in
+# ${edit_sources[@]}) are the source files and are not newer than ${temp_path}/edit_time, nothing else is written (e.g. backup files)
+check_edit() {
+    local info="${1}" numbers=" ${2} " name number i issue=
+    local -a names outputs
+    shift 2
+    file="range --edit ${*}"
+    rm -fr range_edit && mkdir range_edit && cp -R range range_edit/ || fatal "internal" "cp command failed"
+    touch -t 202001010000 "${edit_sources[@]/#/range_edit/}" || fatal "internal" "touch command failed"
+    rawcooked "${edit_options[@]}" range_edit/range "${@}" </dev/null >/dev/null 2>"${temp_path}/stderr"
+    cmd_status="${?}"
+    read_file cmd_stderr "${temp_path}/stderr"
+    check_success "edit of the range of files failed" "edit of the range of files succeeded" || return
+    if ! contains "Info: ${info}" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, info line \"${info}\" not found: ${cmd_stderr}" >&${fd}
+        issue=1
+    fi
+
+    compute_checksums "${edit_sources[@]}" "${edit_sources[@]/#/range_edit/}" "${edit_sources[@]/#/range_edit_all/}" || fatal "internal" "md5 command failed"
+    for ((i = 0; i < edit_count; i++)) ; do
+        name="${edit_sources[i]}"
+        number="${name##*/f_}"
+        number="${number%.dpx}"
+        if [ "${number}" != "${name}" ] && [[ "${numbers}" == *" $((10#${number})) "* ]] ; then
+            if [ "${checksums[i + edit_count]}" != "${checksums[i + edit_count * 2]}" ] ; then
+                echo "NOK: ${test}/${file}, ${name} not as with an edit of all the files" >&${fd}
+                issue=1
+            fi
+        elif [ "${checksums[i + edit_count]}" != "${checksums[i]}" ] ; then
+            echo "NOK: ${test}/${file}, ${name} out of the range changed" >&${fd}
+            issue=1
+        elif [ "range_edit/${name}" -nt "${temp_path}/edit_time" ] ; then
+            echo "NOK: ${test}/${file}, ${name} out of the range written" >&${fd}
+            issue=1
+        fi
+    done
+
+    present range_edit/range/* range_edit/range/images/*
+    if [ "${#present_files[@]}" -ne "$((edit_count + 1))" ] ; then
+        echo "NOK: ${test}/${file}, ${#present_files[@]} files instead of $((edit_count + 1))" >&${fd}
+        issue=1
+    fi
+
+    if [ -n "${issue}" ] ; then
+        status=1
+    else
+        echo "OK: ${test}/${file}, edited" >&${fd}
+    fi
+}
+
+# edit of ${2} with the edit options ${edit_options[@]} and the options ${3}...: refused with a message containing ${1}, no file of ${2} or
+# of its subdirectories newer than ${temp_path}/edit_time
+check_edit_refused() {
+    local message="${1}" input="${2}" name
+    shift 2
+    file="${input} --edit ${*}"
+    present "${input}/*.*" "${input}/*/*"
+    touch -t 202001010000 "${present_files[@]}" || fatal "internal" "touch command failed"
+    rawcooked "${edit_options[@]}" "${input}" "${@}" </dev/null >/dev/null 2>"${temp_path}/stderr"
+    cmd_status="${?}"
+    read_file cmd_stderr "${temp_path}/stderr"
+    check_failure "range of files rejected" "range of files accepted" || return
+    if ! contains "${message}" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, message \"${message}\" not found: ${cmd_stderr}" >&${fd}
+        status=1
+        return
+    fi
+    present "${input}/*.*" "${input}/*/*"
+    for name in "${present_files[@]}" ; do
+        if [ "${name}" -nt "${temp_path}/edit_time" ] ; then
+            echo "NOK: ${test}/${file}, ${name} written" >&${fd}
+            status=1
+            return
+        fi
+    done
+    echo "OK: ${test}/${file}, refused" >&${fd}
+}
+
 # offset in the Matroska file ${1} of the data of the frame ${2} (0 for the first frame) of the video track, in frame_offset
 find_frame() {
     local LC_ALL=C hex pos=0 end id size length byte i count=0 number= track=
@@ -514,20 +600,6 @@ range/images/f_000102.dpx" "f_000092" --check range_v1_trunc.mkv --start 100 --e
     fi
     check_errors "not yet tested" "" -y --accept-gaps -i range range_i.mkv -t 1
 
-    # with --edit (without -threads of run_rawcooked, also refused with --edit)
-    file="range_v1.mkv --start 90 --edit"
-    rawcooked --start 90 --edit dpx.creator=range range_v1.mkv >/dev/null 2>"${temp_path}/stderr"
-    cmd_status="${?}"
-    read_file cmd_stderr "${temp_path}/stderr"
-    if ! check_failure "range of files rejected" "range of files accepted" ; then
-        :
-    elif ! contains "option --start can not be used with --edit" "${cmd_stderr}" ; then
-        echo "NOK: ${test}/${file}, message \"option --start can not be used with --edit\" not found: ${cmd_stderr}" >&${fd}
-        status=1
-    else
-        echo "OK: ${test}/${file}, refused" >&${fd}
-    fi
-
     # no image sequence, more than one image sequence
     cp range/audio.wav range_wav/ || fatal "internal" "cp command failed"
     cp range/images/f_00008[6-9].dpx range_two/a/ || fatal "internal" "cp command failed"
@@ -536,6 +608,50 @@ range/images/f_000102.dpx" "f_000092" --check range_v1_trunc.mkv --start 100 --e
     encode range_two
     check_refused "option --count needs an image sequence, the file has none" range_wav.mkv --count 1
     check_refused "option --start needs only one image sequence, the file has 2" range_two.mkv --start 86
+
+    # edit of a range of files: the files of the range are the files of an edit of all the files, the other files are the source files and
+    # are not newer than them, nothing else is written (e.g. backup files of the files written again); a refused edit writes nothing
+    edit_options=(-y --edit "Project name=%FramePosition%/%FrameCount%" --edit "User defined data=%FileName%")
+    mkdir -p range_edit_all || fatal "internal" "mkdir command failed"
+    cp -R range range_edit_all/ || fatal "internal" "cp command failed"
+    rawcooked "${edit_options[@]}" range_edit_all/range </dev/null >/dev/null 2>&1 || fatal "internal" "edit of all the files failed"
+    touch -t 202001010000 "${temp_path}/edit_time" || fatal "internal" "touch command failed"
+    edit_sources=(range/audio.wav range/notes.txt range/images/*.dpx)
+    edit_count="${#edit_sources[@]}"
+    check_edit "range of files 000090 to 000099, 8 files edited, 20 image files not edited" "90 91 92 93 94 95 98 99" --start 90 --count 8
+    check_edit "range of files 000086 to 000087, 2 files edited, 26 image files not edited" "86 87" --end 87
+    check_edit "range of files 000100 to 000105, 6 files edited, 22 image files not edited" "100 101 102 103 104 105" -start_number 100 --end 105
+    for option in -frames:v -vframes -frames ; do
+        check_edit "range of files 000114 to 000115, 2 files edited, 26 image files not edited" "114 115" --start 114 ${option} 5
+    done
+    rm -fr range_edit
+    mkdir -p range_edit && cp -R range range_edit/ || fatal "internal" "cp command failed"
+    check_edit_refused "no file in the range of files --start 96 --end 97, the image sequence has 28 files, 000086 to 000115" range_edit/range --start 96 --end 97
+    check_edit_refused "option -ss can not be used with --edit, the frame rate of the files is not known, use --start instead" range_edit/range -ss 1
+    check_edit_refused "option -t can not be used with --edit, the frame rate of the files is not known, use --count instead" range_edit/range --start 90 -t 1
+    check_edit_refused "option -to can not be used with --edit, the frame rate of the files is not known, use --end or --count instead" range_edit/range -to 1
+    check_edit_refused "option --count can not be used with --end, both set the end" range_edit/range --end 99 --count 2
+    check_edit_refused "option --start can be used with --edit only if the files are only edited" range_edit/range --start 90 --conch
+    check_edit_refused "option --start can be used with only one input" range_edit/range --start 90 range_two
+    check_edit_refused "option --end needs only one image sequence to edit" range_two --end 90
+    compute_checksums "${edit_sources[@]}" "${edit_sources[@]/#/range_edit/}" || fatal "internal" "md5 command failed"
+    for ((i = 0; i < edit_count; i++)) ; do
+        if [ "${checksums[i]}" != "${checksums[i + edit_count]}" ] ; then
+            echo "NOK: ${test}/range --edit, ${edit_sources[i]} changed by a refused edit" >&${fd}
+            status=1
+        fi
+    done
+
+    # a DPX file half written by an interrupted edit, restored from its backup only when it is read: in another directory (another file to
+    # edit), or in the image sequence and out of the range
+    mkdir -p range_half/z range_half_seq || fatal "internal" "mkdir command failed"
+    cp -R range/images range_half/ && cp -R range/images range_half_seq/ || fatal "internal" "cp command failed"
+    cp range/images/f_000086.dpx range_half/z/b.dpx.rawcooked.orig && cp range/images/f_000086.dpx range_half/z/b.dpx || fatal "internal" "cp command failed"
+    cp range/images/f_000100.dpx range_half_seq/images/f_000100.dpx.rawcooked.orig || fatal "internal" "cp command failed"
+    echo "7e52527e" | xxd -r -p - range_half/z/b.dpx || fatal "internal" "file patching failed"
+    echo "7e52527e" | xxd -r -p - range_half_seq/images/f_000100.dpx || fatal "internal" "file patching failed"
+    check_edit_refused "b.dpx is another file to edit" range_half --start 90 --end 91
+    check_edit_refused "f_000100.dpx is half written by an interrupted edit and is out of the range of files" range_half_seq --start 90 --end 91
 
     # first file of the range not a keyframe; decoders
     package_suffix="_gop"

@@ -496,7 +496,7 @@ int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted)
 }
 
 //---------------------------------------------------------------------------
-int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, rule_sets RuleSets)
+int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, rule_sets RuleSets, bool IsEdited)
 {
     Edits_RuleSets = RuleSets;
     auto Edits = Edits_Wanted; // The parser removes the edits it handles, the edits wanted must stay for the next sequences
@@ -525,7 +525,7 @@ int input_base_uncompressed::AddEdits(const map<string, string>& Edits_Wanted, r
         cerr << "See --help-edit for the list of keys." << endl;
 
     auto WillEdit = !Edits.empty();
-    if (!WillEdit)
+    if (!WillEdit && IsEdited)
         Edit(); // If the first file can not be edited, the other files are edited, as after another file which can not be edited (the error is checked by the caller)
     return WillEdit;
 }

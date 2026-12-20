@@ -592,8 +592,13 @@ struct worker_data {
     filemap FileMap;
     input_base_uncompressed* Parser;
 };
-bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis)
+bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, const track_analysis& Analysis, size_t Files_Begin, size_t Files_End)
 {
+    // Files to parse (e.g. range of files to edit), the other files are not opened
+    Files_End = min(Files_End, RemovedFiles.size());
+    if (Files_Begin < 1)
+        Files_Begin = 1;
+
     // Edit only: only the beginning of the files is needed (hash and padding bits check read the whole files sequentially)
     auto EditOnly = Global.Edits_Enabled && !Global.Actions[Action_Encode] && !Global.Actions[Action_Hash] && !Global.Actions[Action_Conch] && !Global.Actions[Action_CheckPadding] && !OverrideCheckPadding;
 
@@ -617,7 +622,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     // (no gain measured on local storage, less work expected on network storage)
     directory Dir_Temp;
     const directory* Dir = nullptr;
-    if (EditOnly && RemovedFiles.size() > 1 && !Dir_Temp.Open_FromFileName(RemovedFiles[1].FileName))
+    if (EditOnly && Files_Begin < Files_End && !Dir_Temp.Open_FromFileName(RemovedFiles[Files_Begin].FileName))
         Dir = &Dir_Temp;
 
     // Encoding: the other files must have the flavor, the frame size and the orientation of the first file
@@ -637,8 +642,8 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     }
 
     if (Global.IoThreads > 1) {
-        const size_t numFiles = RemovedFiles.size();
-        atomic<size_t> nextIndex{ 1 };
+        const size_t numFiles = Files_End;
+        atomic<size_t> nextIndex{ Files_Begin };
         atomic<bool> AnyError{ false };
         atomic<bool> HashFlush{ false };
         auto Work = [this, &nextIndex, numFiles, &RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, First, &Analysis, &AnyError, &HashFlush](input_base_uncompressed& Parser, filemap& Worker_FileMap) {
@@ -704,7 +709,7 @@ bool core::ParseFile_AdditionalInputs(input_base_uncompressed& SingleFile, filem
     }
 
     auto AnyError = false;
-    for (size_t i = 1; i < RemovedFiles.size(); i++) {
+    for (size_t i = Files_Begin; i < Files_End; i++) {
         if (Global.Cancel || Global.Stop_Requested)
             return true;
         if (ParseFile_AdditionalInput(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, HeaderSize, Dir, i, First, Analysis)) {
@@ -731,9 +736,10 @@ static bool IsFileNotAccepted(global& Global, bool IsNotSequence)
 // Edits of a track, true if they are refused (the messages are shown)
 // Images in a format which can not be edited are an error
 // Another track which can not be edited (e.g. the audio of a package) is left as it is, the edits are for the other tracks
-static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, size_t FileCount)
+// With a range of files: EditedCount files are edited, the first file (already parsed) is edited only if FirstFile_IsEdited
+static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, size_t FileCount, size_t EditedCount, bool FirstFile_IsEdited)
 {
-    SingleFile.Track_FileCount = FileCount; // For the variables of the edits
+    SingleFile.Track_FileCount = FileCount; // For the variables of the edits, also with a range of files
     if (SingleFile.IsEditable())
     {
         // Files written again by an edit: accepted or refused as the other questions
@@ -757,10 +763,10 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
         SingleFile.Edits_Rewrite->BackupLeft = [&Global](const string& Name) { Global.Edits_BackupLeft(Name); };
         SingleFile.Edits_Rewrite->IsStopped = [&Global]() { return Global.Cancel || Global.Stop_Requested; }; // The file being changed is finished, the other ones are not begun
         SingleFile.Edits_Rewrite->Done = &Global.Edits_Files_Done;
-        if (SingleFile.AddEdits(Global.Edits, Global.RuleSets)) // A value violating an active rule set is refused
+        if (SingleFile.AddEdits(Global.Edits, Global.RuleSets, FirstFile_IsEdited)) // A value violating an active rule set is refused
             return true;
         Global.Edits_Accepted = true;
-        Global.Edits_Files_Total += FileCount;
+        Global.Edits_Files_Total += EditedCount;
         return false;
     }
     if (SingleFile.IsSequence)
@@ -770,6 +776,91 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
         return true;
     }
     Global.Edits_NotEditable.set(SingleFile.ParserCode);
+    return false;
+}
+
+//---------------------------------------------------------------------------
+static bool Edits_MayBeEditable(const string& Name);
+
+//---------------------------------------------------------------------------
+// Range of files to edit (see global::Range): positions of the first and of the last files of the track (Files, FileCount) in the range, true if
+// refused (the message is shown, nothing is written); the frame numbers of the files of a track increase with their position
+// One image sequence only: refused if another file of the input may be edited, wherever it is (the next tracks are not known yet)
+static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, const FileEntry* Files, size_t FileCount, size_t& First, size_t& Last)
+{
+    const auto& Range = Global.Range;
+    const auto& Option = Range.Start_Option.empty() ? Range.End_Option : Range.Start_Option;
+    const auto NumberText = [&](const string& Name) {
+        size_t Number_Pos, Number_Size;
+        if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
+            return Name.substr(Global.Path_Pos_Global);
+        return Name.substr(Number_Pos, Number_Size);
+    };
+    const auto CountText = [](size_t Count) { return to_string(Count) + (Count > 1 ? " files" : " file"); };
+
+    // Another file to edit
+    if (Global.Edits_FileName.empty())
+        for (size_t i = 0; i < Input.Files.size(); i++)
+            if (i != Files_Pos && Edits_MayBeEditable(Input.Files[i].FileName))
+            {
+                Global.ProgressIndicator_Stop();
+                cerr << "Error: option " << Option << " needs only one image sequence to edit, " << Input.Files[i].FileName.substr(Global.Path_Pos_Global) << " is another file to edit." << endl;
+                return true;
+            }
+
+    // Files in the range, only the files present are counted
+    First = (size_t)-1;
+    Last = 0;
+    size_t Count = 0;
+    for (size_t i = 0; i < FileCount && (Range.End_Unit != file_range::Unit_Count || Count < Range.End); i++)
+    {
+        uint64_t Number;
+        if (!FileName_FrameNumber(Files[i].FileName, Number)
+         || (Range.Start_Unit == file_range::Unit_Number && Number < Range.Start)
+         || (Range.End_Unit == file_range::Unit_Number && Number > Range.End))
+            continue;
+        if (First == (size_t)-1)
+            First = i;
+        Last = i;
+        Count++;
+    }
+    if (!Count)
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Error: no file in the range of files " << Range.Options << ", the image sequence has " << CountText(FileCount) << ", " << NumberText(Files[0].FileName);
+        if (FileCount > 1)
+            cerr << " to " << NumberText(Files[FileCount - 1].FileName);
+        cerr << '.' << endl;
+        return true;
+    }
+
+    // File out of the range half written by an interrupted edit: restored from its backup only when it is read (as the first file)
+    static const size_t Suffix_Size = strlen(File_Suffix_Original);
+    for (const auto& Backup : Input.Files)
+    {
+        const auto& Name = Backup.FileName;
+        if (Name.size() <= Suffix_Size || Name.compare(Name.size() - Suffix_Size, Suffix_Size, File_Suffix_Original))
+            continue;
+        for (size_t i = 1; i < FileCount; i++)
+            if ((i < First || i > Last) && !Name.compare(0, Name.size() - Suffix_Size, Files[i].FileName))
+            {
+                filemap FileMap; // Closed at the end, the file is not held
+                if (!FileMap.Open_HeaderMode(Files[i].FileName, File_Rewrite_Mark_Size) && File_IsRewriteMark(FileMap.Data(), FileMap.Readable_End()))
+                {
+                    Global.ProgressIndicator_Stop();
+                    cerr << "Error: " << Files[i].FileName.substr(Global.Path_Pos_Global) << " is half written by an interrupted edit and is out of the range of files (it would not be restored from its backup): include it in the range of files or edit without a range of files." << endl;
+                    return true;
+                }
+                break;
+            }
+    }
+
+    // Info
+    Global.Edits_Range = NumberText(Files[First].FileName);
+    if (Last != First)
+        Global.Edits_Range += " to " + NumberText(Files[Last].FileName);
+    Global.Edits_Range_Count = Count;
+    Global.Edits_Range_NotEdited = FileCount - Count;
     return false;
 }
 
@@ -973,7 +1064,10 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
     if (RemovedFiles.empty())
     {
-        if (Edits_AreWanted && Edits_Track(Global, SingleFile, 1))
+        size_t Range_First, Range_Last;
+        if (Edits_AreWanted && Global.Range.IsSet() && SingleFile.IsEditable() && Edits_Range(Global, Input, Files_Pos, &Input.Files[Files_Pos], 1, Range_First, Range_Last))
+            return true; // The file is not in the range
+        if (Edits_AreWanted && Edits_Track(Global, SingleFile, 1, 1, true))
             return true;
         if (FirstFile_HasIssue)
             return true;
@@ -984,6 +1078,10 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     }
     else
     {
+        // Files parsed: all the files, or the files of the range of files to edit
+        size_t Range_First = 0;
+        size_t Range_Last = RemovedFiles.size() - 1;
+
         // OverrideCheckPadding info
         bool OverrideCheckPadding = !Global.Actions[Action_CheckPadding] && SingleFile.RAWcooked && SingleFile.RAWcooked->HasInData();
         if (OverrideCheckPadding) // There are non-zero padding bits
@@ -1028,17 +1126,20 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
                 cerr << "Error: content changed since its analysis, nothing is edited (" << RemovedFiles.size() << " files instead of " << Global.Edits_FileCount << ", first file " << *Name << ")." << endl;
                 return true;
             }
-            if (Edits_Track(Global, SingleFile, RemovedFiles.size()))
+            if (Global.Range.IsSet() && SingleFile.IsEditable() && Edits_Range(Global, Input, Files_Pos, RemovedFiles.data(), RemovedFiles.size(), Range_First, Range_Last))
+                return true;
+            if (Edits_Track(Global, SingleFile, RemovedFiles.size(), Range_Last + 1 - Range_First, !Range_First))
                 return true;
         }
         auto FirstFile_NotEdited = Global.Edits_Enabled && SingleFile.HasErrors(); // The next files are also edited, as after another file which can not be edited
-        Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
+        if (!Range_First) // Else the first file is out of the range of files to edit, only its format is used
+            Analysis_Add(Analysis(), SingleFile, 0, *Name, FileMap); // After the edit of the first file, and before the other files (its parser and its file map are reused for them)
 
         if (!RemovedFiles[0].FileSize)
             RemovedFiles[0].FileSize = FileMap.Size();
-        Global.ProgressIndicator_Start(Input.Files.size() + RemovedFiles.size() - 1);
+        Global.ProgressIndicator_Start(Input.Files.size() + Range_Last - max(Range_First, (size_t)1) + 1);
         SingleFile.InputInfo->FrameCount = RemovedFiles.size();
-        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Analysis()) || FirstFile_NotEdited) {
+        if (Core.ParseFile_AdditionalInputs(SingleFile, FileMap, RemovedFiles, OverrideCheckPadding, Analysis(), Range_First, Range_Last + 1) || FirstFile_NotEdited) {
             return true;
         }
     }
@@ -1572,7 +1673,8 @@ static bool Edits_MayBeEditable(const string& Name)
                 return false;
         return true;
     }
-    return FileMap.Readable_End() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
+    return FileMap.Readable_End() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4)
+        || (File_IsRewriteMark(FileMap.Data(), FileMap.Readable_End()) && File_IsRewriteName(Name, ".dpx"))); // Also half written by an interrupted edit, restored when it is parsed
 }
 
 //---------------------------------------------------------------------------
@@ -1728,12 +1830,12 @@ int core::Run(const char* argv[], int argc)
     DecodersStats.Decoder_NotUsed = !Global.Quiet && (Global.ShowStats || Global.Actions[Action_VulkanEncoder]) ? Stats_DecoderNotUsed : nullptr; // Also without the stats if the GPU is used by the encoder: the check after the encoding is expected to use it
     FFmpeg_Library_SetVulkanMissing((size_t)-1);
 
-    // Range of files: only for the decoding of one package, refused before the listing of a directory (the range at encoding is not done yet)
+    // Range of files: only for the decoding of one package or for the edit of one input, refused before the listing of a directory (the range at encoding is not done yet)
     if (Global.Range.IsSet() && !Global.Inputs.empty())
     {
         if (Global.Inputs.size() > 1)
             return Global.Range_Refuse("can be used with only one input");
-        if (IsDir(Global.Inputs[0].c_str()) || !Range_MayBeDecoded(Global.Inputs[0]))
+        if (!Global.Edits_Enabled && (IsDir(Global.Inputs[0].c_str()) || !Range_MayBeDecoded(Global.Inputs[0])))
             return Global.Range_Refuse("can not be used with an input to encode, the range of files at encoding is not done yet");
     }
 
@@ -2011,6 +2113,19 @@ int core::Run(const char* argv[], int argc)
                 Message += "\n ";
                 Message += Attachment.FileName_In.substr(PrefixSize);
             }
+        }
+        if (Global.Edits_Accepted && !Global.Edits_Range.empty())
+        {
+            // Range of files to edit, the other files are not read
+            const auto Count = Global.Edits_Range_Count;
+            const auto Done = min<uint64_t>(Global.Edits_Files_Done, Count);
+            Message += "\nInfo: range of files " + Global.Edits_Range + ", ";
+            if (Done != Count)
+                Message += to_string(Done) + " of ";
+            Message += to_string(Count) + (Count > 1 ? " files edited" : " file edited");
+            if (Global.Edits_Range_NotEdited)
+                Message += ", " + to_string(Global.Edits_Range_NotEdited) + (Global.Edits_Range_NotEdited > 1 ? " image files" : " image file") + " not edited";
+            Message += '.';
         }
         cerr << Message << endl;
         if (Global.Log)
