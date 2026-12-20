@@ -1269,6 +1269,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     size_t Decoding_Frames[decoders_stats::Max] = {};
     double Decoding_Seconds = 0;
     double Decoding_Content_Seconds = 0;
+    string Range_Info; // Files decoded and not decoded with a range of files
     // With the auto decoder, the check is done again with less FFmpeg decoders with Vulkan (our decoder only if there was 1 of them) if one of them failed early in the file to decode a frame that our decoder can not decode again (not a keyframe), if no issue was found before
     auto Restartable = Global.Actions[Action_AutoDecoder] && !Global.Actions[Action_Decode] && FileOpenName && !Global.Errors.HasErrors() && !Global.Errors.HasWarnings();
     while (!ParseInfo.IsDetected)
@@ -1299,6 +1300,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->RestoreOwner = Global.RestoreOwner;
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
+        if (Global.Range.IsSet() && Global.Actions[Action_Decode])
+            M->Range = &Global.Range;
         if (FileOpenName)
             M->FileName = *FileOpenName;
         M->OpenStyle = Global.FileOpenMethod;
@@ -1310,6 +1313,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         Decoding_Content_Seconds = M->Timestamp_Get() / 1000.0;
         for (size_t i = 0; i < decoders_stats::Max; i++)
             Decoding_Frames[i] = DecodersStats.Frames[i] - Decoding_Frames[i];
+        Range_Info = M->Range_Info;
         ffmpeg_decode_failure Failure;
         if (Restartable && M->Decoders_AreMissing && !Global.Cancel && !Global.Stop_Requested && FFmpeg_Library_DecodeFailed(Failure) && Failure.Vulkan && (M->Decoders_AreMissing_Progress < 1.0 / 256 || Failure.Frame < 256)) // Early in the file (1/256 of the file, or the first frames of a short file), else a long check would be done again
         {
@@ -1350,7 +1354,18 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             Output.Compressed.push_back(Compressed);
             Result = &Output.Compressed.back();
         }
-        if (Decoding_NOK)
+        if (!M->Range_Error.empty())
+        {
+            // Range of files refused, nothing is written
+            auto Info = "\nError: " + M->Range_Error + '.';
+            cerr << Info << endl;
+            if (Global.Log)
+                *Global.Log += Info + '\n';
+            ParseInfo.IsDetected = true;
+            DoesNotHaveReversibility = true; // No more info
+            ReturnValue = 1;
+        }
+        else if (Decoding_NOK)
         {
             ReturnValue = 1;
         }
@@ -1451,6 +1466,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                 cout << OutputDirectoryName;
                 cout << ".";
             }
+            if (!Range_Info.empty() && (!Global.Quiet || Global.Log))
+                Info += "\nInfo: " + Range_Info + '.';
         }
         if (Global.Actions[Action_Check] && !Global.Errors.HasErrors())
         {
@@ -1557,6 +1574,16 @@ static bool Edits_MayBeEditable(const string& Name)
         return true;
     }
     return FileMap.Readable_End() >= 4 && (!memcmp(FileMap.Data(), "SDPX", 4) || !memcmp(FileMap.Data(), "XPDS", 4));
+}
+
+//---------------------------------------------------------------------------
+// Input which may be decoded with a range of files: a Matroska file, or a file which can not be read (its parsing reports the error)
+static bool Range_MayBeDecoded(const string& Name)
+{
+    filemap FileMap; // Closed at the end, the file is not held
+    if (FileMap.Open_HeaderMode(Name, 4))
+        return true;
+    return FileMap.Readable_End() >= 4 && !memcmp(FileMap.Data(), "\x1A\x45\xDF\xA3", 4);
 }
 
 //---------------------------------------------------------------------------
@@ -1701,6 +1728,22 @@ int core::Run(const char* argv[], int argc)
     DecodersStats.Vulkan_Selected = Global.ShowStats ? Stats_VulkanSelected : nullptr;
     DecodersStats.Decoder_NotUsed = !Global.Quiet && (Global.ShowStats || Global.Actions[Action_VulkanEncoder]) ? Stats_DecoderNotUsed : nullptr; // Also without the stats if the GPU is used by the encoder: the check after the encoding is expected to use it
     FFmpeg_Library_SetVulkanMissing((size_t)-1);
+
+    // Range of files: only for the decoding of one package, refused before the listing of a directory (the range at encoding is not done yet)
+    if (Global.Range.IsSet() && !Global.Inputs.empty())
+    {
+        if (Global.Inputs.size() > 1)
+            return Global.Range_Refuse("can be used with only one input");
+        if (IsDir(Global.Inputs[0].c_str()) || !Range_MayBeDecoded(Global.Inputs[0]))
+            return Global.Range_Refuse("can not be used with an input to encode, the range of files at encoding is not done yet");
+    }
+
+    // Range of files which applies: its invalid value, or its second option for the same side
+    if (!Global.Range_Error.empty() && !Global.Inputs.empty())
+    {
+        cerr << "Error: " << Global.Range_Error << '.' << endl;
+        return 1;
+    }
 
     // Analyze input
     if (int Value = Input.AnalyzeInputs(Global))

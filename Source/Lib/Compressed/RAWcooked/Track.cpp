@@ -20,6 +20,7 @@
 #include "ThreadPool.h"
 #include "Lib/Utils/MD5/MD5_Lanes.h"
 #include "Lib/Utils/Trace/Trace.h"
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -345,7 +346,7 @@ bool track_info::Process_Split(const uint8_t* Data, size_t Size, data_holder* Ho
     Item->Frame->Flavor_Private = RawFrame->Flavor_Private;
 
     // Decoding (maybe in another thread), then output in an output thread
-    Wrapper->Remaining = Item->HasFrameData ? ReversibilityData->RemainingCount() : (size_t)-1;
+    Wrapper->Remaining = Item->HasFrameData ? RemainingCount() : (size_t)-1;
     Wrapper->Decode(Data, Size, Holder, Item->Frame, Item);
     if (Pool)
         return false;
@@ -516,6 +517,30 @@ size_t track_info::Padding()
 }
 
 //---------------------------------------------------------------------------
+bool track_info::IsImageSequence() const
+{
+    return FormatKind(Format) == format_kind::video && ReversibilityData && !ReversibilityData->Unique() && ReversibilityData->Count();
+}
+
+//---------------------------------------------------------------------------
+bool track_info::IsKeyFrame(const uint8_t* Data, size_t Size) const
+{
+    if (Format != ::format::FFV1)
+        return true; // Unknown
+    return ffv1_frame::IsKeyFrame(Data, Size);
+}
+
+//---------------------------------------------------------------------------
+size_t track_info::RemainingCount() const
+{
+    if (Range_End == (size_t)-1)
+        return ReversibilityData->RemainingCount();
+    auto Pos = max(ReversibilityData->Pos(), Range_Begin);
+    auto End = min(Range_End, ReversibilityData->Count());
+    return Pos < End ? End - Pos : 0;
+}
+
+//---------------------------------------------------------------------------
 bool track_info::OutOfBand(const uint8_t* Data, size_t Size)
 {
     // Special case : VFW
@@ -634,6 +659,8 @@ void track_info::End(size_t i)
     {
         return;
     }
+    if (IsNotDecoded)
+        return; // Not decoded, nothing to check
 
     // Write end of the file if the file is unique per track (no raw frame if there is no cluster e.g. truncated file)
     if (ReversibilityData && ReversibilityData->Unique() && RawFrame)
@@ -658,7 +685,8 @@ void track_info::End(size_t i)
     // Checks
     if (ReversibilityData && !ReversibilityData->Unique() && Errors)
     {
-        if (auto ExtraCount = ReversibilityData->ExtraCount())
+        auto ExtraCount = Range_End == (size_t)-1 ? ReversibilityData->ExtraCount() : 0; // Frames after the reversibility data are not in a range of files
+        if (ExtraCount)
         {
             string OutputInfo = "Track " + to_string(i) + ", " + to_string(ExtraCount) + " frames";
             string OutputFileName = ReversibilityData->Data(reversibility::element::FileName, ReversibilityData->Count() - 1);
@@ -671,16 +699,17 @@ void track_info::End(size_t i)
             Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Extra, OutputInfo);
         }
 
-        if (auto RemainingCount = ReversibilityData->RemainingCount())
+        if (auto MissingCount = RemainingCount())
         {
-            string OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
+            const auto Missing_Pos = max(ReversibilityData->Pos(), Range_Begin);
+            string OutputFileName = Missing_Pos == ReversibilityData->Pos() ? ReversibilityData->Data(reversibility::element::FileName) : ReversibilityData->Data(reversibility::element::FileName, Missing_Pos); // First file of the range of files if the frames stop before it
             FormatPath(OutputFileName);
             Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Missing, OutputFileName);
-            if (RemainingCount > 1)
+            if (MissingCount > 1)
             {
-                if (RemainingCount > 2)
+                if (MissingCount > 2)
                     Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Missing, "...");
-                string OutputFileName2 = ReversibilityData->Data(reversibility::element::FileName, ReversibilityData->Count() - 1);
+                string OutputFileName2 = ReversibilityData->Data(reversibility::element::FileName, Missing_Pos + MissingCount - 1);
                 FormatPath(OutputFileName2);
                 Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Missing, OutputFileName2);
             }

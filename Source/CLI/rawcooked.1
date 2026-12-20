@@ -437,6 +437,34 @@ Unlock the compression of image files, e.g. .dpx. With a single input file, only
 Force the video frame rate value to \fIvalue\fR.
 .br
 Default frame rate value is found in the image file metadata, if available. Otherwise it will default to \fI24\fR.
+.SS DECODING RELATED OPTIONS
+Only a part of the image sequence of a RAWcooked file is decoded, the other tracks (e.g. audio) are not decoded, the attachments are decoded. The start is set by one of --start, -start_number and -ss, the end by one of --end, --count, -frames:v, -vframes, -frames, -t and -to. Not with an input to encode, --check or --edit.
+.TP
+.B --start \fIvalue
+Decode from the file having the frame number \fIvalue\fR in its name (the last digits of the file name, leading zeros are optional).
+.br
+The default value is the first file.
+.br
+Synonym: \fB-start_number \fIvalue\fR.
+.TP
+.B --end \fIvalue
+Decode until the file having the frame number \fIvalue\fR in its name, included.
+.br
+The default value is the last file.
+.TP
+.B --count \fIvalue
+Decode \fIvalue\fR files from the start, missing files of the sequence (see --accept-gaps) are not counted.
+.br
+Synonyms: \fB-frames:v \fIvalue\fR, \fB-vframes \fIvalue\fR, \fB-frames \fIvalue\fR.
+.TP
+.B -ss \fIvalue
+Decode from the time \fIvalue\fR, in seconds (e.g. 2.5) or [hh:]mm:ss[.fff], with the frame rate in the file: the file displayed at this time, or the next file if the time is 1/16 of a frame or less before it (rounding error); the first file is at time 0, missing files are not counted.
+.TP
+.B -to \fIvalue
+Decode until the time \fIvalue\fR (see -ss), the file at this time is excluded.
+.TP
+.B -t \fIvalue
+Decode during \fIvalue\fR (see -ss): until the time of -ss plus \fIvalue\fR (see -to), or until the time \fIvalue\fR counted from the first file of the range.
 .SS ENCODING RELATED OPTIONS
 .TP
 .B -c:a \fIvalue

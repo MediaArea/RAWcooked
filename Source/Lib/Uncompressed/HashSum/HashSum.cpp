@@ -109,6 +109,17 @@ void hashes::Ignore(string const& FileName)
 }
 
 //---------------------------------------------------------------------------
+void hashes::NotSelected(string const& FileName)
+{
+    std::lock_guard<std::mutex> lock(DataMutex);
+    if (!IsSorted)
+        return; // Not expected
+    auto Files = equal_range(List_FromHashFiles.begin(), List_FromHashFiles.end(), FileName, Hash_FileSearch());
+    for (auto File = Files.first; File != Files.second; ++File)
+        File->Flags.set(hashes::value::Flag_IsNotSelected);
+}
+
+//---------------------------------------------------------------------------
 void hashes::RemoveEmptyFiles()
 {
     std::lock_guard<std::mutex> lock(DataMutex);
@@ -214,7 +225,7 @@ void hashes::Finish()
 
     for (auto HashItem : List_FromHashFiles)
     {
-        if (!HashItem.Flags[hashes::value::Flag_IsFound] && find(HashFiles.begin(), HashFiles.end(), HashItem.Name) == HashFiles.end())
+        if (!HashItem.Flags[hashes::value::Flag_IsFound] && !HashItem.Flags[hashes::value::Flag_IsNotSelected] && find(HashFiles.begin(), HashFiles.end(), HashItem.Name) == HashFiles.end())
         {
             if (Errors)
                 Errors->Error(IO_Hashes, WouldBeError ? error::type::Undecodable : error::type::Invalid, CheckFromFiles ? (error::generic::code)hashes_issue::undecodable::FileExtra : (error::generic::code)hashes_issue::invalid::FileHashExtra, HashItem.Name);

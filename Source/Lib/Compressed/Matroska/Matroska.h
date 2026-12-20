@@ -63,6 +63,9 @@ public:
     output_hash*                OutputHash = nullptr;
     uint64_t                    Decoded_Size = 0; // Size of the files that a decoding writes, known at the end of the parsing if the content is not decoded (--info), 0 if unknown
     vector<string>              Attachments_NotListed; // Attachments not in the reversibility data (e.g. added by another tool after the encoding), not checked, filled by Shutdown()
+    const file_range*           Range = nullptr; // Range of files of the image sequence which are decoded, the other tracks are not decoded; nullptr if all files are decoded
+    string                      Range_Error; // Range of files refused (e.g. no file in it), before anything is written: the parsing is stopped
+    string                      Range_Info; // Range of files decoded, with the counts of files decoded and not decoded
 
     // Theading relating functions
     void                        ProgressIndicator_Show();
@@ -204,10 +207,13 @@ private:
     MATROSKA_ELEMENT(Segment_Cluster_BlockGroup_Block);
     MATROSKA_ELEMENT(Segment_Cluster_SimpleBlock);
     MATROSKA_ELEMENT(Segment_Cluster_Timestamp);
+    MATROSKA_ELEMENT(Segment_Info);
+    MATROSKA_ELEMENT(Segment_Info_TimestampScale);
     MATROSKA_ELEMENT(Segment_Tracks);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_CodecID);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_CodecPrivate);
+    MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_DefaultDuration);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_TrackNumber);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_Video);
     MATROSKA_ELEMENT(Segment_Tracks_TrackEntry_Video_PixelWidth);
@@ -262,7 +268,27 @@ private:
     frame_writer*               FrameWriter_Template;
     bool                        RAWcooked_FileNameIsValid;
     uint64_t                    Cluster_Timestamp;
+    uint64_t                    TimestampScale = 1000000; // Nanoseconds per unit of the timestamps
     bool                        Shutdown_IsDone = false;
+
+    // Range of files: frames of the image sequence out of the range are skipped (the reversibility data goes to the next frame), the other
+    // tracks are not decoded, the attachments are written after the check of the first frame of the range
+    track_info*                 Range_Track = nullptr; // Track of the image sequence
+    vector<bool>                Range_IsSelected; // Frames of the image sequence in the range, by position
+    size_t                      Range_Last = 0; // Position of the last frame in the range
+    bool                        Range_CanStop = false; // The rest of the file is not needed after the last frame in the range
+    bool                        Range_IsDone = false; // Last frame in the range parsed, the parsing is stopped
+    bool                        Range_Attachments_Wait = false; // Attachments are kept until the check of the first frame in the range
+    struct range_attachment
+    {
+        string                  Name;
+        buffer                  Content;
+        bool                    IsEmpty;
+    };
+    vector<range_attachment>    Range_Attachments;
+    bool                        Range_Init(); // Frames in the range, true if the range is refused
+    void                        Range_Refuse(const string& Message);
+    void                        Range_Attachments_Write();
 
     // Progress indicator, values published by the parser for the progress indicator thread
     size_t                      ProgressIndicator_Total = 0; // Not modified during the life of the thread

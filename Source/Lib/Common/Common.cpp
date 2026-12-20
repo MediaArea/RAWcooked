@@ -100,6 +100,18 @@ bool FileName_FrameNumber(const string& Name, size_t& Number_Pos, size_t& Number
     return true;
 }
 
+//---------------------------------------------------------------------------
+bool FileName_FrameNumber(const string& Name, uint64_t& Number)
+{
+    size_t Number_Pos, Number_Size;
+    if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
+        return false;
+    Number = 0;
+    for (size_t i = Number_Pos; i < Number_Pos + Number_Size; i++)
+        Number = Number * 10 + (Name[i] - '0');
+    return true;
+}
+
 //***************************************************************************
 // Conversions
 //***************************************************************************

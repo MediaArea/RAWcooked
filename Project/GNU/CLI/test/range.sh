@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+
+script_path="${PWD}/test"
+. ${script_path}/helpers.sh
+
+test="range"
+
+# range of files at decoding: only the files of the image sequence in the range are written, identical to the source files, the attachments
+# are written, the other tracks (e.g. a WAV file) are not written; a refused range writes nothing
+
+output_count=0
+
+# names of the files ${1} (printf format) with the frame numbers ${2}..., in range_names
+range_names() {
+    local format="${1}" number name
+    shift
+    range_names=
+    for number in "${@}" ; do
+        printf -v name "${format}" "${number}"
+        range_names="${range_names}${range_names:+ }${name}"
+    done
+}
+
+# decoding of ${3}.mkv with the options ${4}...: the info line begins with ${1}, the files written are the files ${2} (names in the output
+# directory, and in the directory ${source_path} for the source files) and nothing else
+check_range() {
+    local info="${1}" names="${2}" package="${3}"
+    shift 3
+    local output="range_output$((++output_count))" name count i written=0 dummy issue=
+    local -a sources outputs
+    file="${package}.mkv ${*}"
+
+    run_rawcooked -y "${package}.mkv" -o "${output}" "${@}"
+    check_success "range of files rejected" "range of files accepted" || return
+    if ! contains "Info: ${info}" "${cmd_stdout}" ; then
+        echo "NOK: ${test}/${file}, info line \"${info}\" not found: ${cmd_stdout}" >&${fd}
+        issue=1
+    fi
+
+    for name in ${names} ; do
+        sources[${#sources[@]}]="${source_path}/${name}"
+        outputs[${#outputs[@]}]="${output}/${name}"
+    done
+    count="${#sources[@]}"
+    if ! compute_checksums "${sources[@]}" "${outputs[@]}" ; then
+        echo "NOK: ${test}/${file}, files of the range not written" >&${fd}
+        status=1
+        return
+    fi
+    for ((i = 0; i < count; i++)) ; do
+        if [ "${checksums[i]}" != "${checksums[i + count]}" ] ; then
+            echo "NOK: ${test}/${file}, ${outputs[i]} not same as the source file" >&${fd}
+            issue=1
+        fi
+    done
+
+    find "${output}" -type f >"${temp_path}/written"
+    while read -r dummy ; do
+        written=$((written + 1))
+    done <"${temp_path}/written"
+    if [ "${written}" -ne "${count}" ] ; then
+        echo "NOK: ${test}/${file}, ${written} files written instead of ${count}" >&${fd}
+        issue=1
+    fi
+
+    if [ -n "${issue}" ] ; then
+        status=1
+    else
+        echo "OK: ${test}/${file}, ${count} files written" >&${fd}
+    fi
+}
+
+# decodings of ${2}.mkv with consecutive ranges of files, the options of a range in each of ${3}...: each file of the directory ${1} (image
+# sequence) written by only one range, once
+check_chain() {
+    local directory="${1}" package="${2}" options output duplicates=
+    shift 2
+    file="${package}.mkv ${*}"
+    : >"${temp_path}/chain" || fatal "internal" "write failed"
+    for options in "${@}" ; do
+        output="range_output$((++output_count))"
+        run_rawcooked -y "${package}.mkv" -o "${output}" ${options}
+        check_success "range of files ${options} rejected" "range of files accepted" || return
+        if [ -d "${output}/${directory}" ] ; then
+            find "${output}/${directory}" -type f >>"${temp_path}/chain"
+        fi
+    done
+    sed "s|^range_output[0-9]*/||" "${temp_path}/chain" | sort >"${temp_path}/chain_written"
+    find "${directory}" -type f | sort >"${temp_path}/chain_source"
+    duplicates="$(uniq -d "${temp_path}/chain_written")"
+    if [ -n "${duplicates}" ] ; then
+        echo "NOK: ${test}/${file}, files written more than once: ${duplicates}" >&${fd}
+        status=1
+    elif ! cmp -s "${temp_path}/chain_written" "${temp_path}/chain_source" ; then
+        echo "NOK: ${test}/${file}, not the files of ${directory} written" >&${fd}
+        status=1
+    else
+        echo "OK: ${test}/${file}, each file written once" >&${fd}
+    fi
+}
+
+# decoding of ${2} with the options ${3}...: refused with a message containing ${1}, nothing written
+check_refused() {
+    local message="${1}" input="${2}"
+    shift 2
+    file="${input} ${*}"
+
+    run_rawcooked -y "${input}" -o range_refused "${@}"
+    if ! check_failure "range of files rejected" "range of files accepted" ; then
+        :
+    elif ! contains "${message}" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, message \"${message}\" not found: ${cmd_stderr}" >&${fd}
+        status=1
+    elif [ -e range_refused ] ; then
+        echo "NOK: ${test}/${file}, file written" >&${fd}
+        status=1
+    else
+        echo "OK: ${test}/${file}, refused" >&${fd}
+    fi
+    if [ -e range_refused ] ; then
+        rm -fr range_refused
+    fi
+}
+
+# run with the options ${3}...: exit code 1, the errors contain each line of ${1} and not ${2} (if not empty)
+check_errors() {
+    local messages="${1}" unexpected="${2}" message
+    shift 2
+    file="${*}"
+
+    run_rawcooked "${@}"
+    check_failure "error without message" "error not detected" || return
+    while IFS= read -r message ; do
+        if ! contains "${message}" "${cmd_stderr}" ; then
+            echo "NOK: ${test}/${file}, message \"${message}\" not found: ${cmd_stderr}" >&${fd}
+            status=1
+            return
+        fi
+    done <<< "${messages}"
+    if [ -n "${unexpected}" ] && contains "${unexpected}" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, \"${unexpected}\" found: ${cmd_stderr}" >&${fd}
+        status=1
+        return
+    fi
+    echo "OK: ${test}/${file}, exit code ${cmd_status}" >&${fd}
+}
+
+# encoding of ${1} with the options ${2}... in ${1##*/}${package_suffix}.mkv
+encode() {
+    local input="${1}"
+    shift
+    file="${input}"
+    run_rawcooked -y --accept-gaps "${@}" "${input}" -o "${input##*/}${package_suffix}.mkv"
+    check_success "encoding failed" "encoding succeeded" || fatal "${test}" "encoding of ${input} failed"
+}
+
+pushd "${files_path}" >/dev/null 2>&1
+    # image sequence 86 to 115 without 96 and 97 (gap, 28 files), a WAV file and an attachment
+    mkdir -p range/images range_two/a range_two/b range_wav || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=16x16:rate=24 -frames:v 30 -pix_fmt rgb48le -start_number 86 range/images/f_%06d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    ffmpeg -nostdin -f lavfi -i sine=sample_rate=48000:duration=1 -c:a pcm_s16le range/audio.wav >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    rm range/images/f_000096.dpx range/images/f_000097.dpx || fatal "internal" "rm command failed"
+    echo "range" >range/notes.txt
+
+    # frame rate 24000/1001, versions 1 and 2 of the reversibility data, with and without the hashes of the source files
+    for version in 1 2 ; do
+        package_suffix="_v${version}"
+        encode range --output-version ${version} -framerate 24000/1001
+        package_suffix="_v${version}h"
+        encode range --output-version ${version} -framerate 24000/1001 --hash
+    done
+    package_suffix=
+
+    source_path="."
+    for package in range_v1 range_v1h range_v2 range_v2h ; do
+        # in the middle and across the gap, at the start, at the end
+        range_names "range/images/f_%06d.dpx" 90 91 92 93 94 95 98 99
+        check_range "range of files 000090 to 000099, 8 files decoded, 20 image files and 1 audio file not decoded" "${range_names} range/notes.txt" ${package} --start 90 --end 99
+        range_names "range/images/f_%06d.dpx" 86 87
+        check_range "range of files 000086 to 000087, 2 files decoded, 26 image files and 1 audio file not decoded" "${range_names} range/notes.txt" ${package} --end 87
+        range_names "range/images/f_%06d.dpx" 114 115
+        check_range "range of files 000114 to 000115, 2 files decoded, 26 image files and 1 audio file not decoded" "${range_names} range/notes.txt" ${package} --start 114
+
+        # count of files across the gap (only the files present are counted)
+        range_names "range/images/f_%06d.dpx" 90 91 92 93 94 95 98 99
+        check_range "range of files 000090 to 000099, 8 files decoded" "${range_names} range/notes.txt" ${package} --start 000090 --count 8
+
+        # times with the frame rate: position floor(time x 24000/1001 + 1/16) among the files present, -to excluded
+        range_names "range/images/f_%06d.dpx" 100 101 102 103 104 105
+        check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" ${package} -ss 0.5 -t 0.25
+        check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" ${package} -ss 0.5 -to 00:00:00.75
+        range_names "range/images/f_%06d.dpx" 92 93 94 95 98 99
+        check_range "range of files 000092 to 000099, 6 files decoded" "${range_names} range/notes.txt" ${package} -ss 250ms -t 0.25
+    done
+
+    # bounds in the gap of the names (96 and 97, not counted in the times): consecutive ranges write each file once
+    check_chain range/images range_v1 "--end 96" "--start 97"
+    check_chain range/images range_v1 "-to 0.417" "-ss 00:00:00.417"
+    range_names "range/images/f_%06d.dpx" 98 99 100 101 102 103
+    check_range "range of files 000098 to 000103, 6 files decoded" "${range_names} range/notes.txt" range_v1 -start_number 96 -t 0.25
+    check_range "range of files 000098 to 000103, 6 files decoded" "${range_names} range/notes.txt" range_v1 -ss 0.417 -t 0.25
+
+    # times: the file displayed at this time, or the next file if the time is 1/16 of a frame or less before it (rounding error), e.g. 503.9
+    # and 503.999 frames at 24000/1001; the end is the time of -to, or the time of -ss plus -t, excluded; 5 s at 24 fps are 120 files
+    mkdir -p range_time/images range_24/images || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=8x8:rate=24 -frames:v 510 -pix_fmt rgb24 range_time/images/f_%04d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=8x8:rate=24 -frames:v 150 -pix_fmt rgb24 range_24/images/f_%04d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    encode range_time -framerate 24000/1001
+    encode range_24 -framerate 24
+    check_range "range of files 0504, 1 file decoded" "range_time/images/f_0504.dpx" range_time -ss 21.017 -frames:v 1
+    check_range "range of files 0505, 1 file decoded" "range_time/images/f_0505.dpx" range_time -ss 21.020792 -frames:v 1
+    range_names "range_time/images/f_%04d.dpx" 502 503
+    check_range "range of files 0502 to 0503, 2 files decoded" "${range_names}" range_time -ss 20.9 -to 21.017
+    range_names "range_time/images/f_%04d.dpx" 502 503 504
+    check_range "range of files 0502 to 0504, 3 files decoded" "${range_names}" range_time -ss 20.9 -to 21.020792
+    range_names "range_time/images/f_%04d.dpx" {1..119}
+    check_range "range of files 0001 to 0119, 119 files decoded" "${range_names}" range_time -t 5
+    range_names "range_24/images/f_%04d.dpx" {1..120}
+    check_range "range of files 0001 to 0120, 120 files decoded" "${range_names}" range_24 -t 5
+    range_names "range_24/images/f_%04d.dpx" {25..144}
+    check_range "range of files 0025 to 0144, 120 files decoded" "${range_names}" range_24 -ss 1 -t 5
+    check_refused "no file in the range of files -ss 21.020792 -to 21.017" range_time.mkv -ss 21.020792 -to 21.017
+
+    # frame duration less than 2 units of the timestamps (1 ms): the times can not tell the frames apart, they are not checked
+    mkdir -p range_fast/images || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=8x8:rate=24 -frames:v 60 -pix_fmt rgb24 range_fast/images/f_%04d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    encode range_fast -framerate 1200
+    range_names "range_fast/images/f_%04d.dpx" {2..30}
+    check_range "range of files 0002 to 0030, 29 files decoded" "${range_names}" range_fast --start 2 --end 30
+
+    # consecutive ranges covering the whole image sequence write each file once: bounds at the time of a file with 3 decimals (truncated) or
+    # as hh:mm:ss.fff (rounded), with -to or with -t; -t from -ss is not a count of files (1.5 s is 35.964 frames: 36 from 0, 35 from 36)
+    bounds=(1 37 100 101 255 256 333 479 503 504)
+    chain_to=()
+    chain_t=()
+    previous=0
+    previous_text=
+    for ((i = 0; i < ${#bounds[@]}; i++)) ; do
+        bound="${bounds[i]}"
+        if ((i % 2)) ; then
+            ms=$(((bound * 1001 + 12) / 24))
+            printf -v text "%02d:%02d:%02d.%03d" $((ms / 3600000)) $((ms / 60000 % 60)) $((ms / 1000 % 60)) $((ms % 1000))
+        else
+            ms=$((bound * 1001 / 24))
+            printf -v text "%d.%03d" $((ms / 1000)) $((ms % 1000))
+        fi
+        printf -v duration "%d.%03d" $(((ms - previous) / 1000)) $(((ms - previous) % 1000))
+        chain_to[i]="${previous_text:+-ss ${previous_text} }-to ${text}"
+        chain_t[i]="${previous_text:+-ss ${previous_text} }-t ${duration}"
+        previous="${ms}"
+        previous_text="${text}"
+    done
+    chain_to[i]="-ss ${previous_text}"
+    chain_t[i]="-ss ${previous_text}"
+    check_chain range_time/images range_time "${chain_to[@]}"
+    check_chain range_time/images range_time "${chain_t[@]}"
+    chain_t=("-t 1.5")
+    for ((i = 1; i < 15; i++)) ; do
+        chain_t[i]="-ss $((i * 3 / 2)).$((i % 2 * 5)) -t 1.5"
+    done
+    check_chain range_time/images range_time "${chain_t[@]}"
+
+    # FFmpeg names, same files as the own options
+    range_names "range/images/f_%06d.dpx" 90 91 92 93 94 95 98 99
+    check_range "range of files 000090 to 000099, 8 files decoded" "${range_names} range/notes.txt" range_v1 -start_number 90 --end 99
+    for option in -frames:v -vframes -frames ; do
+        check_range "range of files 000090 to 000099, 8 files decoded" "${range_names} range/notes.txt" range_v1 --start 90 ${option} 8
+    done
+    range_names "range/images/f_%06d.dpx" 100 101 102 103 104 105
+    check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" range_v1 --start 100 --end 105
+
+    # refused, nothing written
+    check_refused "invalid --start value" range_v1.mkv --start 9a
+    check_refused "invalid --count value" range_v1.mkv --count 0
+    check_refused "invalid -t value" range_v1.mkv -t 0
+    check_refused "invalid -ss value" range_v1.mkv -ss 1:60
+    check_refused "option --count can not be used with --end, both set the end" range_v1.mkv --end 99 --count 2
+    check_refused "option -ss can not be used with --start, both set the start" range_v1.mkv --start 90 -ss 1
+    check_refused "option -frames:v can not be used with -t, both set the end" range_v1.mkv -t 1 -frames:v 2
+    check_refused "no file in the range of files --start 96 --end 97, the image sequence has 28 files, 000086 to 000115" range_v1.mkv --start 96 --end 97
+    check_refused "no file in the range of files -ss 2, the image sequence has 28 files" range_v2.mkv -ss 2
+    check_refused "option --start can not be used with --check" range_v1.mkv --start 90 --check
+    check_refused "option --start is only for the decoding" range_v1.mkv --start 90 --info
+    check_refused "option --start can be used with only one input" range_v1.mkv --start 90 range_v2.mkv
+    check_refused "range of files at encoding is not done yet" range --start 90
+    check_refused "range of files at encoding is not done yet" range/images/f_000090.dpx --count 2
+    check_refused "not yet tested" range -t 1
+    check_refused "not yet tested" range/images/f_000090.dpx -ss 1
+    check_errors "not yet tested" "invalid" -y range -t abc
+    check_errors "not yet tested" "both set" -y range -ss 1 -ss 2
+    check_errors "not yet tested" "invalid" --info range_v1.mkv -t abc
+
+    # options after the output file name of the form "-i input output": also a range of files, never for FFmpeg
+    file="-i range_v1.mkv range_output_i --start 114"
+    run_rawcooked -y -i range_v1.mkv range_output_i --start 114
+    if check_success "range of files rejected" "range of files accepted" ; then
+        if [ ! -e range_output_i/range/images/f_000114.dpx ] || [ ! -e range_output_i/range/images/f_000115.dpx ] || [ -e range_output_i/range/images/f_000113.dpx ] ; then
+            echo "NOK: ${test}/${file}, not the image files of the range written" >&${fd}
+            status=1
+        else
+            echo "OK: ${test}/${file}, 2 image files written" >&${fd}
+        fi
+    fi
+    check_errors "not yet tested" "" -y --accept-gaps -i range range_i.mkv -t 1
+
+    # with --edit (without -threads of run_rawcooked, also refused with --edit)
+    file="range_v1.mkv --start 90 --edit"
+    rawcooked --start 90 --edit dpx.creator=range range_v1.mkv >/dev/null 2>"${temp_path}/stderr"
+    cmd_status="${?}"
+    read_file cmd_stderr "${temp_path}/stderr"
+    if ! check_failure "range of files rejected" "range of files accepted" ; then
+        :
+    elif ! contains "option --start can not be used with --edit" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, message \"option --start can not be used with --edit\" not found: ${cmd_stderr}" >&${fd}
+        status=1
+    else
+        echo "OK: ${test}/${file}, refused" >&${fd}
+    fi
+
+    # no image sequence, more than one image sequence
+    cp range/audio.wav range_wav/ || fatal "internal" "cp command failed"
+    cp range/images/f_00008[6-9].dpx range_two/a/ || fatal "internal" "cp command failed"
+    cp range/images/f_00009[0-3].dpx range_two/b/ || fatal "internal" "cp command failed"
+    encode range_wav
+    encode range_two
+    check_refused "option --count needs an image sequence, the file has none" range_wav.mkv --count 1
+    check_refused "option --start needs only one image sequence, the file has 2" range_two.mkv --start 86
+
+    # first file of the range not a keyframe; decoders
+    package_suffix="_gop"
+    encode range/images -g 5
+    package_suffix=
+    check_refused "the range of files can not start with images/f_000087.dpx, its frame is not a keyframe" images_gop.mkv --start 87
+    source_path="range"
+    range_names "images/f_%06d.dpx" 91 92 93 94 95 98 99
+    decoders="internal"
+    run_rawcooked --decoder ffmpeg --version
+    if [ "${cmd_status}" -eq "0" ] ; then
+        decoders="${decoders} ffmpeg internal+ffmpeg"
+    fi
+    for decoder in ${decoders} ; do
+        check_range "range of files 000091 to 000099, 7 files decoded, 21 image files not decoded" "${range_names}" images_gop --decoder ${decoder} --start 91 --count 7
+    done
+
+    # frame numbers with more digits (9 to 10)
+    mkdir -p range_digits || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=16x16:rate=24 -frames:v 5 -pix_fmt rgb24 -start_number 8 range_digits/frame%d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    encode range_digits
+    source_path="."
+    check_range "range of files 9 to 10, 2 files decoded, 3 image files not decoded" "range_digits/frame9.dpx range_digits/frame10.dpx" range_digits --start 9 --end 10
+
+    # package of a previous version
+    source_path="BuggyPackages/CompatibleVersion/RAWcooked_18.10.1"
+    check_range "range of files 1, 1 file decoded" "directory/1.dpx directory/a directory/empty directory/hashes.md5" "${source_path}/18.10.1.20200219all" --start 1
+
+    clean
+popd >/dev/null 2>&1
+
+exit ${status}

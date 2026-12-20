@@ -56,6 +56,9 @@ public:
     // Parts of the slices are checked in parallel if there is a pool (big frames)
     static bool SliceCrc_Error(const uint8_t* Buffer, size_t Buffer_Size, ThreadPool* Pool);
 
+    // Frame which can be decoded without the previous frames (first bit of the frame)
+    static bool IsKeyFrame(const uint8_t* Buffer, size_t Buffer_Size);
+
 private:
     // Parameters
     parameters                  P;

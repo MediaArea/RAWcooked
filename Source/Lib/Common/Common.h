@@ -81,6 +81,31 @@ string QuotedName(const string& Name); // Name between double quotes for the com
 //---------------------------------------------------------------------------
 // File names
 bool FileName_FrameNumber(const string& Name, size_t& Number_Pos, size_t& Number_Size); // Frame number of a file of a sequence: the last digits (up to 9) of the file name, not of the directory names; Number_Pos is the position of its first digit and Number_Size its count of digits, false if the file name has no digit
+bool FileName_FrameNumber(const string& Name, uint64_t& Number); // Same, value of the frame number
+
+// Range of files of an image sequence: its start and its end are a frame number in the file name (see FileName_FrameNumber(), compared as
+// numbers) or a time from the start of the stream (position of a file among the files present, from the frame rate), its end may be a count of
+// files from the start or a duration
+struct file_range
+{
+    enum unit : uint8_t
+    {
+        Unit_None,                  // First file, last file
+        Unit_Number,                // Frame number, the end is included
+        Unit_Time,                  // Microseconds from the start of the stream, the end is excluded
+        Unit_Count,                 // Count of files from the start (end only), only the files present (a gap is not counted)
+        Unit_Duration,              // Microseconds from the start (end only), the count of files is computed from it and the frame rate
+    };
+    unit                        Start_Unit = Unit_None;
+    unit                        End_Unit = Unit_None;
+    uint64_t                    Start = 0;
+    uint64_t                    End = 0;
+    string                      Start_Option; // Option which sets the start, for the messages
+    string                      End_Option; // Option which sets the end
+    string                      Options; // Options and values as given on the command line
+
+    bool                        IsSet() const { return Start_Unit != Unit_None || End_Unit != Unit_None; }
+};
 
 //---------------------------------------------------------------------------
 // Common types

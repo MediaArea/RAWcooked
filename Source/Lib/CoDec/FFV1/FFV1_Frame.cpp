@@ -504,6 +504,15 @@ bool ffv1_frame::SliceCrc_Error(const uint8_t* Buffer, size_t Buffer_Size, Threa
     return Error;
 }
 
+//---------------------------------------------------------------------------
+bool ffv1_frame::IsKeyFrame(const uint8_t* Buffer, size_t Buffer_Size)
+{
+    // keyframe, as in Process()
+    rangecoder E(Buffer, Buffer_Size, default_state_transitions);
+    uint8_t State = states_default;
+    return E.b(State);
+}
+
 //***************************************************************************
 // Errors
 //***************************************************************************

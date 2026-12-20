@@ -248,6 +248,7 @@ ELEMENT_BEGIN(Segment)
 ELEMENT_CASE( 14D9B74, Segment_SeekHead)
 ELEMENT_CASE( 941A469, Segment_Attachments)
 ELEMENT_CASE( F43B675, Segment_Cluster)
+ELEMENT_CASE( 549A966, Segment_Info)
 ELEMENT_CASE( 654AE6B, Segment_Tracks)
 ELEMENT_END()
 
@@ -370,6 +371,10 @@ ELEMENT_BEGIN(Segment_Cluster_BlockGroup)
 ELEMENT_VOID(      21, Segment_Cluster_BlockGroup_Block)
 ELEMENT_END()
 
+ELEMENT_BEGIN(Segment_Info)
+ELEMENT_VOID(   AD7B1, Segment_Info_TimestampScale)
+ELEMENT_END()
+
 ELEMENT_BEGIN(Segment_Tracks)
 ELEMENT_CASE(      2E, Segment_Tracks_TrackEntry)
 ELEMENT_END()
@@ -377,6 +382,7 @@ ELEMENT_END()
 ELEMENT_BEGIN(Segment_Tracks_TrackEntry)
 ELEMENT_VOID(       6, Segment_Tracks_TrackEntry_CodecID)
 ELEMENT_VOID(    23A2, Segment_Tracks_TrackEntry_CodecPrivate)
+ELEMENT_VOID(   3E383, Segment_Tracks_TrackEntry_DefaultDuration)
 ELEMENT_VOID(      57, Segment_Tracks_TrackEntry_TrackNumber)
 ELEMENT_CASE(      60, Segment_Tracks_TrackEntry_Video)
 ELEMENT_END()
@@ -419,6 +425,10 @@ void matroska::Shutdown()
     if (Shutdown_IsDone)
         return; // Already done, e.g. before the destructor for getting the results of the checks
     Shutdown_IsDone = true;
+
+    // Range of files without a frame in the file (e.g. truncated file), the attachments are written
+    if (Range_Attachments_Wait && Decoding_IsInit && !Decoders_AreMissing && !IsRejected)
+        Range_Attachments_Write();
 
     // Tracks
     for (size_t i = 0; i < TrackInfo.size(); i++)
@@ -575,6 +585,10 @@ void matroska::ParseBuffer()
         Hashes_FromRAWcooked = new hashes(Errors);
     if (Actions[Action_Conch] || Actions[Action_Info])
         Hashes_FromAttachments = new hashes(Errors);
+    if (Range && Actions[Action_Decode])
+        Range_Attachments_Wait = true; // Nothing is written before the checks of the range of files
+    else
+        Range = nullptr;
 
     Levels[Level].Offset_End = Buffer.Size();
     Levels[Level].SubElements = &matroska::SubElements__;
@@ -624,6 +638,8 @@ void matroska::ParseBuffer()
             OutputHash = nullptr;
             break;
         }
+        if (Range_IsDone)
+            break; // Last frame of the range of files, the rest of the file is not needed
         if (!IsList)
             Buffer_Offset = Levels[Level].Offset_End;
         if (Buffer_Offset <= Element_Begin_Offset)
@@ -1333,14 +1349,203 @@ bool matroska::Decoding_Init()
         return true;
     }
 
+    // Range of files, once (this function is called at each cluster)
+    if (Range && !Range_Track && Range_Init())
+        return true;
+
     // Init
     for (const auto& TrackInfo_Current : TrackInfo)
-        if (TrackInfo_Current && TrackInfo_Current->Init(Buffer.Data()))
+        if (TrackInfo_Current && !TrackInfo_Current->IsNotDecoded && TrackInfo_Current->Init(Buffer.Data()))
             Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Format_Undetected, string());
     if (ReversibilityData && !FrameWriter_Template->Compound)
         InitOutput_Find();
 
     return false;
+}
+
+//---------------------------------------------------------------------------
+// Frame number of a file as in its name (e.g. 0086000), or its name if it has no frame number
+static string Range_NumberText(const string& Name)
+{
+    size_t Number_Pos, Number_Size;
+    if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
+        return Name;
+    return Name.substr(Number_Pos, Number_Size);
+}
+
+//---------------------------------------------------------------------------
+// A time of a range of files selects the file displayed at this time, or the next file if the time is 1/Range_TimeRounding of a frame or
+// less before it (rounding error, e.g. a time with 3 decimals)
+static const uint64_t Range_TimeRounding = 16;
+
+//---------------------------------------------------------------------------
+static string Range_CountText(size_t Count, const char* Name)
+{
+    return to_string(Count) + ' ' + Name + (Count > 1 ? "s" : "");
+}
+
+//---------------------------------------------------------------------------
+// Frames of the image sequence in the range of files, the other tracks are not decoded; before the init of the tracks
+// Returns true if the range is refused (nothing is written)
+bool matroska::Range_Init()
+{
+    // Track of the image sequence, only one
+    size_t ImageSequences = 0;
+    for (const auto& TrackInfo_Current : TrackInfo)
+    {
+        if (!TrackInfo_Current)
+            continue;
+        if (TrackInfo_Current->ReversibilityData)
+            TrackInfo_Current->ReversibilityData->SetBaseData(Buffer.Data());
+        if (TrackInfo_Current->IsImageSequence())
+        {
+            Range_Track = TrackInfo_Current;
+            ImageSequences++;
+        }
+    }
+    if (ReversibilityData || !ImageSequences) // Reversibility data of the container: a file for all the tracks (e.g. AVI)
+    {
+        Range_Refuse("option " + (Range->Start_Option.empty() ? Range->End_Option : Range->Start_Option) + " needs an image sequence, the file has none");
+        return true;
+    }
+    if (ImageSequences > 1)
+    {
+        Range_Refuse("option " + (Range->Start_Option.empty() ? Range->End_Option : Range->Start_Option) + " needs only one image sequence, the file has " + to_string(ImageSequences));
+        return true;
+    }
+    const auto& Data = *Range_Track->ReversibilityData;
+    const auto Count = Data.Count();
+
+    // Times: positions among the files present, from the frame rate
+    const auto DefaultDuration = Range_Track->DefaultDuration;
+    const auto& Time_Option = Range->Start_Unit == file_range::Unit_Time ? Range->Start_Option : (Range->End_Unit == file_range::Unit_Time || Range->End_Unit == file_range::Unit_Duration) ? Range->End_Option : string();
+    if (!Time_Option.empty() && !DefaultDuration)
+    {
+        Range_Refuse("option " + Time_Option + " needs the frame rate, it is not in the file, use " + (Time_Option == "-t" ? "--count" : "--start, --end or --count") + " instead");
+        return true;
+    }
+    auto Position = [&](uint64_t Time) // Microseconds to the position of the file at this time, floor(time / frame duration + 1 / Range_TimeRounding)
+    {
+        const auto Time_ns = Time * 1000;
+        auto Result = Time_ns / DefaultDuration;
+        if (DefaultDuration - Time_ns % DefaultDuration <= DefaultDuration / Range_TimeRounding)
+            Result++; // Rounding error, next file
+        return Result;
+    };
+
+    // Files in the range, in the order of the frames; the end is a time (excluded) or a count of files, -t is from the time of -ss if any
+    const auto Start_IsTime = Range->Start_Unit == file_range::Unit_Time;
+    const uint64_t Begin = Start_IsTime ? Position(Range->Start) : 0;
+    const uint64_t End = Range->End_Unit == file_range::Unit_Time ? Position(Range->End) : (Range->End_Unit == file_range::Unit_Duration && Start_IsTime) ? Position(Range->Start + Range->End) : (uint64_t)-1; // Excluded
+    const uint64_t Max = Range->End_Unit == file_range::Unit_Count ? Range->End : (Range->End_Unit == file_range::Unit_Duration && !Start_IsTime) ? Position(Range->End) : (uint64_t)-1;
+    const auto HasNumbers = Range->Start_Unit == file_range::Unit_Number || Range->End_Unit == file_range::Unit_Number;
+    Range_IsSelected.assign(Count, false);
+    size_t First = (size_t)-1;
+    size_t Selected = 0;
+    for (size_t i = (size_t)min<uint64_t>(Begin, Count); i < Count && i < End && Selected < Max; i++)
+    {
+        if (HasNumbers)
+        {
+            uint64_t Number;
+            if (!FileName_FrameNumber(Data.Data(reversibility::element::FileName, i), Number)
+             || (Range->Start_Unit == file_range::Unit_Number && Number < Range->Start)
+             || (Range->End_Unit == file_range::Unit_Number && Number > Range->End))
+                continue;
+        }
+        Range_IsSelected[i] = true;
+        if (First == (size_t)-1)
+            First = i;
+        Range_Last = i;
+        Selected++;
+    }
+    if (!Selected)
+    {
+        auto Sequence = Range_NumberText(Data.Data(reversibility::element::FileName, 0));
+        if (Count > 1)
+            Sequence += " to " + Range_NumberText(Data.Data(reversibility::element::FileName, Count - 1));
+        Range_Refuse("no file in the range of files " + Range->Options + ", the image sequence has " + Range_CountText(Count, "file") + ", " + Sequence);
+        return true;
+    }
+    const auto Times_AreChecked = DefaultDuration >= 2 * TimestampScale; // Else rounded timestamps can not tell the frames apart
+    if (Times_AreChecked)
+    {
+        // Each frame of the range is checked against the time of its file (see ProcessBlock()), else a missing or an extra frame anywhere could
+        // put the frames of the range under the names of other files and the frames of the whole track are counted, as without a range of files
+        Range_Track->Range_Begin = First;
+        Range_Track->Range_End = Range_Last + 1;
+    }
+    Range_CanStop = Times_AreChecked && !OutputHash && (Cluster_Offset != (size_t)-1 || Attachments_IsParsed); // All the attachments are known
+
+    // Files not decoded, not missing
+    if (Hashes_FromRAWcooked)
+        for (size_t i = 0; i < Count; i++)
+            if (!Range_IsSelected[i])
+                Hashes_FromRAWcooked->NotSelected(Data.Data(reversibility::element::FileName, i));
+    size_t Audio_NotDecoded = 0;
+    size_t Other_NotDecoded = 0;
+    for (const auto& TrackInfo_Current : TrackInfo)
+    {
+        if (!TrackInfo_Current || TrackInfo_Current == Range_Track)
+            continue;
+        TrackInfo_Current->IsNotDecoded = true;
+        auto Track_Data = TrackInfo_Current->ReversibilityData;
+        if (!Track_Data)
+            continue;
+        if (Track_Data->Unique())
+        {
+            (TrackInfo_Current->IsAudio() ? Audio_NotDecoded : Other_NotDecoded)++;
+            if (Hashes_FromRAWcooked)
+                Hashes_FromRAWcooked->NotSelected(Track_Data->Data(reversibility::element::FileName)); // As registered
+        }
+        else
+        {
+            Other_NotDecoded += Track_Data->Count();
+            if (Hashes_FromRAWcooked)
+                for (size_t i = 0; i < Track_Data->Count(); i++)
+                    Hashes_FromRAWcooked->NotSelected(Track_Data->Data(reversibility::element::FileName, i));
+        }
+    }
+
+    // Info
+    Range_Info = "range of files " + Range_NumberText(Data.Data(reversibility::element::FileName, First));
+    if (Range_Last != First)
+        Range_Info += " to " + Range_NumberText(Data.Data(reversibility::element::FileName, Range_Last));
+    Range_Info += ", " + Range_CountText(Selected, "file") + " decoded";
+    vector<string> NotDecoded;
+    if (Count - Selected)
+        NotDecoded.push_back(Range_CountText(Count - Selected, "image file"));
+    if (Audio_NotDecoded)
+        NotDecoded.push_back(Range_CountText(Audio_NotDecoded, "audio file"));
+    if (Other_NotDecoded)
+        NotDecoded.push_back(Range_CountText(Other_NotDecoded, "other file"));
+    for (size_t i = 0; i < NotDecoded.size(); i++)
+        Range_Info += (i ? (i + 1 == NotDecoded.size() ? " and " : ", ") : ", ") + NotDecoded[i];
+    if (!NotDecoded.empty())
+        Range_Info += " not decoded";
+
+    return false;
+}
+
+//---------------------------------------------------------------------------
+// Range of files refused: nothing is written, the parsing is stopped
+void matroska::Range_Refuse(const string& Message)
+{
+    Range_Error = Message;
+    Range_Info.clear();
+    Range_Attachments.clear();
+    SetDetected();
+    IsRejected = true;
+    IsList = true;
+    Buffer_Offset = Buffer.Size();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Range_Attachments_Write()
+{
+    Range_Attachments_Wait = false;
+    for (const auto& Attachment : Range_Attachments)
+        AttachedFile_Write(Attachment.Name, buffer_view(Attachment.Content.Data(), Attachment.Content.Size()), Attachment.IsEmpty);
+    Range_Attachments.clear();
 }
 
 //---------------------------------------------------------------------------
@@ -1540,6 +1745,61 @@ void matroska::ProcessBlock()
         auto CurrentBufferOffset = Buffer_Offset + TrackID_Size + 3;
         auto CurrentBufferData = Buffer.Data() + CurrentBufferOffset;
         auto CurrentBufferSize = Levels[Level].Offset_End - CurrentBufferOffset;
+
+        // Range of files: only the frames of the image sequence in the range, the first one of the range (or after frames out of the range) must
+        // be decodable without the previous frames
+        size_t Range_Pos = (size_t)-1;
+        if (Range)
+        {
+            if (TrackInfo_Current != Range_Track)
+                return; // Not decoded
+            Range_Pos = TrackInfo_Current->ReversibilityData->Pos();
+            const auto DefaultDuration = TrackInfo_Current->DefaultDuration;
+            const auto Time_Delta = ((int64_t)Cluster_Timestamp + Block_Timestamp) * (int64_t)TimestampScale - (int64_t)(Range_Pos * DefaultDuration); // From the time of the file
+            const auto Time_IsWrong = Time_Delta > (int64_t)(DefaultDuration / 2) || Time_Delta < -(int64_t)(DefaultDuration / 2);
+            if (!Range_Pos && Time_Delta && TrackInfo_Current->Range_End != (size_t)-1)
+            {
+                // First frame not at time 0: a track starting later (by any value, timestamps are rounded) or frames missing at the start, which
+                // can not be told apart, so the times are not checked and the frames of the whole track are counted, as without a range of files
+                TrackInfo_Current->Range_Begin = 0;
+                TrackInfo_Current->Range_End = (size_t)-1;
+                Range_CanStop = false;
+            }
+            if (Range_Pos >= Range_IsSelected.size() || !Range_IsSelected[Range_Pos])
+            {
+                TrackInfo_Current->ReversibilityData->NextFrame(); // Next file for the next frame
+                return;
+            }
+            if (Time_IsWrong && TrackInfo_Current->Range_End != (size_t)-1) // Times are checked, see Range_Init()
+            {
+                // Frame not at the time of its file: a missing or an extra frame before it (e.g. damaged block) would put the frames under the
+                // names of other files, the frames are not decoded from this one
+                string FileName = TrackInfo_Current->ReversibilityData->Data(reversibility::element::FileName);
+                FormatPath(FileName);
+                Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Time, FileName);
+                if (Range_Last > Range_Pos)
+                {
+                    if (Range_Last > Range_Pos + 1)
+                        Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Time, "...");
+                    string FileName2 = TrackInfo_Current->ReversibilityData->Data(reversibility::element::FileName, Range_Last);
+                    FormatPath(FileName2);
+                    Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Frame_Compressed_Time, FileName2);
+                }
+                Range_IsSelected.clear(); // The next frames are skipped
+                TrackInfo_Current->Range_End = Range_Pos; // Not also missing frames
+                Range_IsDone = Range_CanStop;
+                return;
+            }
+            if ((!Range_Pos || !Range_IsSelected[Range_Pos - 1]) && !TrackInfo_Current->IsKeyFrame(CurrentBufferData, CurrentBufferSize))
+            {
+                string FileName = TrackInfo_Current->ReversibilityData->Data(reversibility::element::FileName);
+                FormatPath(FileName);
+                Range_Refuse("the range of files can not start with " + FileName + ", its frame is not a keyframe (package encoded with -g more than 1)");
+                return;
+            }
+            if (Range_Attachments_Wait)
+                Range_Attachments_Write();
+        }
         if (Output_Track && Output_Track != TrackInfo_Current && (Output_Track->Output_IsShared() || TrackInfo_Current->Output_IsShared()))
             Output_Wait(); // Outputs of different tracks may share data (e.g. compound file)
         Output_Track = TrackInfo_Current;
@@ -1551,6 +1811,9 @@ void matroska::ProcessBlock()
         auto Data = new block_data(FileMap, Block_Pool, CurrentBufferData, CurrentBufferSize, Padding, Levels[Level].Offset_End + Padding <= Readable_End);
         TrackInfo_Current->Process(Data->Data, CurrentBufferSize, Data);
         Data->Release();
+
+        if (Range_Pos == Range_Last && Range_CanStop)
+            Range_IsDone = true; // Last frame of the range of files, the parsing is stopped
     }
 }
 
@@ -1574,6 +1837,26 @@ void matroska::Segment_Cluster_Timestamp()
         Cluster_Timestamp |= Buffer[Buffer_Offset];
         Buffer_Offset++;
     }
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Info()
+{
+    IsList = true;
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Info_TimestampScale()
+{
+    // Unsigned integer of 1 to 8 bytes, in nanoseconds
+    auto Size = Levels[Level].Offset_End - Buffer_Offset;
+    if (!Size || Size > 8)
+        return; // Invalid, default value
+    uint64_t Value = 0;
+    for (size_t i = 0; i < Size; i++)
+        Value = (Value << 8) | Buffer[Buffer_Offset + i];
+    if (Value)
+        TimestampScale = Value;
 }
 
 //---------------------------------------------------------------------------
@@ -1651,6 +1934,19 @@ void matroska::Segment_Tracks_TrackEntry_CodecPrivate()
     track_info* TrackInfo_Current = TrackInfo[TrackInfo_Pos];
     if (TrackInfo_Current->OutOfBand(Buffer.Data() + Buffer_Offset, Levels[Level].Offset_End - Buffer_Offset))
         Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Format_Undetected, string());
+}
+
+//---------------------------------------------------------------------------
+void matroska::Segment_Tracks_TrackEntry_DefaultDuration()
+{
+    // Unsigned integer of 1 to 8 bytes, in nanoseconds
+    auto Size = Levels[Level].Offset_End - Buffer_Offset;
+    if (!Size || Size > 8)
+        return; // Invalid, unknown
+    uint64_t Value = 0;
+    for (size_t i = 0; i < Size; i++)
+        Value = (Value << 8) | Buffer[Buffer_Offset + i];
+    TrackInfo[TrackInfo_Pos]->DefaultDuration = Value;
 }
 
 //---------------------------------------------------------------------------
@@ -1970,6 +2266,18 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem
 //---------------------------------------------------------------------------
 void matroska::AttachedFile_Write(const string& Name, const buffer_view& Content, bool IsEmpty)
 {
+    if (Range_Attachments_Wait)
+    {
+        // Range of files: written after the checks of the range
+        range_attachment Attachment;
+        Attachment.Name = Name;
+        if (!IsEmpty)
+            Attachment.Content.Create(Content.Data(), Content.Size());
+        Attachment.IsEmpty = IsEmpty;
+        Range_Attachments.push_back(move(Attachment));
+        return;
+    }
+
     raw_frame RawFrame;
     if (!IsEmpty)
         RawFrame.SetPre(Content);

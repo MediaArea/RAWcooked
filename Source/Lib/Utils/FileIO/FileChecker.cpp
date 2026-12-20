@@ -29,6 +29,7 @@ namespace filechecker_issue {
             "extra frame in source (missing frames in compressed file)",
             "track format (unsupported)",
             "audio size not same as in the file header (missing or extra audio in compressed file)",
+            "frame not at the time of its file (missing or extra frames before it in compressed file)",
         };
 
         namespace undecodable { static_assert(Max == sizeof(MessageText) / sizeof(const char*), IncoherencyMessage); }
