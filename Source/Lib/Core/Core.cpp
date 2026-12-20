@@ -834,6 +834,16 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     Height = SingleFile.FrameHeight;
     MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
     NeedsCheck = SingleFile.ParserCode == Parser_EXR; // As tested by ParseFile_Input()
+
+    // License, before the analysis of the other files of a sequence
+    if (IsFlavorKnown && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.IgnoreLicenseKey && !Global.License.IsSupported(SingleFile.ParserCode, (uint8_t)SingleFile.Flavor))
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Error: input format flavor " << Flavor << " is not supported by the current license key.\n"
+                "       Please contact info@mediaarea.net for a quote or a temporary key." << endl;
+        return true;
+    }
+
     if (SingleFile.IsSequence)
     {
         auto OnlyListedFiles = Global.HasAtLeastOneFile && Global.FileOption_IsProvided && Global.Inputs.size() == 1; // Only the given file, but whole sequences of a package
