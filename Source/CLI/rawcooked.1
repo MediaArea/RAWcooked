@@ -119,6 +119,15 @@ Values with \fIvulkan\fR use any Vulkan device, including a CPU implementation (
 .br
 The default value is \fIauto\fR if the video encoder is ffv1_vulkan, else \fIinternal\fR.
 .TP
+.B --io \fIvalue\fR
+Set the method used for reading the Matroska file when decoding or checking (including the check after encoding) to \fIvalue\fR.
+.br
+Possible values are \fImmap\fR (memory mapping), \fIfstream\fR (C++ file streams), \fIfopen\fR (C standard I/O), \fIopen\fR (POSIX open and read) and \fIcreatefile\fR (CreateFile and ReadFile, Windows only).
+.br
+Another method than \fImmap\fR may be faster when reading is slow on some drives or network shares.
+.br
+The default value is \fImmap\fR.
+.TP
 .B --io-threads \fIvalue\fR
 Force the number of IO threads to \fIvalue\fR.
 .br

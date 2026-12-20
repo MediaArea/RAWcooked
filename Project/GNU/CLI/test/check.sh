@@ -116,6 +116,18 @@ pushd "${files_path}" >/dev/null 2>&1
 
     cp -f "${file}" "${file}.orig" || fatal "internal" "cp command failed"
 
+    # valid mkv with each io method
+    io_methods="mmap fstream fopen open"
+    if [ -n "${WINDOWS}" ] ; then
+        io_methods+=" createfile"
+    fi
+    for io in ${io_methods} ; do
+        run_rawcooked --io ${io} --check "${file}"
+        check_success "test failed on valid mkv with --io ${io}" "test succeeded on valid mkv with --io ${io}"
+    done
+    run_rawcooked --io unknown --check "${file}"
+    check_failure "unknown io value rejected" "unknown io value accepted"
+
     # valid mkv
     run_rawcooked --check "${file}" -o ./
     check_success "test failed on valid mkv with output set to source directory" "test succeeded on valid mkv with output set to source directory"
