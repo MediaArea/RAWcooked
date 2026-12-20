@@ -527,10 +527,20 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     auto Encoding = Find();
     if (Encoding == Encodings.end())
     {
-        if (std::any_of(Saves.begin(), Saves.end(), [Id](const save& Save) { return Save.Id == Id; }))
+        const auto Save = std::find_if(Saves.begin(), Saves.end(), [Id](const save& Item) { return Item.Id == Id; });
+        if (Save == Saves.end())
+            Analysis_Cancel(Id);
+        else if (!Save->Worker || Save->Worker->IsCanceled()) // Nothing done yet, or what a canceled one waits for
             Save_Cancel(Id);
         else
-            Analysis_Cancel(Id);
+        {
+            // A part of the files may already have the new values. The save goes on while the question is shown
+            const size_t Pos = Package_Find(Id);
+            if (Message_Ask(QMessageBox::Question, tr("Cancel the save of the metadata of %1?").arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), tr("The file being written is finished first, the files already saved keep the new values."),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
+                            { { QMessageBox::Yes, tr("&Cancel the save") }, { QMessageBox::No, tr("C&ontinue") } }) == QMessageBox::Yes)
+                Save_Cancel(Id); // Nothing if it ended meanwhile
+        }
         return;
     }
     const size_t Pos = Package_Find(Id);
