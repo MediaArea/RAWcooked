@@ -235,6 +235,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
 
     connect(Table, &QTreeWidget::currentItemChanged, this, [this]() { Current_Changed(); });
     connect(Table, &QTreeWidget::itemDoubleClicked, this, [this]() { if (!IsHistory && Button_Package->isEnabled()) Button_Package->click(); });
+    Table->installEventFilter(this); // Enter on a line, as a double click
 
     // Size: the content, limited by the screen
     const int Unit = fontMetrics().height();
@@ -308,6 +309,20 @@ bool GUI_Summary::eventFilter(QObject* Object, QEvent* Event)
     {
         Filter->clear();
         Table->setFocus();
+        return true;
+    }
+
+    // Enter in the text of the filter: to the lines, as in the Files view; not the default button, which closes the window
+    if (Object == Filter && Event->type() == QEvent::KeyPress && (static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Enter))
+    {
+        Table->setFocus();
+        return true;
+    }
+    // Enter on a line: as a double click, as in the Files view; not the default button, which closes the window
+    if (Object == Table && !IsHistory && Event->type() == QEvent::KeyPress && (static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Enter))
+    {
+        if (Button_Package->isEnabled())
+            Button_Package->click();
         return true;
     }
     return QDialog::eventFilter(Object, Event);

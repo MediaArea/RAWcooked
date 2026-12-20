@@ -443,7 +443,7 @@ void GUI_Main::Menu_Create()
 
     //Menu Help
     Menu_Help_Help = new QAction(Menu_Icon("Help.svg"), tr("&Help"), this);
-    Menu_Help_Help->setShortcut(QKeySequence(tr("F1")));
+    Menu_Help_Help->setShortcut(QKeySequence(QKeySequence::HelpContents)); // F1, Cmd+? on macOS
     Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields"));
     connect(Menu_Help_Help, &QAction::triggered, this, &GUI_Main::OnMenu_Help_Help);
 
@@ -1306,8 +1306,16 @@ std::vector<GUI_Main::operation> GUI_Main::Compressed_Operations(operation::kind
         Result.push_back(Operation);
     }
     if (!Refused.isEmpty())
-        Message_Ask(QMessageBox::Warning, Refused.size() == 1 ? tr("%1 is the output file of an encoding which is not finished.").arg(QFileInfo(Refused.front()).fileName()) : tr("%1 packages have output files of encodings which are not finished.").arg(Refused.size()),
-                    Kind == operation::Decode ? tr("The decoding is possible when the encoding is finished.") : tr("The check is possible when the encoding is finished."), QMessageBox::Ok, QMessageBox::Ok);
+    {
+        // As before an encoding: the other packages only if the user wants
+        const QString Text = Refused.size() == 1 ? tr("%1 is the output file of an encoding which is not finished.").arg(QFileInfo(Refused.front()).fileName()) : tr("%1 packages have output files of encodings which are not finished.").arg(Refused.size());
+        const QString Informative = Kind == operation::Decode ? tr("The decoding is possible when the encoding is finished.") : tr("The check is possible when the encoding is finished.");
+        if (Result.empty())
+            Message_Ask(QMessageBox::Warning, Text, Informative, QMessageBox::Ok, QMessageBox::Ok);
+        else if (Message_Ask(QMessageBox::Warning, Text, Informative, QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel,
+                             { { QMessageBox::Ok, Kind == operation::Decode ? tr("&Decode the other packages") : tr("C&heck the other packages") } }) != QMessageBox::Ok)
+            Result.clear();
+    }
     return Result;
 }
 

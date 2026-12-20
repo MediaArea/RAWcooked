@@ -74,7 +74,7 @@ static const gui_option Options_List[] =
     {
         "BinName", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "FFmpeg program (--bin-name)"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "FFmpeg program used for the encoding. "
+        "FFmpeg program used for the encodings and the frame checksums reports (framemd5). "
         "By default ffmpeg-ma is searched in the directory of the program, in its ffmpeg, ffmpeg/lib or ffmpeg/bin subdirectory or in PATH, else ffmpeg in the same directories."),
         gui_option::Type_File,
         "--bin-name %1||(?!" LIBRARY_NAME "$).*",

@@ -1236,7 +1236,7 @@ void GUI_Main::Save_End()
         if (!Save.IsCanceled) // Else the user is there
         {
             const bool IsProblem = Saves_Failed || Saves_Errors; // Also files which were not edited, they are in the dialog of the errors
-            if (Saves_Count > 1)
+            if (Saves_Count > 1 && (Saves_Failed || !Saves_Canceled)) // As the status bar: with a canceled one, the result of the last save
                 Notify(!Saves_Failed ? tr("%1 saves of metadata finished").arg(Saves_Count) : (Saves_Failed == 1 ? tr("1 of %1 saves failed").arg(Saves_Count) : tr("%1 of %2 saves failed").arg(Saves_Failed).arg(Saves_Count)), IsProblem);
             else
                 Notify(Saved_Text, IsProblem);
