@@ -62,6 +62,13 @@ public:
     hashes*                     Hashes_FromAttachments = nullptr;
     output_hash*                OutputHash = nullptr;
     uint64_t                    Decoded_Size = 0; // Size of the files that a decoding writes, known at the end of the parsing if the content is not decoded (--info), 0 if unknown
+    struct decoded_files
+    {
+        string                  FirstName;
+        string                  LastName; // Empty if only one file
+        size_t                  Count = 0;
+    };
+    vector<decoded_files>       Decoded_Files; // Names of the files that a decoding writes (tracks, then attachments), known at the end of the reversibility data parsing (--info)
     vector<string>              Attachments_NotListed; // Attachments not in the reversibility data (e.g. added by another tool after the encoding), not checked, filled by Shutdown()
     const file_range*           Range = nullptr; // Range of files of the image sequence which are decoded, the other tracks are not decoded; nullptr if all files are decoded
     string                      Range_Error; // Range of files refused (e.g. no file in it), before anything is written: the parsing is stopped
@@ -120,6 +127,7 @@ private:
     bool Decoding_IsInit = false; // Init done at the first Cluster, else at the end of the parsing (no Cluster)
     bool Decoding_Init();
     void Decoded_Size_Compute();
+    void Decoded_Files_Compute();
 
     // SeekHead, for finding the attachments after the clusters (e.g. added by another tool)
     size_t Segment_Offset = (size_t)-1; // Start of the Segment content, SeekHead positions are relative to it

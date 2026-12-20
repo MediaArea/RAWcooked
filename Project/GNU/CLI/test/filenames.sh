@@ -26,6 +26,21 @@ check_names() {
 
     run_rawcooked --check "${file}"
     if check_success "encoding failed" "encoded" ; then
+        # names that the decoding writes, shown by --info
+        run_rawcooked --info "${file}.mkv"
+        if check_success "info failed" "info shown" ; then
+            local lines=("Info: Decoding writes ${file}/${prefix}0001.dpx to ${file}/${prefix}0003.dpx (3 files).")
+            for name in "checksums.md5" "${@}" ; do
+                lines+=("Info: Decoding writes ${file}/${name}.")
+            done
+            for line in "${lines[@]}" ; do
+                if [[ "${cmd_stdout}" != *"${line}"* ]] ; then
+                    echo "NOK: ${test}/${file}, '${line}' missing in the --info output" >&${fd}
+                    status=1
+                fi
+            done
+        fi
+
         run_rawcooked --decode "${file}.mkv"
         if check_success "decoding failed" "decoded" ; then
             for name in "${names[@]}" ; do
