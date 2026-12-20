@@ -422,7 +422,7 @@ void GUI_Main::OnMenu_Actions_Queue_Cancel()
     if (Running.Check)
         Texts << (Running.Check == 1 ? tr("1 check runs.") : tr("%1 checks run.").arg(Running.Check));
     if (Running.Report)
-        Texts << (Running.Report == 1 ? tr("1 report runs.") : tr("%1 reports run.").arg(Running.Report));
+        Texts << (Running.Report == 1 ? tr("1 report runs, its file is removed if it is incomplete.") : tr("%1 reports run, their files are removed if they are incomplete.").arg(Running.Report));
     if (Waiting.All())
         Texts << tr("%1 waiting.").arg(Waiting.Text());
     if (Message_Ask(QMessageBox::Question, tr("Cancel everything in the queue?"), Texts.join(QLatin1Char('\n')),
@@ -1710,7 +1710,7 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
         Failed += NotLicensed;
         if (!Failed.isEmpty())
             Message_Ask(QMessageBox::Warning, Failed.size() == 1 ? tr("This operation can not be put again in the queue now.") : tr("%1 operations can not be put again in the queue now.").arg(Failed.size()),
-                        Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue or being saved, has modified metadata or is not in the license, its files were changed, or its output file is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
+                        Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue, being saved or analyzed, has modified metadata or is not in the license (Options > License...), its files were changed, or its output file exists or is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
         return;
     }
     if (IsNotAnalyzed && List.empty())
@@ -1718,5 +1718,5 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
     Failed += NotLicensed;
     if (!Failed.isEmpty())
         Message_Ask(QMessageBox::Warning, Failed.size() == 1 ? tr("This operation can not be started now, it is proposed again at the next start.") : tr("%1 operations can not be started now, they are proposed again at the next start.").arg(Failed.size()),
-                    Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue or being saved, or is not in the license (Options > License...), its files were changed, or its output file exists or is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
+                    Names_List(Failed) + QStringLiteral("\n\n") + tr("The package can not be opened, is in the queue, being saved or analyzed, or is not in the license (Options > License...), its files were changed, or its output file exists or is the one of another operation."), QMessageBox::Ok, QMessageBox::Ok);
 }

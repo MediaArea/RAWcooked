@@ -478,8 +478,11 @@ void GUI_Main::Encoding_Removed(const encoding& Encoding)
     gui_summary_item Item = Summary_Item(Encoding, Packages[Pos]);
     Item.Result = gui_summary_item::Result_Canceled;
     Item.Status = Operation_Canceled(Encoding.Operation.Kind);
-    Item.Start = QDateTime();
+    if (!Encoding.Operation.Part)
+        Item.Start = QDateTime(); // Else a check of several files which waits between 2 files: its first files were checked
     Summary.push_back(Item);
+    if (Item.Start.isValid())
+        History_Add(Item);
     if (Encoding.IsReport())
         return; // A report does not change what the package shows
     Packages[Pos].Status = Item.Status;
@@ -524,10 +527,20 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     auto Encoding = Find();
     if (Encoding == Encodings.end())
     {
-        if (std::any_of(Saves.begin(), Saves.end(), [Id](const save& Save) { return Save.Id == Id; }))
+        const auto Save = std::find_if(Saves.begin(), Saves.end(), [Id](const save& Item) { return Item.Id == Id; });
+        if (Save == Saves.end())
+            Analysis_Cancel(Id);
+        else if (!Save->Worker || Save->Worker->IsCanceled()) // Nothing done yet, or what a canceled one waits for
             Save_Cancel(Id);
         else
-            Analysis_Cancel(Id);
+        {
+            // A part of the files may already have the new values. The save goes on while the question is shown
+            const size_t Pos = Package_Find(Id);
+            if (Message_Ask(QMessageBox::Question, tr("Cancel the save of the metadata of %1?").arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), tr("The file being written is finished first, the files already saved keep the new values."),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
+                            { { QMessageBox::Yes, tr("&Cancel the save") }, { QMessageBox::No, tr("C&ontinue") } }) == QMessageBox::Yes)
+                Save_Cancel(Id); // Nothing if it ended meanwhile
+        }
         return;
     }
     const size_t Pos = Package_Find(Id);
@@ -557,7 +570,7 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     {
         case operation::Decode  : Text = tr("Cancel the decoding of %1?"); Informative = tr("The files already decoded stay."); Accept = tr("&Cancel the decoding"); break;
         case operation::Check   : Text = tr("Cancel the check of %1?"); Accept = tr("&Cancel the check"); break;
-        case operation::Report  : Text = tr("Cancel the report about %1?"); Accept = tr("&Cancel the report"); break;
+        case operation::Report  : Text = tr("Cancel the report about %1?"); Informative = tr("The report file is removed if it is incomplete."); Accept = tr("&Cancel the report"); break;
         default                 : Text = tr("Cancel the encoding of %1?"); Informative = tr("The Matroska file is removed if it is incomplete."); Accept = tr("&Cancel the encoding"); break;
     }
     if (Message_Ask(QMessageBox::Question, Text.arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), Informative,

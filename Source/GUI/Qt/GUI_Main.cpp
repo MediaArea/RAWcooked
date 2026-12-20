@@ -720,7 +720,7 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         const bool IsOne = IsBusy() ? !Count : Count == 1;
         QString Text;
         if (IsBusy())
-            Text = tr("An operation is running.");
+            Text = !Count ? tr("An operation is running.") : (Count == 1 ? tr("An operation is running, and another one is not finished.") : tr("An operation is running, and %1 other ones are not finished.").arg(Count));
         else if (Saves.empty())
             Text = (IsOne ? tr("%1 is not finished.") : tr("%1 are not finished.")).arg(Queued.Text());
         else if (Encodings.empty())
@@ -1120,12 +1120,12 @@ void GUI_Main::Menu_Update()
     const QString NoReport = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsReportQueued ? tr("The package with files to analyze is in the queue, or it is being saved or analyzed") : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
     for (size_t i = 0; i < Menu_Reports_List.size(); i++)
     {
-        if (i == operation::Report_FrameMd5 && !Analyzable.empty() && Uncompressed.empty())
+        if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && Uncompressed.empty())
             Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("The checksums are computed by FFmpeg: not available for a package which can not be encoded")); // FFmpeg may not read it
         else if (i == operation::Report_Rules && Analyzable.size() == 1 && !Options.RuleSets())
             Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("No rule set is active (Options > Preferences... > Rules)")); // The library would take all of them
         else
-            Menu_Enable(Menu_Reports_List[i], !Busy && (i == operation::Report_FrameMd5 ? Uncompressed : Analyzable).size() == 1, NoReport);
+            Menu_Enable(Menu_Reports_List[i], !Busy && Analyzable.size() == 1, NoReport); // For the frame checksums, a package which can not be encoded is above
     }
 
     // Options, Help
@@ -1141,7 +1141,7 @@ void GUI_Main::Menu_Update()
 
     // Status bar
     const size_t Shown = Files->Shown().size();
-    Status_Counts->setText((Shown != Packages.size() ? tr("%1 of %2 packages shown").arg(Shown).arg(Packages.size()) : (Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size())))
+    Status_Counts->setText((Shown != Packages.size() ? (Packages.size() == 1 ? tr("%1 of 1 package shown").arg(Shown) : tr("%1 of %2 packages shown").arg(Shown).arg(Packages.size())) : (Packages.size() == 1 ? tr("1 package") : tr("%1 packages").arg(Packages.size())))
                          + QStringLiteral(", ")
                          + (Modified == 1 ? tr("1 modified field") : tr("%1 modified fields").arg(Modified)));
     Status_Update();
@@ -2732,7 +2732,7 @@ void GUI_Main::Operations_End()
 }
 
 //---------------------------------------------------------------------------
-QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts)
+QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString& Details, QMessageBox::StandardButtons Buttons, const button_texts& Texts, const QString& Log_Text)
 {
     // The job waits for the answer in its thread, it can not finish meanwhile
     // The question is above the progress, which is above the window
@@ -2742,6 +2742,7 @@ QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString
     QPointer<QMessageBox> Box = Message_Create(Parent, QMessageBox::Question, Text, Buttons, QMessageBox::No, Texts);
     Box->setDetailedText(Details);
     Question = Box;
+    Notify(tr("An answer is needed.") + QLatin1Char('\n') + Progress_Title);
     Box->exec();
     QMessageBox::StandardButton Answer = QMessageBox::No;
     QString Answer_Text; // As the button says it
@@ -2759,7 +2760,7 @@ QMessageBox::StandardButton GUI_Main::Job_Ask(const QString& Text, const QString
         return QMessageBox::No;
 
     // The log has what was asked and answered
-    Log->Add(Text + QLatin1Char(' ') + (Answer_Text.isEmpty() ? tr("No") : Answer_Text) + QLatin1Char('\n'));
+    Log->Add((Log_Text.isEmpty() ? Text : Log_Text) + QLatin1Char(' ') + (Answer_Text.isEmpty() ? tr("No") : Answer_Text) + QLatin1Char('\n'));
     return Answer;
 }
 
@@ -2826,7 +2827,7 @@ bool GUI_Main::Job_Ask_Question(const QString& Text)
     if (Text.startsWith(QLatin1String("Do you want to continue")))
         Texts = { { QMessageBox::Yes, tr("&Continue") }, { QMessageBox::No, tr("&Stop") } };
 
-    const bool IsYes = Job_Ask(Text_Full, Details, QMessageBox::Yes | QMessageBox::No, Texts) == QMessageBox::Yes;
+    const bool IsYes = Job_Ask(Text_Full, Details, QMessageBox::Yes | QMessageBox::No, Texts, Text) == QMessageBox::Yes; // The log already has the warnings
     if (!IsYes)
         Job_Refused = true; // If the job stops there, it is the choice of the user, not a failure
     return IsYes;
@@ -3106,7 +3107,7 @@ void GUI_Main::Command_Show(const QString& Command)
     else
         Notes << tr("The reversibility data file was written, the command needs it and deletes it after its use:") << QDir::toNativeSeparators(FileName);
 
-    Text_Show(tr("RAWcooked - FFmpeg command"), tr("FFmpeg command which would be used for the encoding:"), Command, Notes, tr("C&opy"), QString());
+    Text_Show(tr("RAWcooked - FFmpeg command"), tr("FFmpeg command which would be used for the encoding:"), Command, Notes, tr("Cop&y"), QString());
 }
 
 //---------------------------------------------------------------------------
