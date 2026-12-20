@@ -125,7 +125,7 @@ void GUI_Preferences::OnSave()
         Box.setTextFormat(Qt::PlainText);
         Box.setInformativeText(tr("The file %1 can not be written. The preferences are used until the program is closed.").arg(GUI_Options::Settings_FileName()));
         Box.exec();
-        Dialog->button(QDialogButtonBox::Cancel)->setText(tr("Close")); // Nothing is canceled any more
+        Dialog->button(QDialogButtonBox::Cancel)->setText(tr("&Close")); // Nothing is canceled any more
         return;
     }
 

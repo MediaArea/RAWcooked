@@ -323,7 +323,7 @@ bool GUI_License::Run(const QStringList& Arguments, QString& Out, QString& Err)
     if (!IsStarted)
     {
         Out.clear();
-        Err = Job.Err.isEmpty() ? tr("Error: the operation could not be started.") : Job.Err; // The job says why if it knows
+        Err = Job.Err.isEmpty() ? tr("Error: the operation can not be started.") : Job.Err; // The job says why if it knows
         return false;
     }
 

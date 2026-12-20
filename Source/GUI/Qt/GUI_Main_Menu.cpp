@@ -395,7 +395,7 @@ void GUI_Main::Menu_Create()
 
     //Menu Options
     Menu_Options_Preferences = new QAction(Menu_Icon("Options_Prefs.svg"), tr("&Preferences..."), this);
-    Menu_Options_Preferences->setStatusTip(tr("Analysis, encoding, decoding and check options"));
+    Menu_Options_Preferences->setStatusTip(tr("Options of the analyses, encodings, decodings, checks, reports and saves of metadata, rules about the metadata, queue, notifications and history"));
     Menu_Options_Preferences->setMenuRole(QAction::PreferencesRole);
     connect(Menu_Options_Preferences, &QAction::triggered, this, &GUI_Main::OnMenu_Options_Preferences);
 
@@ -414,7 +414,7 @@ void GUI_Main::Menu_Create()
     {
         QAction* Action = new QAction(GUI_Options::Label(RuleSets[i]), this);
         Action->setCheckable(true);
-        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed: the preferences are not changed"));
+        Action->setStatusTip(tr("Rule set about the metadata, until the program is closed or the preferences are saved: the preferences are not changed"));
         Action->setMenuRole(QAction::NoRole);
         connect(Action, &QAction::triggered, this, [this, i](bool IsChecked) { OnMenu_Options_Temporary_Rules(i, IsChecked); });
         Menu_Options_Temporary_Rules->addAction(Action);
@@ -427,7 +427,7 @@ void GUI_Main::Menu_Create()
                 continue;
             QAction* Exception = new QAction(QStringLiteral("      ") + GUI_Options::Label(RuleExceptions[j]), this);
             Exception->setCheckable(true);
-            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed: the preferences are not changed"));
+            Exception->setStatusTip(tr("Exception to the rules of the rule set above, until the program is closed or the preferences are saved: the preferences are not changed"));
             Exception->setMenuRole(QAction::NoRole);
             connect(Exception, &QAction::triggered, this, [this, j](bool IsChecked) { OnMenu_Options_Temporary_RuleException(j, IsChecked); });
             Menu_Options_Temporary_Rules->addAction(Exception);

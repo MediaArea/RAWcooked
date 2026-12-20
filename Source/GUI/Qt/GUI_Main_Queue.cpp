@@ -1128,12 +1128,12 @@ void GUI_Main::OnMenu_Actions_History()
     QString Error;
     if (!GUI_History::Read(Items, Error))
     {
-        Message_Ask(QMessageBox::Warning, tr("The history can not be read."), Error, QMessageBox::Ok, QMessageBox::Ok);
+        Message_Ask(QMessageBox::Warning, tr("The history of the operations can not be read: %1").arg(Error), QDir::toNativeSeparators(GUI_History::FileName()), QMessageBox::Ok, QMessageBox::Ok); // As when it can not be written
         return;
     }
     if (Items.empty())
     {
-        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in the preferences"));
+        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in Options > Preferences... > %1").arg(GUI_Options::Where(QStringLiteral("History"))));
         return;
     }
     History_Window = new GUI_Summary(Items, this, true);

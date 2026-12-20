@@ -41,7 +41,7 @@ GUI_About::GUI_About(QWidget* Parent)
     QVBoxLayout* L00 = new QVBoxLayout();
     Button_Description = new QPushButton(tr("&Description"), this);
     Button_AuthorLicense = new QPushButton(tr("&Author and License"), this);
-    Button_Contact = new QPushButton(tr("&Contact"), this);
+    Button_Contact = new QPushButton(tr("Co&ntact"), this);
     L00->addWidget(Button_Description);
     L00->addWidget(Button_AuthorLicense);
     L00->addWidget(Button_Contact);

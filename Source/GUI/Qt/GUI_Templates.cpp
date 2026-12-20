@@ -375,8 +375,9 @@ void GUI_Templates::OnDelete()
     Box.exec();
     if (Box.clickedButton() != Accept)
         return;
-    if (!QFile::remove(FileName(Name_Old)))
-        Message_Show(this, tr("The template %1 can not be deleted.").arg(Name_Old));
+    QFile File(FileName(Name_Old));
+    if (!File.remove())
+        Message_Show(this, tr("The template %1 can not be deleted.").arg(Name_Old), File.errorString()); // As the other failures, with the reason
     Names_Fill(QString());
 }
 
@@ -398,9 +399,10 @@ void GUI_Templates::OnRename()
         Message_Show(this, tr("The template %1 already exists.").arg(Name_New));
         return;
     }
-    if (!QFile::rename(FileName(Current), FileName(Name_New)))
+    QFile File(FileName(Current));
+    if (!File.rename(FileName(Name_New)))
     {
-        Message_Show(this, tr("The template %1 can not be renamed.").arg(Current));
+        Message_Show(this, tr("The template %1 can not be renamed.").arg(Current), File.errorString());
         return;
     }
     Names_Fill(Name_New);

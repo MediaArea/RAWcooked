@@ -84,8 +84,7 @@ static const gui_option Options_List[] =
         "LibraryName", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "FFmpeg libavcodec library (--bin-name)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "libavcodec library (e.g. avcodec-63.dll, libavcodec.so.63 or libavcodec.63.dylib) used by the ffmpeg and vulkan decoders instead of the searched one. "
-        "It is recognized by its file name. "
-        "A change is used after a restart of the program if FFmpeg decoders were already used."),
+        "It is recognized by its file name."),
         gui_option::Type_File,
         "--bin-name %1|" LIBRARY_FILTER "|" LIBRARY_NAME,
         "", E | D | C, Empty_Searched,
