@@ -106,6 +106,7 @@ static const char* MessageText[] =
     "line not ending on a block boundary",
     "internal error",
     "(non conforming) alternate end of line non padding",
+    "offset to data of the image element not same as offset to image data (accepted with --check)",
 };
 
 enum code : uint8_t
@@ -123,6 +124,7 @@ enum code : uint8_t
     PixelBoundaries,
     InternalError,
     Altern,
+    OffsetToData_Incoherent,
     Max
 };
 
@@ -1633,6 +1635,7 @@ void dpx::ParseBuffer()
             Undecodable(Code);
     };
     uint32_t OffsetToData = Get_X4();
+    OffsetToData_IsIncoherent = false;
     if (!OffsetToData || OffsetToData == (uint32_t)-1)
     {
         // Not set: with only 1 image element its data is at the offset to image data of the file (non-conforming, see ConformanceCheck), if this one is in the file after the generic header
@@ -1642,10 +1645,16 @@ void dpx::ParseBuffer()
     }
     else
     {
+        // FFmpeg specific, it prioritizes OffsetToImageData over OffsetToData: same at the encoding only if the output is checked, and at the decoding. TODO: remove this limitation when future internal encoder is used
+        if (OffsetToImageData != OffsetToData && (Actions[Action_Check] || Actions[Action_AcceptTruncated]))
+        {
+            OffsetToData = OffsetToImageData;
+            OffsetToData_IsIncoherent = true;
+        }
         if (OffsetToData < 1664 || OffsetToData > Buffer.Size())
             Undecodable_Image(undecodable::OffsetToData);
         if (OffsetToImageData != OffsetToData)
-            Unsupported(unsupported::OffsetToImageData); // FFmpeg specific, it prioritizes OffsetToImageData over OffsetToData. TODO: remove this limitation when future internal encoder is used
+            Unsupported(unsupported::OffsetToData_Incoherent);
     }
     if (Get_X4() != 0)
         Unsupported(unsupported::EolPadding);

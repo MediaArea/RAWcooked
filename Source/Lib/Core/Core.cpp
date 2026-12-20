@@ -870,6 +870,13 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
 
     if (SingleFile.ParserCode == Parser_DPX && IsFlavorKnown)
     {
+        if (((dpx&)SingleFile).OffsetToData_IsIncoherent && Global.Actions[Action_Encode] && !Global.AnalyzeOnly)
+        {
+            Global.ProgressIndicator_Stop();
+            cerr << "Info: offset to data of the image element not same as offset to image data,\n"
+                << "      decoding is not possible with RAWcooked 26.11 and older.\n"
+                << endl;
+        }
         bool ForceCheck = false;
         if (dpx::IsVFlip(SingleFile.Flavor))
         {
