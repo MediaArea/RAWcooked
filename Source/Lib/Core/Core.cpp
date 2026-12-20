@@ -1270,6 +1270,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     double Decoding_Seconds = 0;
     double Decoding_Content_Seconds = 0;
     string Range_Info; // Files decoded and not decoded with a range of files
+    size_t Range_Count = 0; // Files in the range of files, 0 if all the files are decoded or checked
+    auto Range_IsRefused = false;
     // With the auto decoder, the check is done again with less FFmpeg decoders with Vulkan (our decoder only if there was 1 of them) if one of them failed early in the file to decode a frame that our decoder can not decode again (not a keyframe), if no issue was found before
     auto Restartable = Global.Actions[Action_AutoDecoder] && !Global.Actions[Action_Decode] && FileOpenName && !Global.Errors.HasErrors() && !Global.Errors.HasWarnings();
     while (!ParseInfo.IsDetected)
@@ -1300,8 +1302,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->RestoreOwner = Global.RestoreOwner;
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
-        if (Global.Range.IsSet() && Global.Actions[Action_Decode])
-            M->Range = &Global.Range;
+        if (Global.Range.IsSet() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]))
+            M->Range = &Global.Range; // Also for a new check with less decoders
         if (FileOpenName)
             M->FileName = *FileOpenName;
         M->OpenStyle = Global.FileOpenMethod;
@@ -1314,6 +1316,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         for (size_t i = 0; i < decoders_stats::Max; i++)
             Decoding_Frames[i] = DecodersStats.Frames[i] - Decoding_Frames[i];
         Range_Info = M->Range_Info;
+        Range_Count = M->Range_Count;
         ffmpeg_decode_failure Failure;
         if (Restartable && M->Decoders_AreMissing && !Global.Cancel && !Global.Stop_Requested && FFmpeg_Library_DecodeFailed(Failure) && Failure.Vulkan && (M->Decoders_AreMissing_Progress < 1.0 / 256 || Failure.Frame < 256)) // Early in the file (1/256 of the file, or the first frames of a short file), else a long check would be done again
         {
@@ -1356,7 +1359,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         }
         if (!M->Range_Error.empty())
         {
-            // Range of files refused, nothing is written
+            // Range of files refused, nothing is written or checked
+            Range_IsRefused = true;
             auto Info = "\nError: " + M->Range_Error + '.';
             cerr << Info << endl;
             if (Global.Log)
@@ -1444,6 +1448,9 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
 
     // End, the results are also data (the lines are not written if quiet)
     string Info;
+    string Checked_Text = HasCheckedReversibility ? "Reversibility was checked" : "Decoding was checked";
+    if (Range_Count)
+        Checked_Text += " for the range of files only (" + to_string(Range_Count) + (Range_Count > 1 ? " files)" : " file)");
     for (const auto& Disabled : FFmpeg_Library_DecodersDisabled())
         if (!Global.Quiet || Global.Log)
             Info += "\nInfo: " + FFmpeg_Library_DecoderName(Disabled) + " failed to decode the frame " + to_string(Disabled.Frame + 1) + (Disabled.Error.empty() ? string() : " (" + Disabled.Error + ')')
@@ -1466,27 +1473,19 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                 cout << OutputDirectoryName;
                 cout << ".";
             }
-            if (!Range_Info.empty() && (!Global.Quiet || Global.Log))
-                Info += "\nInfo: " + Range_Info + '.';
         }
+        if (!Range_Info.empty() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]) && (!Global.Quiet || Global.Log))
+            Info += "\nInfo: " + Range_Info + '.';
         if (Global.Actions[Action_Check] && !Global.Errors.HasErrors())
         {
             if (Result)
-                Result->Checked = HasCheckedReversibility ? compressed::checked::Reversibility : compressed::checked::Decoding;
+                Result->Checked = Range_Count ? compressed::checked::Range : HasCheckedReversibility ? compressed::checked::Reversibility : compressed::checked::Decoding;
             if (!Global.Quiet)
-            {
-                Info += "\nInfo: ";
-                Info += (HasCheckedReversibility ? "Reversibility" : "Decoding");
-                Info += " was checked, no issue detected.";
-            }
+                Info += "\nInfo: " + Checked_Text + ", no issue detected.";
         }
     }
-    if (Global.Actions[Action_Check] && Global.Errors.HasErrors())
-    {
-        Info += "\nInfo: ";
-        Info += (HasCheckedReversibility ? "Reversibility" : "Decoding");
-        Info += " was checked, issues detected, see below.";
-    }
+    if (Global.Actions[Action_Check] && Global.Errors.HasErrors() && !Range_IsRefused)
+        Info += "\nInfo: " + Checked_Text + ", issues detected, see below.";
     if (!NotListed.empty() && !Global.Quiet)
     {
         sort(NotListed.begin(), NotListed.end());

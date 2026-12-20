@@ -585,8 +585,8 @@ void matroska::ParseBuffer()
         Hashes_FromRAWcooked = new hashes(Errors);
     if (Actions[Action_Conch] || Actions[Action_Info])
         Hashes_FromAttachments = new hashes(Errors);
-    if (Range && Actions[Action_Decode])
-        Range_Attachments_Wait = true; // Nothing is written before the checks of the range of files
+    if (Range && (Actions[Action_Decode] || Actions[Action_Check]))
+        Range_Attachments_Wait = true; // Nothing is written or checked before the checks of the range of files
     else
         Range = nullptr;
 
@@ -1474,6 +1474,7 @@ bool matroska::Range_Init()
         Range_Track->Range_Begin = First;
         Range_Track->Range_End = Range_Last + 1;
     }
+    Range_Count = Selected;
     Range_CanStop = Times_AreChecked && !OutputHash && (Cluster_Offset != (size_t)-1 || Attachments_IsParsed); // All the attachments are known
 
     // Files not decoded, not missing
@@ -1510,7 +1511,8 @@ bool matroska::Range_Init()
     Range_Info = "range of files " + Range_NumberText(Data.Data(reversibility::element::FileName, First));
     if (Range_Last != First)
         Range_Info += " to " + Range_NumberText(Data.Data(reversibility::element::FileName, Range_Last));
-    Range_Info += ", " + Range_CountText(Selected, "file") + " decoded";
+    const auto Action = Actions[Action_Decode] ? " decoded" : " checked";
+    Range_Info += ", " + Range_CountText(Selected, "file") + Action;
     vector<string> NotDecoded;
     if (Count - Selected)
         NotDecoded.push_back(Range_CountText(Count - Selected, "image file"));
@@ -1521,7 +1523,7 @@ bool matroska::Range_Init()
     for (size_t i = 0; i < NotDecoded.size(); i++)
         Range_Info += (i ? (i + 1 == NotDecoded.size() ? " and " : ", ") : ", ") + NotDecoded[i];
     if (!NotDecoded.empty())
-        Range_Info += " not decoded";
+        Range_Info += string(" not") + Action;
 
     return false;
 }
@@ -1532,6 +1534,7 @@ void matroska::Range_Refuse(const string& Message)
 {
     Range_Error = Message;
     Range_Info.clear();
+    Range_Count = 0;
     Range_Attachments.clear();
     SetDetected();
     IsRejected = true;

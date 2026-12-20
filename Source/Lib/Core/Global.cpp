@@ -2043,11 +2043,9 @@ int global::ManageCommandLine(const char* argv[], int argc)
     if (BinName.empty())
         BinName = FFmpeg_BinName();
 
-    // Range of files: only for the decoding of a package (inputs are checked before their parsing)
-    if (Range.IsSet() && Actions[Action_Check])
-        return Range_Refuse("can not be used with --check, the check of a range of files is not done yet");
-    if (Range.IsSet() && !Actions[Action_Decode])
-        return Range_Refuse("is only for the decoding of a RAWcooked file");
+    // Range of files: only for the decoding or the check of a package (inputs are checked before their parsing)
+    if (Range.IsSet() && ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch]))
+        return Range_Refuse("is only for the decoding or the check of a RAWcooked file");
 
     // Vulkan is wanted if the video encoder is ffv1_vulkan, so the decoder for checking is auto if no decoder is provided (Vulkan also if it is a CPU implementation)
     if (Actions[Action_VulkanEncoder] && !Decoder_IsProvided)

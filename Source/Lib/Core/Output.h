@@ -61,6 +61,7 @@ struct compressed
         No,
         Decoding, // The decoding was checked
         Reversibility, // The decoded content was compared with the hashes or the source files
+        Range, // Only the files of a range of files were checked (decoding or reversibility), not the whole file
     };
 
     string                      FileName;

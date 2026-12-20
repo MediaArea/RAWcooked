@@ -145,6 +145,128 @@ check_errors() {
     echo "OK: ${test}/${file}, exit code ${cmd_status}" >&${fd}
 }
 
+# check of ${3}.mkv with the options ${4}...: exit code ${1}, the output contains each line of ${2}
+check_check() {
+    local expected="${1}" messages="${2}" package="${3}" message
+    shift 3
+    file="${package}.mkv --check ${*}"
+
+    run_rawcooked --check "${package}.mkv" "${@}"
+    if [ "${expected}" -eq "0" ] ; then
+        check_success "check of the range of files failed" "check of the range of files succeeded" || return
+    else
+        check_failure "check of the range of files failed" "check of the range of files succeeded" || return
+    fi
+    while IFS= read -r message ; do
+        if ! contains "${message}" "${cmd_stdout}" ; then
+            echo "NOK: ${test}/${file}, message \"${message}\" not found: ${cmd_stdout}" >&${fd}
+            status=1
+            return
+        fi
+    done <<< "${messages}"
+    echo "OK: ${test}/${file}, exit code ${cmd_status}" >&${fd}
+}
+
+# offset in the Matroska file ${1} of the data of the frame ${2} (0 for the first frame) of the video track, in frame_offset
+find_frame() {
+    local LC_ALL=C hex pos=0 end id size length byte i count=0 number= track=
+    hex="$(xxd -p "${1}")" || fatal "internal" "xxd command failed"
+    hex="${hex//$'\n'/}"
+    end="${#hex}"
+    while ((pos < end)) ; do
+        # element ID (with its length marker) and size, positions in hexadecimal digits
+        byte=$((0x${hex:pos:2}))
+        for ((length = 1; length < 8 && !(byte & (0x80 >> (length - 1))); length++)) ; do : ; done
+        id="${hex:pos:length * 2}"
+        pos=$((pos + length * 2))
+        byte=$((0x${hex:pos:2}))
+        for ((length = 1; length < 8 && !(byte & (0x80 >> (length - 1))); length++)) ; do : ; done
+        size=$((byte & (0xFF >> length)))
+        for ((i = 1; i < length; i++)) ; do
+            size=$((size * 256 + 0x${hex:pos + i * 2:2}))
+        done
+        pos=$((pos + length * 2))
+        case "${id}" in
+            18538067|1654ae6b|ae|1f43b675|a0) # segment, tracks, track entry, cluster, block group: their elements
+                continue
+                ;;
+            d7) # track number (before the track type)
+                number="${hex:pos:2}"
+                ;;
+            83) # track type, 1 for video
+                if [ "${hex:pos:2}" = "01" ] ; then
+                    track=$((0x${number} | 0x80))
+                fi
+                ;;
+            a1|a3) # block, simple block: track number, timestamp, flags, frame
+                if [ "$((0x${hex:pos:2}))" = "${track}" ] ; then
+                    if [ "${count}" -eq "${2}" ] ; then
+                        frame_offset=$((pos / 2 + 4))
+                        return
+                    fi
+                    count=$((count + 1))
+                fi
+                ;;
+        esac
+        pos=$((pos + size * 2))
+    done
+    fatal "internal" "frame ${2} not found in ${1}"
+}
+
+# timestamps of the frames of the video track of the Matroska file ${1} increased by ${2} (in TimestampScale units)
+shift_frames() {
+    local LC_ALL=C hex pos=0 end id size length byte i value number= track= patch=
+    hex="$(xxd -p "${1}")" || fatal "internal" "xxd command failed"
+    hex="${hex//$'\n'/}"
+    end="${#hex}"
+    while ((pos < end)) ; do
+        # element ID (with its length marker) and size, positions in hexadecimal digits
+        byte=$((0x${hex:pos:2}))
+        for ((length = 1; length < 8 && !(byte & (0x80 >> (length - 1))); length++)) ; do : ; done
+        id="${hex:pos:length * 2}"
+        pos=$((pos + length * 2))
+        byte=$((0x${hex:pos:2}))
+        for ((length = 1; length < 8 && !(byte & (0x80 >> (length - 1))); length++)) ; do : ; done
+        size=$((byte & (0xFF >> length)))
+        for ((i = 1; i < length; i++)) ; do
+            size=$((size * 256 + 0x${hex:pos + i * 2:2}))
+        done
+        pos=$((pos + length * 2))
+        case "${id}" in
+            18538067|1654ae6b|ae|1f43b675|a0) # segment, tracks, track entry, cluster, block group: their elements
+                continue
+                ;;
+            d7) # track number (before the track type)
+                number="${hex:pos:2}"
+                ;;
+            83) # track type, 1 for video
+                if [ "${hex:pos:2}" = "01" ] ; then
+                    track=$((0x${number} | 0x80))
+                fi
+                ;;
+            a1|a3) # block, simple block: track number, 16-bit timestamp (signed, positive here), flags, frame
+                if [ "$((0x${hex:pos:2}))" = "${track}" ] ; then
+                    value=$((0x${hex:pos + 2:4} + ${2}))
+                    if ((value > 0x7FFF)) ; then
+                        fatal "internal" "frame timestamp too big"
+                    fi
+                    printf -v patch "%s%08x: %04x\n" "${patch}" $((pos / 2 + 1)) ${value}
+                fi
+                ;;
+        esac
+        pos=$((pos + size * 2))
+    done
+    printf "%s" "${patch}" | xxd -r - "${1}" || fatal "internal" "file patching failed"
+}
+
+# the byte at the offset ${2} in the file ${1} is changed
+damage() {
+    local byte
+    byte="$(xxd -p -s ${2} -l 1 "${1}")" || fatal "internal" "xxd command failed"
+    printf -v byte '%02x' $((0x${byte} ^ 0xFF))
+    echo "${byte}" | xxd -r -p -l 1 -s ${2} - "${1}" || fatal "internal" "file patching failed"
+}
+
 # encoding of ${1} with the options ${2}... in ${1##*/}${package_suffix}.mkv
 encode() {
     local input="${1}"
@@ -269,6 +391,94 @@ pushd "${files_path}" >/dev/null 2>&1
     range_names "range/images/f_%06d.dpx" 100 101 102 103 104 105
     check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" range_v1 --start 100 --end 105
 
+    # check of a range of files: only the files of the range are checked, with the hashes in the package or with the files of a directory
+    # where the files out of the range may be missing or different, the audio file is not checked; a package with a damaged frame (file 98)
+    mkdir -p range_check/range/images || fatal "internal" "mkdir command failed"
+    cp range/notes.txt range_check/range/ || fatal "internal" "cp command failed"
+    cp range/images/f_0000[89]9.dpx range/images/f_00009[0-5].dpx range/images/f_000098.dpx range_check/range/images/ || fatal "internal" "cp command failed"
+    damage range_check/range/images/f_000089.dpx 2100
+    for package in range_v1 range_v1h range_v2 range_v2h ; do
+        checked="Decoding"
+        if [ "${package%h}" != "${package}" ] ; then
+            checked="Reversibility"
+        fi
+        check_check 0 "Info: range of files 000090 to 000099, 8 files checked, 20 image files and 1 audio file not checked.
+Info: ${checked} was checked for the range of files only (8 files), no issue detected." ${package} --start 90 --end 99
+        check_check 0 "Info: range of files 000090 to 000099, 8 files checked, 20 image files and 1 audio file not checked.
+Info: Reversibility was checked for the range of files only (8 files), no issue detected." ${package} -o range_check --start 90 --end 99
+        check_check 1 "Info: Reversibility was checked for the range of files only (2 files), issues detected" ${package} -o range_check --start 89 --end 90
+        check_check 1 "Info: Reversibility was checked for the range of files only (3 files), issues detected" ${package} -o range_check --start 99 --end 101
+
+        cp "${package}.mkv" "${package}_bad.mkv" || fatal "internal" "cp command failed"
+        find_frame "${package}_bad.mkv" 10
+        damage "${package}_bad.mkv" $((frame_offset + 100))
+        check_check 1 "was checked for the range of files only (8 files), issues detected" ${package}_bad --start 90 --end 99
+        check_check 1 "Info: Reversibility was checked for the range of files only (6 files), issues detected" ${package}_bad -o range_check -ss 0.25 -t 0.25
+        check_check 0 "Info: range of files 000100 to 000115, 16 files checked, 12 image files and 1 audio file not checked.
+Info: ${checked} was checked for the range of files only (16 files), no issue detected." ${package}_bad --start 100
+        check_check 0 "Info: range of files 000090 to 000094, 5 files checked, 23 image files and 1 audio file not checked.
+Info: Reversibility was checked for the range of files only (5 files), no issue detected." ${package}_bad -o range_check -start_number 90 -to 0.4
+    done
+    damage range_check/range/images/f_000092.dpx 2100
+    check_check 1 "Info: Reversibility was checked for the range of files only (8 files), issues detected" range_v2h -o range_check --start 90 --end 99
+    check_check 0 "Info: Reversibility was checked for the range of files only (2 files), no issue detected" range_v2h -o range_check --start 93 --end 94
+
+    # a frame missing before the range (its block is for another track): the frames would be under the names of other files, they are not
+    # decoded; without the frame rate in the package, the frames of the whole track are counted; truncated before the range: the files missing
+    # are the files of the range
+    cp range_v1.mkv range_v1_drop.mkv || fatal "internal" "cp command failed"
+    find_frame range_v1_drop.mkv 5
+    echo "89" | xxd -r -p -l 1 -s $((frame_offset - 4)) - range_v1_drop.mkv || fatal "internal" "file patching failed"
+    cp range_v1_drop.mkv range_v1_nodd.mkv || fatal "internal" "cp command failed"
+    hex="$(xxd -p range_v1_nodd.mkv)" || fatal "internal" "xxd command failed"
+    hex="${hex//$'\n'/}"
+    before="${hex%%23e38384027c6b2d*}" # DefaultDuration of the video track (24000/1001) replaced by an unknown ID
+    if [ "${before}" = "${hex}" ] || ((${#before} % 2)) ; then
+        fatal "internal" "DefaultDuration not found"
+    fi
+    echo "84" | xxd -r -p -l 1 -s $((${#before} / 2 + 2)) - range_v1_nodd.mkv || fatal "internal" "file patching failed"
+    find_frame range_v1.mkv 6
+    head -c $((frame_offset - 4)) range_v1.mkv >range_v1_trunc.mkv || fatal "internal" "head command failed"
+    check_errors "frame not at the time of its file
+range/images/f_000100.dpx
+range/images/f_000105.dpx" "" -y range_v1_drop.mkv -o range_drop --start 100 --end 105
+    if [ -e range_drop/range/images/f_000100.dpx ] || [ -e range_drop/range/images/f_000105.dpx ] ; then
+        echo "NOK: ${test}/range_v1_drop.mkv, files of the range written" >&${fd}
+        status=1
+    fi
+    check_errors "frame not at the time of its file" "" --check range_v1_drop.mkv --start 100 --end 105
+    check_check 0 "no issue detected" range_v1_drop --start 86 --end 90
+    check_errors "missing frame in compressed file" "" -y range_v1_nodd.mkv -o range_nodd --start 100 --end 105
+    check_errors "missing frame in compressed file" "" --check range_v1_nodd.mkv --start 100 --end 105
+    check_errors "missing frame in compressed file
+range/images/f_000100.dpx
+range/images/f_000102.dpx" "f_000092" -y range_v1_trunc.mkv -o range_trunc --start 100 --end 102
+    check_errors "missing frame in compressed file
+range/images/f_000100.dpx
+range/images/f_000102.dpx" "f_000092" --check range_v1_trunc.mkv --start 100 --end 102
+
+    # first frame of the image sequence not at time 0 (track starting later, or frames missing at the start): the times are not checked and
+    # the frames of the whole track are counted, as without a range of files
+    cp range_v1.mkv range_v1_late.mkv && cp range_v1_drop.mkv range_v1_late_drop.mkv || fatal "internal" "cp command failed"
+    shift_frames range_v1_late.mkv 200
+    shift_frames range_v1_late_drop.mkv 200
+    range_names "range/images/f_%06d.dpx" 100 101 102 103 104 105
+    check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" range_v1_late --start 100 --end 105
+    check_range "range of files 000100 to 000105, 6 files decoded" "${range_names} range/notes.txt" range_v1_late -ss 0.5 -t 0.25
+    check_check 0 "no issue detected" range_v1_late --start 100 --end 105
+    check_errors "missing frame in compressed file" "frame not at the time of its file" -y range_v1_late_drop.mkv -o range_late_drop --start 100 --end 105
+    check_errors "missing frame in compressed file" "frame not at the time of its file" --check range_v1_late_drop.mkv --start 100 --end 105
+
+    # same with a first frame later by less than half a frame (timestamps rounded to 1 ms put later frames more than half a frame away)
+    mkdir -p range_60/images || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=8x8:rate=24 -frames:v 60 -pix_fmt rgb24 range_60/images/f_%04d.dpx >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    encode range_60 -framerate 60000/1001
+    shift_frames range_60.mkv 8
+    range_names "range_60/images/f_%04d.dpx" {5..20}
+    check_range "range of files 0005 to 0020, 16 files decoded" "${range_names}" range_60 --start 5 --end 20
+    check_check 0 "no issue detected" range_60 --start 5 --end 20
+    check_check 0 "no issue detected" range_fast --start 2 --end 30
+
     # refused, nothing written
     check_refused "invalid --start value" range_v1.mkv --start 9a
     check_refused "invalid --count value" range_v1.mkv --count 0
@@ -279,8 +489,9 @@ pushd "${files_path}" >/dev/null 2>&1
     check_refused "option -frames:v can not be used with -t, both set the end" range_v1.mkv -t 1 -frames:v 2
     check_refused "no file in the range of files --start 96 --end 97, the image sequence has 28 files, 000086 to 000115" range_v1.mkv --start 96 --end 97
     check_refused "no file in the range of files -ss 2, the image sequence has 28 files" range_v2.mkv -ss 2
-    check_refused "option --start can not be used with --check" range_v1.mkv --start 90 --check
-    check_refused "option --start is only for the decoding" range_v1.mkv --start 90 --info
+    check_refused "range of files at encoding is not done yet" range --start 90 --check
+    check_refused "option --start is only for the decoding or the check" range_v1.mkv --start 90 --info
+    check_refused "option --start is only for the decoding or the check" range_v1.mkv --start 90 --all
     check_refused "option --start can be used with only one input" range_v1.mkv --start 90 range_v2.mkv
     check_refused "range of files at encoding is not done yet" range --start 90
     check_refused "range of files at encoding is not done yet" range/images/f_000090.dpx --count 2

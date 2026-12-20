@@ -1526,7 +1526,7 @@ static gui_compressed Compressed_From(const compressed& Source)
     Compressed.HasHashes = Source.HasHashes;
     Compressed.HashFiles_Count = Source.HashFiles_Count;
     Compressed.DecodedSize = Source.DecodedSize;
-    Compressed.Checked = (gui_compressed::checked)Source.Checked;
+    Compressed.Checked = Source.Checked == compressed::checked::Range ? gui_compressed::Checked_No : (gui_compressed::checked)Source.Checked; // A check of a range of files is not a check of the file
     Compressed.OutputDirectory = FromLocal(Source.OutputDirectory);
     return Compressed;
 }

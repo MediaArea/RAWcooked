@@ -65,7 +65,8 @@ public:
     vector<string>              Attachments_NotListed; // Attachments not in the reversibility data (e.g. added by another tool after the encoding), not checked, filled by Shutdown()
     const file_range*           Range = nullptr; // Range of files of the image sequence which are decoded, the other tracks are not decoded; nullptr if all files are decoded
     string                      Range_Error; // Range of files refused (e.g. no file in it), before anything is written: the parsing is stopped
-    string                      Range_Info; // Range of files decoded, with the counts of files decoded and not decoded
+    string                      Range_Info; // Range of files decoded or checked, with the counts of files decoded or checked and not decoded or checked
+    size_t                      Range_Count = 0; // Files of the image sequence in the range of files
 
     // Theading relating functions
     void                        ProgressIndicator_Show();

@@ -438,7 +438,7 @@ Force the video frame rate value to \fIvalue\fR.
 .br
 Default frame rate value is found in the image file metadata, if available. Otherwise it will default to \fI24\fR.
 .SS DECODING RELATED OPTIONS
-Only a part of the image sequence of a RAWcooked file is decoded, the other tracks (e.g. audio) are not decoded, the attachments are decoded. The start is set by one of --start, -start_number and -ss, the end by one of --end, --count, -frames:v, -vframes, -frames, -t and -to. Not with an input to encode, --check or --edit.
+Only a part of the image sequence of a RAWcooked file is decoded, the other tracks (e.g. audio) are not decoded, the attachments are decoded. With --check, only the files of this part are checked (with the hashes in the file, or with the files in the output directory, other files may be missing there), the other tracks are not checked, the attachments are checked. The start is set by one of --start, -start_number and -ss, the end by one of --end, --count, -frames:v, -vframes, -frames, -t and -to. Not with an input to encode or --edit.
 .TP
 .B --start \fIvalue
 Decode from the file having the frame number \fIvalue\fR in its name (the last digits of the file name, leading zeros are optional).
