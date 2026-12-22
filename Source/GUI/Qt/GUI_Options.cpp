@@ -173,10 +173,11 @@ static const gui_option Options_List[] =
         "0", E | D | C, nullptr,
     },
     {
-        "ShowStats", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Show statistics about speed, duration, CPU and GPU (--show-stats)"),
+        "ShowStats", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Show statistics about speed, duration, sizes, CPU and GPU (--show-stats)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "The Log view gets the CPU and the GPU used and the speed and the duration of the encoding and of the decoding, "
-        "with the share of each decoder if several decoders are used in parallel (e.g. CPU and GPU), and the total duration of the run."),
+        "with the share of each decoder if several decoders are used in parallel (e.g. CPU and GPU), and the total duration of the run. "
+        "It also gets the sizes of the uncompressed files and of the compressed file, and the compression ratio."),
         gui_option::Type_Bool,
         "--show-stats|",
         "0", E | D | C, nullptr,

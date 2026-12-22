@@ -1634,6 +1634,20 @@ void matroska::Decoded_Size_Compute()
 }
 
 //---------------------------------------------------------------------------
+uint64_t matroska::Output_Size_Get()
+{
+    uint64_t Size = Output_Size;
+    if (FrameWriter_Template->Compound)
+    {
+        const auto File_Size = ReversibilityData->FileSize(0);
+        if (!File_Size || File_Size == (uint64_t)-1)
+            return 0; // Not known
+        Size += File_Size;
+    }
+    return Size;
+}
+
+//---------------------------------------------------------------------------
 void matroska::Segment_Cluster_BlockGroup()
 {
     IsList = true;

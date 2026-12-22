@@ -215,6 +215,16 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
     if (Output->Offset == (size_t)-1)
         return; // File is flagged as already with wrong data
 
+    // Statistics
+    if (!Compound)
+    {
+        uint64_t Size = RawFrame->Pre().Size() + RawFrame->Buffer().Size() + RawFrame->Post().Size();
+        for (const auto& Plane : RawFrame->Planes())
+            if (Plane)
+                Size += Plane->Buffer().Size();
+        M->Output_Size += Size;
+    }
+
     // Check hash operation
     if (Output->MD5)
     {
