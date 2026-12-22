@@ -885,6 +885,148 @@ int global::SetDecoder(const char* Value)
 }
 
 //---------------------------------------------------------------------------
+// Number of a range of files: digits only (leading zeros are optional), not more than Max
+static bool RangeNumber_Read(const char* Value, uint64_t& Number, uint64_t Max)
+{
+    if (!*Value)
+        return false;
+    uint64_t Result = 0;
+    for (; *Value; Value++)
+    {
+        if (*Value < '0' || *Value > '9')
+            return false;
+        uint64_t Digit = *Value - '0';
+        if (Result > (Max - Digit) / 10)
+            return false;
+        Result = Result * 10 + Digit;
+    }
+    Number = Result;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+// Time of a range of files, as the durations of FFmpeg: [HH:]MM:SS[.m...] or S+[.m...], with an optional unit s, ms or us; in microseconds,
+// not negative
+static bool RangeTime_Read(const char* Value, uint64_t& Time)
+{
+    // Hours, minutes and seconds separated by colons (minutes and seconds: 1 or 2 digits, less than 60), or seconds
+    static const uint64_t Seconds_Max = 1000000000; // Values in nanoseconds fit in 64 bits
+    uint64_t Parts[3];
+    size_t Parts_Digits[3];
+    size_t Parts_Count = 0;
+    for (;;)
+    {
+        if (*Value < '0' || *Value > '9' || Parts_Count == 3)
+            return false;
+        uint64_t Part = 0;
+        size_t Digits = 0;
+        for (; *Value >= '0' && *Value <= '9'; Value++, Digits++)
+        {
+            Part = Part * 10 + (*Value - '0');
+            if (Part > Seconds_Max)
+                return false;
+        }
+        Parts[Parts_Count] = Part;
+        Parts_Digits[Parts_Count++] = Digits;
+        if (*Value != ':')
+            break;
+        Value++;
+    }
+    uint64_t Seconds = 0;
+    for (size_t i = 0; i < Parts_Count; i++)
+    {
+        if (Parts_Count > 1 && (i || Parts_Count == 2) && (Parts_Digits[i] > 2 || Parts[i] >= 60))
+            return false;
+        Seconds = Seconds * 60 + Parts[i];
+    }
+    if (Seconds > Seconds_Max)
+        return false;
+
+    // Fraction of a second (digits after the 6th one are ignored), unit
+    uint64_t Microseconds = 0;
+    if (*Value == '.')
+        for (uint64_t Scale = 100000; *(++Value) >= '0' && *Value <= '9'; Scale /= 10)
+            Microseconds += Scale * (*Value - '0');
+    uint64_t Unit = 1000000;
+    if (Value[0] == 'm' && Value[1] == 's')
+    {
+        Unit = 1000;
+        Microseconds /= 1000;
+        Value += 2;
+    }
+    else if (Value[0] == 'u' && Value[1] == 's')
+    {
+        Unit = 1;
+        Microseconds = 0;
+        Value += 2;
+    }
+    else if (Value[0] == 's')
+        Value++;
+    if (*Value)
+        return false;
+    Time = Seconds * Unit + Microseconds;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+int global::SetRange(const char* Option, const char* Value)
+{
+    if (Range_Option.empty())
+        Range_Option = Option;
+    if (!Range.Options.empty())
+        Range.Options += ' ';
+    Range.Options += Option;
+    Range.Options += ' ';
+    Range.Options += Value;
+
+    // One option for the start and one option for the end
+    const auto IsStart = !strcmp(Option, "--start") || !strcmp(Option, "-start_number") || !strcmp(Option, "-ss");
+    auto& Side_Option = IsStart ? Range.Start_Option : Range.End_Option;
+    if (!Side_Option.empty())
+    {
+        if (Range_Error.empty())
+            Range_Error = "option " + string(Option) + " can not be used with " + Side_Option + ", both set the " + (IsStart ? "start" : "end") + " of the range of files";
+        return 0;
+    }
+    Side_Option = Option;
+    auto& Unit = IsStart ? Range.Start_Unit : Range.End_Unit;
+    auto& Number = IsStart ? Range.Start : Range.End;
+
+    const char* Expected;
+    if (!strcmp(Option, "--start") || !strcmp(Option, "-start_number") || !strcmp(Option, "--end"))
+    {
+        Unit = file_range::Unit_Number;
+        if (RangeNumber_Read(Value, Number, 999999999))
+            return 0;
+        Expected = "a file number (up to 999999999)";
+    }
+    else if (!strcmp(Option, "-ss") || !strcmp(Option, "-to"))
+    {
+        Unit = file_range::Unit_Time;
+        if (RangeTime_Read(Value, Number))
+            return 0;
+        Expected = "a time in seconds (e.g. 2.5) or [hh:]mm:ss[.fff]";
+    }
+    else if (!strcmp(Option, "-t"))
+    {
+        Unit = file_range::Unit_Duration;
+        if (RangeTime_Read(Value, Number) && Number)
+            return 0;
+        Expected = "a duration in seconds (e.g. 2.5) or [hh:]mm:ss[.fff], more than 0";
+    }
+    else // --count, -frames:v, -vframes, -frames
+    {
+        Unit = file_range::Unit_Count;
+        if (RangeNumber_Read(Value, Number, (uint64_t)-1) && Number)
+            return 0;
+        Expected = "a count of files, more than 0";
+    }
+    if (Range_Error.empty())
+        Range_Error = "invalid " + string(Option) + " value '" + Value + "', it must be " + Expected;
+    return 0;
+}
+
+//---------------------------------------------------------------------------
 int global::SetLogFileName(const char* FileName)
 {
     LogFileName = FileName;
@@ -1020,6 +1162,15 @@ static int Error_Unknown(const char* Option, const string& BinName)
         }
     }
     cerr << "Error: unknown option " << Option << ".\nSee --help for the list of options." << endl;
+    return 1;
+}
+
+//---------------------------------------------------------------------------
+int global::Range_Refuse(const char* Reason)
+{
+    if (Range_Option.size() > 1 && Range_Option[1] != '-')
+        return Error_Unknown(Range_Option.c_str(), BinName); // As without a range of files: an FFmpeg option not yet tested
+    cerr << "Error: option " << Range_Option << ' ' << Reason << '.' << endl;
     return 1;
 }
 
@@ -1816,6 +1967,19 @@ int global::ManageCommandLine(const char* argv[], int argc)
             Mode = AlwaysYes; // Also RAWcooked itself
             LogFile_IgnorePos.insert(i);
         }
+        else if (!strcmp(argv[i], "--start") || !strcmp(argv[i], "--end") || !strcmp(argv[i], "--count")
+              || !strcmp(argv[i], "-start_number") || !strcmp(argv[i], "-frames:v") || !strcmp(argv[i], "-vframes") || !strcmp(argv[i], "-frames")
+              || !strcmp(argv[i], "-ss") || !strcmp(argv[i], "-to") || !strcmp(argv[i], "-t"))
+        {
+            // Range of files, also with the names of the FFmpeg options having the same meaning, never given to FFmpeg (also after the output
+            // file name)
+            if (i + 1 == argc)
+                return Error_Missing(argv[i]);
+            int Value = SetRange(argv[i], argv[i + 1]);
+            i++;
+            if (Value)
+                return Value;
+        }
         else if (OptionsForOtherFiles)
         {
             MoreOutputOptions.push_back(argv[i]);
@@ -1868,6 +2032,18 @@ int global::ManageCommandLine(const char* argv[], int argc)
         cerr << "Error: option " << Edit_Refused << " can not be used with --edit." << endl;
         return 1;
     }
+    if (Edits_Enabled && Range.IsSet()) {
+        // Range of files of the image sequence to edit: frame numbers or count of files, the frame rate of the files is not known
+        const auto& Time_Option = Range.Start_Unit == file_range::Unit_Time ? Range.Start_Option : (Range.End_Unit == file_range::Unit_Time || Range.End_Unit == file_range::Unit_Duration) ? Range.End_Option : string();
+        if (!Time_Option.empty()) {
+            cerr << "Error: option " << Time_Option << " can not be used with --edit, the frame rate of the files is not known, use " << (Time_Option == "-ss" ? "--start" : Time_Option == "-t" ? "--count" : "--end or --count") << " instead." << endl;
+            return 1;
+        }
+        if (!Edits_Only()) {
+            cerr << "Error: option " << Range_Option << " can be used with --edit only if the files are only edited." << endl;
+            return 1;
+        }
+    }
     if (Edits_Enabled && OutputFileName_IsProvided) {
         cerr << "Error: output file name '" << OutputFileName << "' can not be used with --edit." << endl;
         return 1;
@@ -1876,6 +2052,10 @@ int global::ManageCommandLine(const char* argv[], int argc)
     BinName_IsProvided = !BinName.empty();
     if (BinName.empty())
         BinName = FFmpeg_BinName();
+
+    // Range of files: only for the decoding or the check of a package, or for an edit (inputs are checked before their parsing)
+    if (Range.IsSet() && !Edits_Enabled && ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch]))
+        return Range_Refuse("is only for the decoding or the check of a RAWcooked file");
 
     // Vulkan is wanted if the video encoder is ffv1_vulkan, so the decoder for checking is auto if no decoder is provided (Vulkan also if it is a CPU implementation)
     if (Actions[Action_VulkanEncoder] && !Decoder_IsProvided)

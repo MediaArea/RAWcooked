@@ -83,6 +83,9 @@ public:
     string                      SequenceReport_FileName;
     string                      ChecksumReport_FileName; // Default name with the local time, as embARC
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
+    file_range                  Range; // Files of the image sequence which are decoded or edited (--start, --end, --count and the FFmpeg options having the same meaning), the other tracks are not decoded
+    string                      Range_Option; // First option of the range on the command line (own name or FFmpeg name), for the messages
+    string                      Range_Error; // First invalid value or second option for the same side of the range, shown only where a range of files applies (else the FFmpeg options are refused as without a range)
 
     // Options not from the command line
     bool                        AnalyzeOnly = false; // Inputs are analyzed as for an encoding but nothing of the encoding is written or run (no reversibility data, no encoder, no check), and the choices needed for a real encoding are not requested. Other actions of the command line (decoding of a compressed input, edits, log file) are not changed: an analysis is requested with --info --encode
@@ -105,6 +108,9 @@ public:
     atomic<uint64_t>            Edits_Files_Done{ 0 }; // Count of these files having the wanted values (edited, or they already had the values), e.g. after a stop or a cancellation
     uint64_t                    Edits_Run = 0; // File_Run_New() of this run, see File_Rewrite()
     vector<string>              Edits_Leftovers; // Tracks which are not edited because they are files left by an edit (temporary or backup file), first file of each one
+    string                      Edits_Range; // Range of files edited (first and last frame numbers), empty if all the files are edited
+    uint64_t                    Edits_Range_Count = 0; // Count of files in the range
+    uint64_t                    Edits_Range_NotEdited = 0; // Count of files of the image sequence out of the range
     vector<string>              Edits_BackupsLeft; // Backup files which could not be deleted after the write of their file by an edit (the files are complete)
     mutex                       Edits_BackupsLeft_Mutex;
     void                        Edits_BackupLeft(const string& FileName); // From any thread
@@ -197,6 +203,8 @@ public:
     int SetConch(bool Value);
     int SetDecode(bool Value);
     int SetDecoder(const char* Value);
+    int SetRange(const char* Option, const char* Value); // --start, --end, --count, or the name of an FFmpeg option having the same meaning (-start_number, -frames:v...) or a time (-ss, -to, -t)
+    int Range_Refuse(const char* Reason); // Error for a range of files where it does not apply: the first option of the range and the reason, or the error of an FFmpeg option not yet tested if it has the name of an FFmpeg option (as without range); returns 1
     int SetEdit(const char* Value);
     int SetEditFile(const char* FileName); // Edits of a file (see Edits_Load()), an edit of a later file or of SetEdit() replaces the one of the file having the same key
     int SetRuleSet(rule_set RuleSet, bool Value);

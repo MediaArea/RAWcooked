@@ -44,6 +44,7 @@ public:
         {
             Flag_IsFound,
             Flag_IsDifferent,
+            Flag_IsNotSelected, // Not an error if the file is not found, see NotSelected()
             Flag_Max,
         };
         std::bitset<Flag_Max>   Flags;
@@ -60,6 +61,7 @@ public:
     void                        FromHashFile(string const& FileName, md5 const& MD5);
     void                        FromHashFile(buffer_base const& FileName, md5 const& MD5) { FromHashFile(string((const char*)FileName.Data(), FileName.Size()), MD5); }
     void                        Ignore(string const& FileName);
+    void                        NotSelected(string const& FileName); // File not decoded (e.g. out of a range of files), not an error if it is not found; after NoMoreHashFiles()
     void                        RemoveEmptyFiles();
     void                        LegacyNamesToUTF8(); // Names not in UTF-8 converted from the ANSI code page of a previous version on Windows
     bool                        NoMoreHashFiles() { if (!IsSorted) NoMoreHashFiles_Internal(); return !List_FromHashFiles.empty(); } // Return true if Hashes are useful

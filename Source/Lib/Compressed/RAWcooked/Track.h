@@ -74,6 +74,12 @@ class track_info : public input_base
 {
 public:
     reversibility*         ReversibilityData = nullptr;
+    uint64_t                    DefaultDuration = 0; // Duration of a frame from the container in nanoseconds, 0 if unknown
+
+    // Range of files (see matroska::Range): the frames before Range_Begin and from Range_End are not decoded and not checked, or the track is not decoded
+    size_t                      Range_Begin = 0;
+    size_t                      Range_End = (size_t)-1;
+    bool                        IsNotDecoded = false;
 
     track_info(const frame_writer& FrameWriter_Source, const bitset<Action_Max>& Actions, errors* Errors, ThreadPool* Pool);
     track_info(const frame_writer* FrameWriter_Source, const bitset<Action_Max>& Actions, errors* Errors, ThreadPool* Pool) :
@@ -97,6 +103,9 @@ public:
     void                        SetWidth(uint32_t NewWidth) { Width = NewWidth; }
     void                        SetHeight(uint32_t NewHeight) { Height = NewHeight; }
     size_t                      Padding(); // Count of bytes the decoder reads after the frame data
+    bool                        IsImageSequence() const; // Video track with a file per frame
+    bool                        IsAudio() const { return FormatKind(Format) == format_kind::audio; }
+    bool                        IsKeyFrame(const uint8_t* Data, size_t Size) const; // Frame which can be decoded without the previous frames, true if unknown
 
     // Frame threading: wait for the end of the output of the last frame
     void                        Output_Wait();
@@ -123,6 +132,7 @@ private:
     void                        Output_Run();
     void                        Output(output_item* Item, frame_writer* Writer);
     void                        Parse_Flush(bool Force);
+    size_t                      RemainingCount() const; // Frames after the current one, until the end of the range of files
 
     // Decoded frame parsing without the decoded content, buffer with zeroes kept between frames
     buffer                      ParseDecodedFrame_Buffer;

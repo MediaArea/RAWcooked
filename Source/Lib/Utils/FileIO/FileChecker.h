@@ -34,6 +34,7 @@ namespace filechecker_issue
             Frame_Source_Extra,
             Format_Undetected,
             Audio_Size,
+            Frame_Compressed_Time,
             Max
         };
 
