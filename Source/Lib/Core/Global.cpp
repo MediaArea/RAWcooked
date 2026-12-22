@@ -187,6 +187,14 @@ bool global::FFmpeg_LimitedSlices()
 }
 
 //---------------------------------------------------------------------------
+bool global::FFmpeg_EncoderTagIsKept()
+{
+    // The name of the encoder is set before the metadata options since libavcodec 61.20.100 (FFmpeg 8.0), before it was set after them and only if there was no encoder tag
+    FFmpeg_Version();
+    return FFmpeg_Libavcodec_Version && FFmpeg_Libavcodec_Version < ((61 << 16) | (20 << 8) | 100);
+}
+
+//---------------------------------------------------------------------------
 bool global::CheckFFmpeg(bool IsCompressed)
 {
     // No FFmpeg binary or library is needed by the analysis of uncompressed inputs (the decoders of a compressed input are checked as usual)

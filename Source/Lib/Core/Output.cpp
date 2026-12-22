@@ -342,6 +342,30 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     else
         MapPos += Streams.front().StreamCountMinus1 + 1;
 
+    // Tags of the audio files (e.g. INFO and bext chunks): by default FFmpeg copies the ones of the first input to the whole Matroska file, here each audio
+    // file gives its tags to its own track only. Not for a container, its tags are about the whole content.
+    if (!FrameMd5Only)
+    {
+        string MapMetadata;
+        for (size_t i = 0; i < Streams.size(); i++)
+            if (Streams[i].Slices.empty() && !Streams[i].IsContainer) // Audio, one stream per input
+                MapMetadata += " -map_metadata:s:" + to_string(i) + ' ' + to_string(i) + ":g";
+        if (!MapMetadata.empty())
+        {
+            Command += " -map_metadata:g -1" + MapMetadata;
+
+            // Tags about the audio file itself or its own timeline, or with another meaning in Matroska (ISRC is the source in INFO) or a value which may be
+            // invalid in Matroska (free text for the language): wrong for the track, they are only in the reversibility data
+            for (const auto Tag : { "coding_history", "encoded_by", "isrc", "language", "time_reference", "timecode", "track", "umid" })
+                Command += string(" -metadata:s:a ") + Tag + '=';
+
+            // Software name of the audio file, it did not encode the track. Not with an encoding by a recent FFmpeg, it would remove the name of the FFmpeg encoder
+            const auto Codec = Global.OutputOptions.find("c:a");
+            if ((Codec != Global.OutputOptions.end() && Codec->second == "copy") || Global.FFmpeg_EncoderTagIsKept())
+                Command += " -metadata:s:a encoder=";
+        }
+    }
+
     // Output
     for (map<string, string>::iterator Option = Global.OutputOptions.begin(); Option != Global.OutputOptions.end(); Option++)
     {
