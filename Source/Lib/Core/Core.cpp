@@ -497,6 +497,9 @@ static string Metadata_Summary(const vector<stream>& Streams)
 }
 
 //---------------------------------------------------------------------------
+static const size_t AttachmentMaxSize_Default = 4 * 1024 * 1024; // Arbitrary chosen, big enough for hash files of long sequences
+
+//---------------------------------------------------------------------------
 struct parse_info
 {
     string* Name = {};
@@ -836,6 +839,24 @@ static bool Edits_Track(global& Global, input_base_uncompressed& SingleFile, siz
 static bool Edits_MayBeEditable(const string& Name);
 
 //---------------------------------------------------------------------------
+// File half written by an interrupted edit
+static bool File_IsHalfWritten(const string& Name)
+{
+    filemap FileMap; // Closed at the end, the file is not held
+    return !FileMap.Open_HeaderMode(Name, File_Rewrite_Mark_Size) && File_IsRewriteMark(FileMap.Data(), FileMap.Readable_End());
+}
+
+//---------------------------------------------------------------------------
+// Name of the file whose this file is the backup made by an edit, empty if it is not such a backup
+static string File_FromBackup(const string& Name)
+{
+    static const size_t Suffix_Size = strlen(File_Suffix_Original);
+    if (Name.size() <= Suffix_Size || Name.compare(Name.size() - Suffix_Size, Suffix_Size, File_Suffix_Original))
+        return string();
+    return Name.substr(0, Name.size() - Suffix_Size);
+}
+
+//---------------------------------------------------------------------------
 // Range of files to edit (see global::Range): positions of the first and of the last files of the track (Files, FileCount) in the range, true if
 // refused (the message is shown, nothing is written); the frame numbers of the files of a track increase with their position
 // One image sequence only: refused if another file of the input may be edited, wherever it is (the next tracks are not known yet)
@@ -877,17 +898,15 @@ static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, co
     }
 
     // File out of the range half written by an interrupted edit: restored from its backup only when it is read (as the first file)
-    static const size_t Suffix_Size = strlen(File_Suffix_Original);
     for (const auto& Backup : Input.Files)
     {
-        const auto& Name = Backup.FileName;
-        if (Name.size() <= Suffix_Size || Name.compare(Name.size() - Suffix_Size, Suffix_Size, File_Suffix_Original))
+        const auto Name = File_FromBackup(Backup.FileName);
+        if (Name.empty())
             continue;
         for (size_t i = 1; i < FileCount; i++)
-            if ((i < First || i > Last) && !Name.compare(0, Name.size() - Suffix_Size, Files[i].FileName))
+            if ((i < First || i > Last) && Name == Files[i].FileName)
             {
-                filemap FileMap; // Closed at the end, the file is not held
-                if (!FileMap.Open_HeaderMode(Files[i].FileName, File_Rewrite_Mark_Size) && File_IsRewriteMark(FileMap.Data(), FileMap.Readable_End()))
+                if (File_IsHalfWritten(Name))
                 {
                     Global.ProgressIndicator_Stop();
                     cerr << "Error: " << Files[i].FileName.substr(Global.Path_Pos_Global) << " is half written by an interrupted edit and is out of the range of files (it would not be restored from its backup): include it in the range of files or edit without a range of files." << endl;
@@ -1485,7 +1504,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
         M->Cancel = &Global.Cancel;
-        if (Global.Range.IsSet() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]))
+        if (Global.Range.IsSet() && !Global.Range_IsForEncoding && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]))
             M->Range = &Global.Range; // Also for a new check with less decoders
         if (FileOpenName)
             M->FileName = *FileOpenName;
@@ -1804,16 +1823,6 @@ static bool Edits_MayBeEditable(const string& Name)
 }
 
 //---------------------------------------------------------------------------
-// Input which may be decoded with a range of files: a Matroska file, or a file which can not be read (its parsing reports the error)
-static bool Range_MayBeDecoded(const string& Name)
-{
-    filemap FileMap; // Closed at the end, the file is not held
-    if (FileMap.Open_HeaderMode(Name, 4))
-        return true;
-    return FileMap.Readable_End() >= 4 && !memcmp(FileMap.Data(), "\x1A\x45\xDF\xA3", 4);
-}
-
-//---------------------------------------------------------------------------
 bool core::Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open)
 {
     // Half written: it begins with the mark of a rewrite in place, and the backup, a complete DPX file, is next to it or to the file a symbolic link points to (where the rewrite puts it)
@@ -1864,6 +1873,284 @@ bool core::Restore_Interrupted(filemap& FileMap, const string& Name, const funct
 }
 
 //---------------------------------------------------------------------------
+// Files half written by an interrupted edit, restored from their backup or not after the question
+static void Restored_Show(global& Global)
+{
+    const auto List_Show = [&](vector<string>& List, const char* Text) {
+        if (List.empty())
+            return;
+        Global.ProgressIndicator_Stop();
+        sort(List.begin(), List.end()); // Not in the order of the threads
+        cerr << Text;
+        if (List.size() > 1)
+            cerr << " (x" << List.size() << ')';
+        cerr << ".\n";
+        for (const auto& Name : List)
+            cerr << "       " << Name << '\n';
+        cerr << flush;
+    };
+    List_Show(Global.Restored, "Info: file half written by an interrupted edit, restored from its backup (.rawcooked.orig, deleted)");
+    List_Show(Global.Restore_Failed, "Warning: file half written by an interrupted edit, its restore from its backup (.rawcooked.orig) failed, the file and its backup are kept");
+}
+
+//---------------------------------------------------------------------------
+bool core::ParseFile_Open(filemap& FileMap, file_metadata& FileMetadata, size_t Files_Pos)
+{
+    const auto& FileName = Input.Files[Files_Pos].FileName;
+
+    // File system metadata, before the reading of the file (access time)
+    const auto Metadata_AreStored = Global.Actions[Action_Encode] && !Global.AnalyzeOnly;
+    const auto Metadata_Known = Range_Encode_Metadata.find(FileName);
+    if (Metadata_Known != Range_Encode_Metadata.end())
+        FileMetadata = Metadata_Known->second;
+    else if (Metadata_AreStored && input::ReadMetadata(FileMetadata, FileName, &Global.Errors, &Global.Cancel))
+        return true; // It would be silently missing
+
+    // Open file
+    // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
+    const auto InUse = [&](const string& Name, const function<bool()>& IsFree)
+    {
+        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(Name) && Global.InUse_Retry(Name, IsFree);
+    };
+    if (input::OpenInput(FileMap, FileName, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
+        return true;
+    return Restore_Interrupted(FileMap, FileName, [&]() {
+            if (Metadata_AreStored && input::ReadMetadata(FileMetadata, FileName, &Global.Errors, &Global.Cancel)) // Of the restored file
+                return true; // It would be silently missing
+            return input::OpenInput(FileMap, FileName, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
+        });
+}
+
+//---------------------------------------------------------------------------
+// Frame rate as a number or a fraction, 0 if invalid
+static double FrameRate_Value(const string& Text)
+{
+    auto Value = atof(Text.c_str());
+    const auto Slash = Text.find('/');
+    if (Slash != string::npos)
+    {
+        const auto Denominator = atof(Text.c_str() + Slash + 1);
+        Value = Denominator ? Value / Denominator : 0;
+    }
+    return Value;
+}
+
+//---------------------------------------------------------------------------
+// Content of a file of the input, for a range of files to encode
+enum class range_content
+{
+    Other, // Side file
+    Image, // File of an image sequence
+    Audio,
+    Container,
+    Matroska,
+};
+static range_content Range_Content(filemap& FileMap, double& FrameRate)
+{
+    if (FileMap.Size() >= 4 && !memcmp(FileMap.Data(), "\x1A\x45\xDF\xA3", 4))
+        return range_content::Matroska;
+    for (int i = 0; i < Uncompressed_Max; i++)
+    {
+        errors Errors; // Forgotten, the issues of the files which are encoded are found by their parsing
+        input_info InputInfo;
+        unique_ptr<input_base_uncompressed> Parser(CreateParser(i, &Errors));
+        if (!Parser)
+            continue;
+        Parser->InputInfo = &InputInfo;
+        Parser->Parse(FileMap);
+        if (!Parser->IsDetected())
+            continue;
+        FrameRate = InputInfo.FrameRate;
+        return Parser->IsSequence ? range_content::Image : (i == Parser_WAV || i == Parser_AIFF) ? range_content::Audio : range_content::Container;
+    }
+    return range_content::Other;
+}
+
+//---------------------------------------------------------------------------
+bool core::Range_Encode()
+{
+    const auto& Range = Global.Range;
+    const auto& Option = Range.Option();
+    const auto Refuse = [](const string& Message) {
+        cerr << "Error: " << Message << '.' << endl;
+        return true;
+    };
+    const auto StoredName = [&](const string& Name) {
+        auto Result = Name.substr(Global.Path_Pos_Global);
+        FormatPath(Result);
+        return Result;
+    };
+    const auto IsHalfWritten = [&](const string& Name) { return StoredName(Name) + " is half written by an interrupted edit and "; };
+
+    // Image sequence (only its first file is opened) and side files, nothing else
+    string Refused; // First other file, refused when it is known that there is an image sequence
+    vector<string> HalfWritten; // Files of the image sequence half written by an interrupted edit, whose backup is in the input
+    vector<FileEntry> Sequence;
+    size_t Sequence_Pos = 0;
+    double FrameRate = 0;
+    struct hash_file
+    {
+        string                  Name;
+        vector<string>          Files;
+    };
+    vector<hash_file> HashFiles;
+    const size_t HashFile_MaxSize = Global.AttachmentMaxSize != (size_t)-1 ? Global.AttachmentMaxSize : AttachmentMaxSize_Default; // A bigger one is refused by the parsing
+    for (size_t i = 0; i < Input.Files.size() && (Refused.empty() || Sequence.empty()); i++)
+    {
+        if (Global.Cancel || Global.Stop_Requested)
+            return true;
+        const auto Name = Input.Files[i].FileName;
+        if (File_IsLeftover(Name) && Global.Restore_IsDeleted(Name))
+            continue; // Backup of a file restored from it
+        const auto Name_FromBackup = File_FromBackup(Name);
+        if (!Name_FromBackup.empty() && File_IsHalfWritten(Name_FromBackup))
+        {
+            HalfWritten.push_back(Name_FromBackup); // Not opened yet: restored by the parsing, then the backup is skipped
+            continue;
+        }
+        filemap FileMap;
+        file_metadata FileMetadata;
+        if (ParseFile_Open(FileMap, FileMetadata, i))
+            return true;
+        if (File_IsRewriteMark(FileMap.Data(), min((size_t)FileMap.Size(), FileMap.Readable_End())))
+            return Refuse(IsHalfWritten(Name) + "is not restored from its backup");
+        Range_Encode_Metadata[Name] = FileMetadata;
+        double File_FrameRate = 0;
+        const auto Content = Range_Content(FileMap, File_FrameRate);
+        vector<string> HashFile_Files;
+        if (Content == range_content::Other && FileMap.Size() < HashFile_MaxSize)
+            HashFile_Files = HashFile_Names((const char*)FileMap.Data(), FileMap.Size());
+        if (input::ReadErrors(&FileMap, &Global.Errors))
+            return true;
+        switch (Content)
+        {
+        case range_content::Image:
+            if (!Sequence.empty())
+            {
+                Refused = "option " + Option + " needs only one image sequence to encode, " + StoredName(Name) + " is another file to encode";
+                break;
+            }
+            {
+                string FileName_Template, FileName_StartNumber, FileName_EndNumber, FileList;
+                errors Errors; // Forgotten, the gaps in the range are found by the parsing
+                Input.DetectSequence(false, false, i, Sequence, Global.Path_Pos_Global, FileName_Template, FileName_StartNumber, FileName_EndNumber, FileList, Global.Actions, &Errors);
+            }
+            Sequence_Pos = i;
+            FrameRate = File_FrameRate;
+            break;
+        case range_content::Audio:
+            if (Refused.empty())
+                Refused = "option " + Option + " can not be used with the audio file " + StoredName(Name) + ", an audio file is not cut: remove it from the input or encode it apart";
+            break;
+        case range_content::Container:
+        case range_content::Matroska:
+            if (Refused.empty())
+                Refused = "option " + Option + " needs only one image sequence to encode, " + StoredName(Name) + (Content == range_content::Matroska ? " is a Matroska file" : " is another file to encode");
+            break;
+        default:
+            if (!HashFile_Files.empty())
+                HashFiles.push_back({ StoredName(Name), move(HashFile_Files) });
+        }
+    }
+    if (Sequence.empty())
+        return Refuse("option " + Option + " needs an image sequence to encode, the input has none");
+    if (!Refused.empty())
+        return Refuse(Refused);
+
+    // Frame rate, the one of the encoding of the whole image sequence also if the first file is out of the range
+    auto& FrameRate_Text = Global.VideoInputOptions["framerate"];
+    if (FrameRate_Text.empty())
+        FrameRate_Text = FrameRate ? to_string(FrameRate) : string("24");
+    uint64_t FrameDuration = 0;
+    if (!Range.Time_Option().empty())
+    {
+        const auto Value = FrameRate_Value(FrameRate_Text);
+        if (!(Value >= 0.000001 && Value <= 1000000))
+            return Refuse("option " + Range.Time_Option() + " can not be used with the frame rate " + FrameRate_Text);
+        FrameDuration = (uint64_t)(1000000000 / Value); // As in the output file
+    }
+
+    // Files in the range
+    vector<FileEntry> Files;
+    size_t Last = 0;
+    Range.Select(Sequence.size(), FrameDuration, [&](size_t i) { return Sequence[i].FileName; }, [&](size_t i) {
+        Files.push_back(Sequence[i]);
+        Last = i;
+    });
+    if (Files.empty())
+        return Refuse(Range.NoFileText(Sequence.size(), Sequence.front().FileName, Sequence.back().FileName));
+
+    // File out of the range half written by an interrupted edit: not read, so it would not be restored
+    for (const auto& Name : HalfWritten)
+        if (find_if(Files.begin(), Files.end(), [&](const FileEntry& File) { return File.FileName == Name; }) == Files.end())
+            return Refuse(IsHalfWritten(Name) + "is out of the range of files (it would not be restored from its backup): include it in the range of files or encode without a range of files");
+
+    // Hash files: they are stored whole, so they must not list files of the image sequence out of the range (whatever the directory in the list)
+    struct name_parts
+    {
+        string                  Before;
+        string                  After;
+        uint64_t                Number = 0;
+        bool                    HasNumber;
+        name_parts(string Name)
+        {
+            Name.erase(0, Name.find_last_of("/\\") + 1);
+            size_t Number_Pos, Number_Size;
+            HasNumber = FileName_FrameNumber(Name, Number_Pos, Number_Size);
+            if (!HasNumber)
+                return;
+            FileName_FrameNumber(Name, Number);
+            Before = Name.substr(0, Number_Pos);
+            After = Name.substr(Number_Pos + Number_Size);
+        }
+    };
+    const name_parts First_Name(Files.front().FileName);
+    const name_parts Last_Name(Files.back().FileName);
+    if (First_Name.HasNumber)
+        for (const auto& HashFile : HashFiles)
+            for (const auto& File : HashFile.Files)
+            {
+                const name_parts File_Name(File);
+                if (File_Name.HasNumber && File_Name.Before == First_Name.Before && File_Name.After == First_Name.After && (File_Name.Number < First_Name.Number || File_Name.Number > Last_Name.Number))
+                    return Refuse("the checksum file " + HashFile.Name + " does not match the range of files, it lists files of the image sequence out of the range (e.g. " + File + "), this is not supported");
+            }
+
+    // Info
+    Range_Encode_Count = Files.size();
+    Range_Encode_Info = "range of files " + FileName_FrameNumber_Text(Files.front().FileName);
+    if (Files.size() > 1)
+        Range_Encode_Info += " to " + FileName_FrameNumber_Text(Files.back().FileName);
+    Range_Encode_Info += ", " + file_range::CountText(Files.size(), "file") + " encoded";
+    if (Files.size() < Sequence.size())
+        Range_Encode_Info += ", " + file_range::CountText(Sequence.size() - Files.size(), "image file") + " not encoded";
+
+    // Only these files are parsed
+    Input.Sequence_HasMoreFiles = Last + 1 < Sequence.size();
+
+    // Files of the image sequence which are not selected whatever is added or removed (a start by time depends on the count of files before it)
+    const auto First_FileName = Files.front().FileName;
+    size_t Number_Pos, Number_Size;
+    if (FileName_FrameNumber(First_FileName, Number_Pos, Number_Size))
+    {
+        uint64_t Last_Number = 0;
+        FileName_FrameNumber(Files.back().FileName, Last_Number);
+        const auto HasMoreFiles = Input.Sequence_HasMoreFiles;
+        Input.IsOutOfRange = [this, First_FileName, Number_Pos, Number_Size, Last_Number, HasMoreFiles](const string& Name)
+        {
+            const auto& Range = Global.Range;
+            uint64_t Number;
+            if (Name.size() != First_FileName.size() || Name.compare(0, Number_Pos, First_FileName, 0, Number_Pos) || Name.compare(Number_Pos + Number_Size, string::npos, First_FileName, Number_Pos + Number_Size, string::npos) || !FileName_FrameNumber(Name, Number))
+                return false;
+            return (Range.Start_Unit == file_range::Unit_Number && Number < Range.Start)
+                || (Range.End_Unit == file_range::Unit_Number ? Number > Range.End : (HasMoreFiles && Number > Last_Number));
+        };
+    }
+    Input.Files.erase(Input.Files.begin() + Sequence_Pos);
+    Input.Files.insert(Input.Files.begin() + Sequence_Pos, Files.begin(), Files.end());
+    return false;
+}
+
+//---------------------------------------------------------------------------
 int core::ParseFile(size_t Files_Pos)
 {
     // Init
@@ -1874,23 +2161,8 @@ int core::ParseFile(size_t Files_Pos)
     if (File_IsLeftover(*ParseInfo.Name) && Global.Restore_IsDeleted(*ParseInfo.Name))
         return 0;
 
-    // File system metadata, before the reading of the file (access time)
-    if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel))
-        return 1; // It would be silently missing
-
     // Open file
-    // Edit, file used by another program: its format is not known yet, the user is asked to free it only if it may be edited
-    const auto InUse = [&](const string& Name, const function<bool()>& IsFree)
-    {
-        return (Global.Edits_FileName.empty() || Name == Global.Edits_FileName) && Edits_MayBeEditable(Name) && Global.InUse_Retry(Name, IsFree);
-    };
-    if (input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, Input.Files[Files_Pos].FileSize, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse))
-        return 1;
-    if (Restore_Interrupted(ParseInfo.FileMap, *ParseInfo.Name, [&]() {
-            if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(ParseInfo.FileMetadata, *ParseInfo.Name, &Global.Errors, &Global.Cancel)) // Of the restored file
-                return true; // It would be silently missing
-            return input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
-        }))
+    if (ParseFile_Open(ParseInfo.FileMap, ParseInfo.FileMetadata, Files_Pos))
         return 1;
     const auto& FileMetadata = ParseInfo.FileMetadata;
     Input.Analyzed_File(*ParseInfo.Name, Global.Edits_Enabled ? (uintmax_t)-1 : ParseInfo.FileMap.Size(), !Global.Edits_Enabled && FileMetadata.Has(file_metadata::ModificationTime) ? FileMetadata.Times[file_metadata::ModificationTime] : file_metadata::Time_Unknown); // Changed by the edit
@@ -1908,7 +2180,7 @@ int core::ParseFile(size_t Files_Pos)
         return 0;
 
     // Attachments
-    size_t AttachmentSizeFinal = (Global.AttachmentMaxSize != (size_t)-1) ? Global.AttachmentMaxSize : (4 * 1024 * 1024); // Default value arbitrary chosen, big enough for hash files of long sequences
+    size_t AttachmentSizeFinal = (Global.AttachmentMaxSize != (size_t)-1) ? Global.AttachmentMaxSize : AttachmentMaxSize_Default;
     if (ParseInfo.FileMap.Size() >= AttachmentSizeFinal)
     {
         cout << "Error: " << *ParseInfo.Name << " is not small, expected to be an attachment?\nUse --attachment-max-size for bigger attachments (current maximum is " << AttachmentSizeFinal << " bytes),\nor contact info@mediaarea.net if you want support of such file." << endl;
@@ -1960,28 +2232,21 @@ int core::Run(const char* argv[], int argc)
     DecodersStats.Decoder_NotUsed = !Global.Quiet && (Global.ShowStats || Global.Actions[Action_VulkanEncoder]) ? Stats_DecoderNotUsed : nullptr; // Also without the stats if the GPU is used by the encoder: the check after the encoding is expected to use it
     FFmpeg_Library_SetVulkanMissing((size_t)-1);
 
-    // Range of files: only for the decoding of one package or for the edit of one input, refused before the listing of a directory (the range at encoding is not done yet)
-    if (Global.Range.IsSet() && !Global.Inputs.empty())
-    {
-        if (Global.Inputs.size() > 1)
-            return Global.Range_Refuse("can be used with only one input");
-        if (!Global.Edits_Enabled && (IsDir(Global.Inputs[0].c_str()) || !Range_MayBeDecoded(Global.Inputs[0])))
-            return Global.Range_Refuse("can not be used with an input to encode, the range of files at encoding is not done yet");
-    }
-
-    // Range of files which applies: its invalid value, or its second option for the same side
-    if (!Global.Range_Error.empty() && !Global.Inputs.empty())
-    {
-        cerr << "Error: " << Global.Range_Error << '.' << endl;
-        return 1;
-    }
-
     // Analyze input
     if (int Value = Input.AnalyzeInputs(Global))
         return Value;
     input::Sort(Input.Files);
     if (!Global.Edits_Only()) // No track is created by an edit
         Input.Files_VideoFirst(); // Before the parsing: the inputs of FFmpeg and the reversibility data describe the tracks by position, in the order of the parsing
+
+    // Range of files to encode, before anything is written
+    if (Global.Range_IsForEncoding && Range_Encode())
+    {
+        if (Global.Errors.HasErrors())
+            cerr << Global.Errors.ErrorMessage() << endl;
+        Restored_Show(Global);
+        return 1;
+    }
 
     // Reports written during the analysis of the files
     if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport || Global.ChecksumReport) && !Global.Inputs.empty())
@@ -2056,6 +2321,12 @@ int core::Run(const char* argv[], int argc)
     }
     if (Edits_Failed && !Value)
         Value = 1;
+    if (Global.Range_IsForEncoding && !Value && !Global.Cancel && !Global.Stop_Requested && (Output.Streams.size() != 1 || Output.Streams[0].FileCount != Range_Encode_Count))
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Error: content changed since the selection of the range of files, nothing is encoded." << endl;
+        Value = 1;
+    }
 
     // Directories of the input directory, with their file system metadata, as ZIP archivers (the decoding creates the empty ones and restores the metadata after the creation of the files)
     if (!Value && !Global.Cancel && !Global.Stop_Requested)
@@ -2353,15 +2624,7 @@ int core::Run(const char* argv[], int argc)
             double FrameRate = 0;
             auto FrameRate_Option = Global.VideoInputOptions.find("framerate");
             if (FrameRate_Option != Global.VideoInputOptions.end())
-            {
-                FrameRate = atof(FrameRate_Option->second.c_str());
-                auto Slash = FrameRate_Option->second.find('/');
-                if (Slash != string::npos)
-                {
-                    auto Denominator = atof(FrameRate_Option->second.c_str() + Slash + 1);
-                    FrameRate = Denominator ? FrameRate / Denominator : 0;
-                }
-            }
+                FrameRate = FrameRate_Value(FrameRate_Option->second);
             size_t Frames = 0;
             double Content_Seconds = 0;
             for (const auto& Stream : Output.Streams)
@@ -2525,6 +2788,16 @@ int core::Run(const char* argv[], int argc)
         }
     }
 
+    // Range of files encoded
+    if (!Value && !Range_Encode_Info.empty() && !Global.DisplayCommand && !Global.AnalyzeOnly && (!Global.Quiet || Global.Log))
+    {
+        const auto Info = "\nInfo: " + Range_Encode_Info + ".\n";
+        if (!Global.Quiet)
+            cout << Info << flush;
+        if (Global.Log)
+            *Global.Log += Info;
+    }
+
     // Edits: an error if no track of the input accepted them
     if ((!Value || !Input_IsSame) && Global.Edits_Enabled && !Global.Edits_Accepted && !Global.Inputs.empty())
     {
@@ -2600,22 +2873,7 @@ int core::Run(const char* argv[], int argc)
         cerr << flush;
     }
 
-    // Files half written by an interrupted edit, restored from their backup or not after the question
-    const auto Restored_Show = [&](vector<string>& List, const char* Text) {
-        if (List.empty())
-            return;
-        Global.ProgressIndicator_Stop();
-        sort(List.begin(), List.end()); // Not in the order of the threads
-        cerr << Text;
-        if (List.size() > 1)
-            cerr << " (x" << List.size() << ')';
-        cerr << ".\n";
-        for (const auto& Name : List)
-            cerr << "       " << Name << '\n';
-        cerr << flush;
-    };
-    Restored_Show(Global.Restored, "Info: file half written by an interrupted edit, restored from its backup (.rawcooked.orig, deleted)");
-    Restored_Show(Global.Restore_Failed, "Warning: file half written by an interrupted edit, its restore from its backup (.rawcooked.orig) failed, the file and its backup are kept");
+    Restored_Show(Global);
 
     // Duration of the whole run (analysis, encoding or decoding, check)
     if (Global.ShowStats && !Global.DisplayCommand && !Global.Cancel)

@@ -394,3 +394,94 @@ void hashsum::ParseBuffer()
     SetSupported();
     RegisterAsAttachment();
 }
+
+//***************************************************************************
+// HashFile_Names
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+// Count of characters of the hash at the start of a text, 0 if there is no hash
+static size_t Hash_Size(const string& Text, size_t Begin)
+{
+    auto HasLetter = false;
+    auto End = Begin;
+    for (; End < Text.size(); End++)
+    {
+        const auto c = Text[End];
+        if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+            HasLetter = true;
+        else if (c < '0' || c > '9')
+            break;
+    }
+    switch (End - Begin)
+    {
+    case 16: // xxHash64
+        return HasLetter ? 16 : 0; // Only digits: may be another number, e.g. a size
+    case 32: // MD5
+    case 40: // SHA-1
+    case 64: // SHA-256
+    case 96: // SHA-384
+    case 128: // SHA-512
+        return End - Begin;
+    default:
+        return 0;
+    }
+}
+
+//---------------------------------------------------------------------------
+vector<string> HashFile_Names(const char* Data, size_t Size)
+{
+    static const char Blank[] = " \t";
+    vector<string> Names;
+    size_t OtherLines = 0;
+    size_t Pos = Size >= 3 && !memcmp(Data, "\xEF\xBB\xBF", 3) ? 3 : 0; // UTF-8 BOM
+    while (Pos < Size)
+    {
+        // Line
+        const auto Begin = Pos;
+        while (Pos < Size && Data[Pos] != '\r' && Data[Pos] != '\n')
+            Pos++;
+        string Line(Data + Begin, Pos - Begin);
+        Pos++;
+        Line.erase(0, Line.find_first_not_of(Blank));
+        Line.erase(Line.find_last_not_of(Blank) + 1);
+        if (Line.empty() || Line[0] == '#' || Line[0] == ';')
+            continue;
+
+        // Hash then name (GNU, a line with an escaped name begins with a backslash)
+        string Name;
+        const size_t Hash_Begin = Line[0] == '\\' ? 1 : 0;
+        const auto Hash_End = Hash_Begin + Hash_Size(Line, Hash_Begin);
+        if (Hash_End != Hash_Begin)
+        {
+            const auto Name_Begin = Line.find_first_not_of(Blank, Hash_End);
+            if (Name_Begin != Hash_End && Name_Begin != string::npos)
+                Name = Line.substr(Name_Begin + (Line[Name_Begin] == '*' || Line[Name_Begin] == '?' ? 1 : 0)); // Mark of the mode of the reading
+        }
+
+        // Algorithm, name between parentheses, equal sign, hash (BSD)
+        else
+        {
+            const auto Equal = Line.rfind('=');
+            const auto Name_Begin = Line.find('(');
+            const auto Name_End = Line.rfind(')', Equal);
+            if (Equal != string::npos && Name_Begin && Name_Begin != string::npos && Name_End != string::npos && Name_End > Name_Begin && Line.find_first_not_of(Blank, Name_End + 1) == Equal)
+            {
+                const auto Hash = Line.find_first_not_of(Blank, Equal + 1);
+                if (Hash != string::npos && Hash_Size(Line, Hash) == Line.size() - Hash)
+                    Name = Line.substr(Name_Begin + 1, Name_End - Name_Begin - 1);
+            }
+        }
+
+        if (Name.empty())
+        {
+            OtherLines++;
+            continue;
+        }
+        FileName_FromStored(Name);
+        Names.push_back(move(Name));
+    }
+    if (OtherLines > Names.size())
+        Names.clear(); // E.g. notes with the hash of a file
+    return Names;
+}

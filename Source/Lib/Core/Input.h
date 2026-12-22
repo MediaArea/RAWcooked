@@ -110,6 +110,8 @@ class input
 public:
     vector<FileEntry>           Files;
     vector<DirEntry>            Directories; // Directories of the input directory, stored as ZIP archivers do (encoding only)
+    bool                        Sequence_HasMoreFiles = false; // Range of files to encode: files of the image sequence after the last one of Files are present, FFmpeg must not read them
+    function<bool(const string&)> IsOutOfRange; // Range of files to encode: files of the image sequence which are not selected by the range, not a change of the input if they are added or removed during the encoding
 
     directory_exclusion         Exclusion; // Of the input directory
 

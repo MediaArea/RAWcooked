@@ -293,6 +293,37 @@ pushd "${files_path}" >/dev/null 2>&1
     check_changed "${message} (file added)." "       ${file}/a" "       ${file}/new.txt" "${message} (file modified, same size)." "/audio.wav"
     rm -fr "${file}_other"
 
+    # range of files: a file of the image sequence added or removed is a change only if the range could select it
+    create_range_input() {
+        create_input
+        rm "${file}/audio.wav"
+        for i in 4 5 6 ; do
+            cp "${file}/image_0003.dpx" "${file}/image_000${i}.dpx"
+        done
+    }
+    create_range_input
+    encode "" "cp ${file}/image_0003.dpx ${file}/image_0007.dpx ; rm ${file}/image_0006.dpx" --start 2 --end 4 "${file}"
+    check_not_changed
+    create_range_input
+    encode "" "cp ${file}/image_0003.dpx ${file}/image_0007.dpx" --start 2 --count 2 "${file}"
+    check_not_changed
+    create_range_input
+    encode "" "cp ${file}/image_0003.dpx ${file}/image_0007.dpx" --start 2 "${file}"
+    check_changed "${message} (file added)." "/image_0007.dpx"
+    create_range_input
+    encode "" "cp ${file}/image_0003.dpx ${file}/image_0007.dpx" --start 5 --count 5 "${file}"
+    check_changed "${message} (file added)." "/image_0007.dpx"
+    create_range_input
+    encode "" "cp ${file}/image_0003.dpx ${file}/image_0000.dpx" --end 4 "${file}"
+    check_changed "${message} (file added)." "/image_0000.dpx"
+    create_range_input
+    encode "" "echo 1 >> ${file}/image_0003.dpx ; echo 1 > ${file}/new.txt ; cp ${file}/image_0003.dpx ${file}/image_0007.dpx" --start 2 --end 4 "${file}"
+    check_changed "${message} (file size)." "/image_0003.dpx (" "${message} (file added)." "/new.txt"
+    if contains "/image_0007.dpx" "${cmd_stderr}" ; then
+        echo "NOK: ${test}/${file}, file out of the range reported as a change: ${cmd_stderr}" >&${fd}
+        status=1
+    fi
+
     # directory which can not be read after the encoding, for a while or not
     create_input
     deny_directory "${file}/sub"

@@ -447,7 +447,8 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 
         // FFmpeg would also read the next files of the sequence present on disk
         // FFmpeg would also search the next files of the sequence after a missing one, or read a file which is created before it starts
-        if ((OnlyListedFiles && !access((Before + FN + After).c_str(), 0)) || Exclusion.IsExcluded(Before + FN + After) || Exclusion.HasNext(Before, FileName_EndNumber, After))
+        // (with a range of files, also after a gap: FFmpeg does not test each number when it searches for the last file)
+        if (Sequence_HasMoreFiles || (OnlyListedFiles && !access((Before + FN + After).c_str(), 0)) || Exclusion.IsExcluded(Before + FN + After) || Exclusion.HasNext(Before, FileName_EndNumber, After))
             MustCreateFileList = true;
 
         // Several input files: the ones which are in this sequence are not the start of another one
@@ -1027,7 +1028,7 @@ input::comparison input::Analyzed_Compare(global& Global, int64_t Start, const f
     };
     const auto Add_Removed = [&](const string& Name)
     {
-        if (!Global.Restore_IsDeleted(Name) && !IsDecoded(Name)) // Not the backup of a file restored by this run
+        if (!Global.Restore_IsDeleted(Name) && !IsDecoded(Name) && !(IsOutOfRange && IsOutOfRange(Name))) // Not the backup of a file restored by this run
             Add(fileinput_issue::unsupported::Changed_Removed, Name);
     };
 
@@ -1123,7 +1124,7 @@ input::comparison input::Analyzed_Compare(global& Global, int64_t Start, const f
             const auto& Name = Request.Before ? Request.Before->FileName : Request.After->FileName;
             if (!Request.Before)
             {
-                Request.Result = IsOutput(Name) ? request::Same : request::Added;
+                Request.Result = IsOutput(Name) || (IsOutOfRange && IsOutOfRange(Name)) ? request::Same : request::Added;
                 continue;
             }
             int64_t Time;

@@ -107,4 +107,9 @@ private:
 };
 
 //---------------------------------------------------------------------------
+// Names of the files listed in a checksum file, more tolerant than hashsum (which must understand the whole file and knows only MD5): also with
+// the hashes of the other common algorithms, empty lines, comments. Empty if most of the lines are not the ones of a checksum file
+vector<string> HashFile_Names(const char* Data, size_t Size);
+
+//---------------------------------------------------------------------------
 #endif

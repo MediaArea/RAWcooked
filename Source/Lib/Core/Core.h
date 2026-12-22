@@ -15,6 +15,7 @@
 #include "Lib/Core/Input.h"
 #include "Lib/Core/Output.h"
 #include "Lib/Compressed/RAWcooked/RAWcooked.h"
+#include <map>
 #include <string>
 #include <vector>
 using namespace std;
@@ -59,6 +60,14 @@ private:
     int                         ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos);
     int                         ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName);
     int                         ParseFile(size_t Files_Pos);
+    bool                        ParseFile_Open(filemap& FileMap, file_metadata& FileMetadata, size_t Files_Pos); // File of the input opened, after the reading of its file system metadata if they are stored; true if it can not be used (the error is set)
+
+    // Range of files to encode (see global::Range): the files of the image sequence out of the range are removed from the input before the parsing,
+    // true if the range is refused (the message is shown, nothing is written)
+    bool                        Range_Encode();
+    size_t                      Range_Encode_Count = 0; // Files in the range
+    string                      Range_Encode_Info; // Files encoded and not encoded
+    map<string, file_metadata>  Range_Encode_Metadata; // File system metadata of the files opened by Range_Encode(), before their reading (access time)
     // File just opened in FileMap, half written by an edit whose rewrite in place was interrupted, with its backup next to it: restored if the user accepts (see global::Restore_Ask()),
     // then opened again with Open (true if it can not be opened, the error is set); true if FileMap is not usable
     bool                        Restore_Interrupted(filemap& FileMap, const string& Name, const function<bool()>& Open);
