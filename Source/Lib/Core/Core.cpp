@@ -1951,6 +1951,8 @@ int core::Run(const char* argv[], int argc)
     const auto FileEntry_Less = [](const FileEntry& l, const FileEntry& r) {return input::FileName_Compare(l.FileName, r.FileName) < 0; };
     if (!is_sorted(Input.Files.begin(), Input.Files.end(), FileEntry_Less)) // Often already in order (e.g. NTFS), a sort would compare the names again
         sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
+    if (!Global.Edits_Only()) // No track is created by an edit
+        Input.Files_VideoFirst(); // Before the parsing: the inputs of FFmpeg and the reversibility data describe the tracks by position, in the order of the parsing
 
     // Reports written during the analysis of the files
     if ((Global.MetadataReport || Global.RulesReport || Global.SequenceReport || Global.ChecksumReport) && !Global.Inputs.empty())

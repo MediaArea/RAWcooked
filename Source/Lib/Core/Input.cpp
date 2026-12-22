@@ -210,6 +210,33 @@ int input::FileName_Compare(const string& Left, const string& Right)
 }
 
 //---------------------------------------------------------------------------
+// True if the extension of the file is in the list (any case)
+static bool Extension_IsIn(const string& Name, initializer_list<const char*> List)
+{
+    const auto Pos = Name.find_last_of("./\\");
+    if (Pos == string::npos || Name[Pos] != '.')
+        return false;
+    auto Extension = Name.substr(Pos + 1);
+    for (auto& Char : Extension)
+        if (Char >= 'A' && Char <= 'Z')
+            Char += 'a' - 'A';
+    return find(List.begin(), List.end(), Extension) != List.end();
+}
+
+//---------------------------------------------------------------------------
+void input::Files_VideoFirst()
+{
+    // Files are not opened: with a misleading extension only the order is less good, the content is detected by the parsing
+    const auto IsVideo = [](const FileEntry& File) { return Extension_IsIn(File.FileName, { "dpx", "tif", "tiff", "exr", "psd", "avi" }); };
+    const auto IsNotAudio = [](const FileEntry& File) { return !Extension_IsIn(File.FileName, { "wav", "wave", "bwf", "rf64", "aif", "aiff", "aifc" }); };
+
+    // Only the audio files before the last video file are moved, just after it: the other files (e.g. attachments) stay in the order of the names,
+    // as needed for the detection of the sequences, and nothing changes if the video files are already before the audio files
+    const auto Video_End = find_if(Files.rbegin(), Files.rend(), IsVideo).base();
+    stable_partition(Files.begin(), Video_End, IsNotAudio);
+}
+
+//---------------------------------------------------------------------------
 void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t AllFiles_Pos, vector<FileEntry>& RemovedFiles, size_t& Path_Pos, string& FileName_Template, string& FileName_StartNumber, string& FileName_EndNumber, string& FileList, bitset<Action_Max> const& Actions, errors* Errors)
 {
     string FN(Files[AllFiles_Pos].FileName);
@@ -393,7 +420,7 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
             MustCreateFileList = true;
 
         // Several input files: the ones which are in this sequence are not the start of another one
-        // The input files and the files of the sequence are in the same order, the input files after the sequence are not read
+        // The input files and the files of the sequence are in the same order (the audio files moved after the video files are not in this sequence), the input files after the sequence are not read
         if (CheckIfFilesExist)
         {
             size_t Sequence_Pos = 0;
