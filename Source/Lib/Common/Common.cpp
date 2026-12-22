@@ -362,6 +362,84 @@ string name_patterns::AppleDouble_Image(const string& Path)
     return string(Path).erase(Name_Begin(Path), 2); // "._"
 }
 
+//---------------------------------------------------------------------------
+string FileName_FrameNumber_Text(const string& Name)
+{
+    size_t Number_Pos, Number_Size;
+    if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
+        return Name;
+    return Name.substr(Number_Pos, Number_Size);
+}
+
+//***************************************************************************
+// Range of files
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+// A time of a range of files selects the file displayed at this time, or the next file if the time is 1/Range_TimeRounding of a frame or
+// less before it (rounding error, e.g. a time with 3 decimals)
+static const uint64_t Range_TimeRounding = 16;
+
+//---------------------------------------------------------------------------
+string file_range::Time_Option() const
+{
+    if (Start_Unit == Unit_Time)
+        return Start_Option;
+    if (End_Unit == Unit_Time || End_Unit == Unit_Duration)
+        return End_Option;
+    return string();
+}
+
+//---------------------------------------------------------------------------
+void file_range::Select(size_t Count, uint64_t FrameDuration, const function<string(size_t)>& Name, const function<void(size_t)>& Selected) const
+{
+    // Times: positions among the files present, from the frame rate
+    auto Position = [&](uint64_t Time) // Microseconds to the position of the file at this time, floor(time / frame duration + 1 / Range_TimeRounding)
+    {
+        const auto Time_ns = Time * 1000;
+        auto Result = Time_ns / FrameDuration;
+        if (FrameDuration - Time_ns % FrameDuration <= FrameDuration / Range_TimeRounding)
+            Result++; // Rounding error, next file
+        return Result;
+    };
+
+    // The end is a time (excluded) or a count of files, -t is from the time of -ss if any
+    const auto Start_IsTime = Start_Unit == Unit_Time;
+    const uint64_t Begin_Pos = Start_IsTime ? Position(Start) : 0;
+    const uint64_t End_Pos = End_Unit == Unit_Time ? Position(End) : (End_Unit == Unit_Duration && Start_IsTime) ? Position(Start + End) : (uint64_t)-1; // Excluded
+    const uint64_t Max = End_Unit == Unit_Count ? End : (End_Unit == Unit_Duration && !Start_IsTime) ? Position(End) : (uint64_t)-1;
+    const auto HasNumbers = Start_Unit == Unit_Number || End_Unit == Unit_Number;
+    uint64_t Selected_Count = 0;
+    for (size_t i = (size_t)min<uint64_t>(Begin_Pos, Count); i < Count && i < End_Pos && Selected_Count < Max; i++)
+    {
+        if (HasNumbers)
+        {
+            uint64_t Number;
+            if (!FileName_FrameNumber(Name(i), Number)
+             || (Start_Unit == Unit_Number && Number < Start)
+             || (End_Unit == Unit_Number && Number > End))
+                continue;
+        }
+        Selected(i);
+        Selected_Count++;
+    }
+}
+
+//---------------------------------------------------------------------------
+string file_range::CountText(size_t Count, const char* Name)
+{
+    return to_string(Count) + ' ' + Name + (Count > 1 ? "s" : "");
+}
+
+//---------------------------------------------------------------------------
+string file_range::NoFileText(size_t Count, const string& Name_First, const string& Name_Last) const
+{
+    auto Text = "no file in the range of files " + Options + ", the image sequence has " + CountText(Count, "file") + ", " + FileName_FrameNumber_Text(Name_First);
+    if (Count > 1)
+        Text += " to " + FileName_FrameNumber_Text(Name_Last);
+    return Text;
+}
+
 //***************************************************************************
 // Conversions
 //***************************************************************************

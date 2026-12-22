@@ -842,14 +842,6 @@ static bool Edits_MayBeEditable(const string& Name);
 static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, const FileEntry* Files, size_t FileCount, size_t& First, size_t& Last)
 {
     const auto& Range = Global.Range;
-    const auto& Option = Range.Start_Option.empty() ? Range.End_Option : Range.Start_Option;
-    const auto NumberText = [&](const string& Name) {
-        size_t Number_Pos, Number_Size;
-        if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
-            return Name.substr(Global.Path_Pos_Global);
-        return Name.substr(Number_Pos, Number_Size);
-    };
-    const auto CountText = [](size_t Count) { return to_string(Count) + (Count > 1 ? " files" : " file"); };
 
     // Another file to edit
     if (Global.Edits_FileName.empty())
@@ -857,7 +849,7 @@ static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, co
             if (i != Files_Pos && Edits_MayBeEditable(Input.Files[i].FileName))
             {
                 Global.ProgressIndicator_Stop();
-                cerr << "Error: option " << Option << " needs only one image sequence to edit, " << Input.Files[i].FileName.substr(Global.Path_Pos_Global) << " is another file to edit." << endl;
+                cerr << "Error: option " << Range.Option() << " needs only one image sequence to edit, " << Input.Files[i].FileName.substr(Global.Path_Pos_Global) << " is another file to edit." << endl;
                 return true;
             }
 
@@ -880,10 +872,7 @@ static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, co
     if (!Count)
     {
         Global.ProgressIndicator_Stop();
-        cerr << "Error: no file in the range of files " << Range.Options << ", the image sequence has " << CountText(FileCount) << ", " << NumberText(Files[0].FileName);
-        if (FileCount > 1)
-            cerr << " to " << NumberText(Files[FileCount - 1].FileName);
-        cerr << '.' << endl;
+        cerr << "Error: " << Range.NoFileText(FileCount, Files[0].FileName.substr(Global.Path_Pos_Global), Files[FileCount - 1].FileName.substr(Global.Path_Pos_Global)) << '.' << endl;
         return true;
     }
 
@@ -909,9 +898,9 @@ static bool Edits_Range(global& Global, const input& Input, size_t Files_Pos, co
     }
 
     // Info
-    Global.Edits_Range = NumberText(Files[First].FileName);
+    Global.Edits_Range = FileName_FrameNumber_Text(Files[First].FileName);
     if (Last != First)
-        Global.Edits_Range += " to " + NumberText(Files[Last].FileName);
+        Global.Edits_Range += " to " + FileName_FrameNumber_Text(Files[Last].FileName);
     Global.Edits_Range_Count = Count;
     Global.Edits_Range_NotEdited = FileCount - Count;
     return false;

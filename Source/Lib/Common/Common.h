@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdint>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 using namespace std;
@@ -83,6 +84,7 @@ string QuotedName(const string& Name); // Name between double quotes for the com
 // File names
 bool FileName_FrameNumber(const string& Name, size_t& Number_Pos, size_t& Number_Size); // Frame number of a file of a sequence: the last digits (up to 9) of the file name, not of the directory names; Number_Pos is the position of its first digit and Number_Size its count of digits, false if the file name has no digit
 bool FileName_FrameNumber(const string& Name, uint64_t& Number); // Same, value of the frame number
+string FileName_FrameNumber_Text(const string& Name); // Same, frame number as in the name (e.g. 0086000), or the name if it has no frame number
 
 // Range of files of an image sequence: its start and its end are a frame number in the file name (see FileName_FrameNumber(), compared as
 // numbers) or a time from the start of the stream (position of a file among the files present, from the frame rate), its end may be a count of
@@ -106,6 +108,16 @@ struct file_range
     string                      Options; // Options and values as given on the command line
 
     bool                        IsSet() const { return Start_Unit != Unit_None || End_Unit != Unit_None; }
+    const string&               Option() const { return Start_Option.empty() ? End_Option : Start_Option; } // Option for the messages about the whole range
+    string                      Time_Option() const; // Option whose value is a time, so which needs the frame rate; empty if none
+
+    // Files in the range among the Count files of the image sequence: Selected is called with the position of each of them, in their order
+    // FrameDuration: in nanoseconds, used only if there is a time (not 0 then); Name: name of the file at a position, used only if there is a frame number
+    void                        Select(size_t Count, uint64_t FrameDuration, const function<string(size_t)>& Name, const function<void(size_t)>& Selected) const;
+
+    // Texts for the messages, e.g. "2 files"; "no file in the range of files..."
+    static string               CountText(size_t Count, const char* Name);
+    string                      NoFileText(size_t Count, const string& Name_First, const string& Name_Last) const; // With the count of files of the image sequence and the names of its first and last files
 };
 
 // Names of files and directories: * is for any characters and ? for one character, not a path separator; the case of the ASCII letters is ignored on all systems

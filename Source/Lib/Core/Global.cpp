@@ -2054,7 +2054,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     }
     if (Edits_Enabled && Range.IsSet()) {
         // Range of files of the image sequence to edit: frame numbers or count of files, the frame rate of the files is not known
-        const auto& Time_Option = Range.Start_Unit == file_range::Unit_Time ? Range.Start_Option : (Range.End_Unit == file_range::Unit_Time || Range.End_Unit == file_range::Unit_Duration) ? Range.End_Option : string();
+        const auto Time_Option = Range.Time_Option();
         if (!Time_Option.empty()) {
             cerr << "Error: option " << Time_Option << " can not be used with --edit, the frame rate of the files is not known, use " << (Time_Option == "-ss" ? "--start" : Time_Option == "-t" ? "--count" : "--end or --count") << " instead." << endl;
             return 1;

@@ -1514,27 +1514,6 @@ void matroska::NotRestorable(track_info* Track)
 }
 
 //---------------------------------------------------------------------------
-// Frame number of a file as in its name (e.g. 0086000), or its name if it has no frame number
-static string Range_NumberText(const string& Name)
-{
-    size_t Number_Pos, Number_Size;
-    if (!FileName_FrameNumber(Name, Number_Pos, Number_Size))
-        return Name;
-    return Name.substr(Number_Pos, Number_Size);
-}
-
-//---------------------------------------------------------------------------
-// A time of a range of files selects the file displayed at this time, or the next file if the time is 1/Range_TimeRounding of a frame or
-// less before it (rounding error, e.g. a time with 3 decimals)
-static const uint64_t Range_TimeRounding = 16;
-
-//---------------------------------------------------------------------------
-static string Range_CountText(size_t Count, const char* Name)
-{
-    return to_string(Count) + ' ' + Name + (Count > 1 ? "s" : "");
-}
-
-//---------------------------------------------------------------------------
 // Frames of the image sequence in the range of files, the other tracks are not decoded; before the init of the tracks
 // Returns true if the range is refused (nothing is written)
 bool matroska::Range_Init()
@@ -1555,12 +1534,12 @@ bool matroska::Range_Init()
     }
     if (ReversibilityData || !ImageSequences) // Reversibility data of the container: a file for all the tracks (e.g. AVI)
     {
-        Range_Refuse("option " + (Range->Start_Option.empty() ? Range->End_Option : Range->Start_Option) + " needs an image sequence, the file has none");
+        Range_Refuse("option " + Range->Option() + " needs an image sequence, the file has none");
         return true;
     }
     if (ImageSequences > 1)
     {
-        Range_Refuse("option " + (Range->Start_Option.empty() ? Range->End_Option : Range->Start_Option) + " needs only one image sequence, the file has " + to_string(ImageSequences));
+        Range_Refuse("option " + Range->Option() + " needs only one image sequence, the file has " + to_string(ImageSequences));
         return true;
     }
     const auto& Data = *Range_Track->ReversibilityData;
@@ -1568,52 +1547,29 @@ bool matroska::Range_Init()
 
     // Times: positions among the files present, from the frame rate
     const auto DefaultDuration = Range_Track->DefaultDuration;
-    const auto& Time_Option = Range->Start_Unit == file_range::Unit_Time ? Range->Start_Option : (Range->End_Unit == file_range::Unit_Time || Range->End_Unit == file_range::Unit_Duration) ? Range->End_Option : string();
+    const auto Time_Option = Range->Time_Option();
     if (!Time_Option.empty() && !DefaultDuration)
     {
         Range_Refuse("option " + Time_Option + " needs the frame rate, it is not in the file, use " + (Time_Option == "-t" ? "--count" : "--start, --end or --count") + " instead");
         return true;
     }
-    auto Position = [&](uint64_t Time) // Microseconds to the position of the file at this time, floor(time / frame duration + 1 / Range_TimeRounding)
-    {
-        const auto Time_ns = Time * 1000;
-        auto Result = Time_ns / DefaultDuration;
-        if (DefaultDuration - Time_ns % DefaultDuration <= DefaultDuration / Range_TimeRounding)
-            Result++; // Rounding error, next file
-        return Result;
-    };
 
-    // Files in the range, in the order of the frames; the end is a time (excluded) or a count of files, -t is from the time of -ss if any
-    const auto Start_IsTime = Range->Start_Unit == file_range::Unit_Time;
-    const uint64_t Begin = Start_IsTime ? Position(Range->Start) : 0;
-    const uint64_t End = Range->End_Unit == file_range::Unit_Time ? Position(Range->End) : (Range->End_Unit == file_range::Unit_Duration && Start_IsTime) ? Position(Range->Start + Range->End) : (uint64_t)-1; // Excluded
-    const uint64_t Max = Range->End_Unit == file_range::Unit_Count ? Range->End : (Range->End_Unit == file_range::Unit_Duration && !Start_IsTime) ? Position(Range->End) : (uint64_t)-1;
-    const auto HasNumbers = Range->Start_Unit == file_range::Unit_Number || Range->End_Unit == file_range::Unit_Number;
+    // Files in the range, in the order of the frames
     Range_IsSelected.assign(Count, false);
     size_t First = (size_t)-1;
     size_t Selected = 0;
-    for (size_t i = (size_t)min<uint64_t>(Begin, Count); i < Count && i < End && Selected < Max; i++)
+    const auto Name = [&](size_t i) -> string { return Data.Data(reversibility::element::FileName, i); };
+    Range->Select(Count, DefaultDuration, Name, [&](size_t i)
     {
-        if (HasNumbers)
-        {
-            uint64_t Number;
-            if (!FileName_FrameNumber(Data.Data(reversibility::element::FileName, i), Number)
-             || (Range->Start_Unit == file_range::Unit_Number && Number < Range->Start)
-             || (Range->End_Unit == file_range::Unit_Number && Number > Range->End))
-                continue;
-        }
         Range_IsSelected[i] = true;
         if (First == (size_t)-1)
             First = i;
         Range_Last = i;
         Selected++;
-    }
+    });
     if (!Selected)
     {
-        auto Sequence = Range_NumberText(Data.Data(reversibility::element::FileName, 0));
-        if (Count > 1)
-            Sequence += " to " + Range_NumberText(Data.Data(reversibility::element::FileName, Count - 1));
-        Range_Refuse("no file in the range of files " + Range->Options + ", the image sequence has " + Range_CountText(Count, "file") + ", " + Sequence);
+        Range_Refuse(Range->NoFileText(Count, Name(0), Name(Count ? Count - 1 : 0)));
         return true;
     }
     const auto Times_AreChecked = DefaultDuration >= 2 * TimestampScale; // Else rounded timestamps can not tell the frames apart
@@ -1658,18 +1614,18 @@ bool matroska::Range_Init()
     }
 
     // Info
-    Range_Info = "range of files " + Range_NumberText(Data.Data(reversibility::element::FileName, First));
+    Range_Info = "range of files " + FileName_FrameNumber_Text(Name(First));
     if (Range_Last != First)
-        Range_Info += " to " + Range_NumberText(Data.Data(reversibility::element::FileName, Range_Last));
+        Range_Info += " to " + FileName_FrameNumber_Text(Name(Range_Last));
     const auto Action = Actions[Action_Decode] ? " decoded" : " checked";
-    Range_Info += ", " + Range_CountText(Selected, "file") + Action;
+    Range_Info += ", " + file_range::CountText(Selected, "file") + Action;
     vector<string> NotDecoded;
     if (Count - Selected)
-        NotDecoded.push_back(Range_CountText(Count - Selected, "image file"));
+        NotDecoded.push_back(file_range::CountText(Count - Selected, "image file"));
     if (Audio_NotDecoded)
-        NotDecoded.push_back(Range_CountText(Audio_NotDecoded, "audio file"));
+        NotDecoded.push_back(file_range::CountText(Audio_NotDecoded, "audio file"));
     if (Other_NotDecoded)
-        NotDecoded.push_back(Range_CountText(Other_NotDecoded, "other file"));
+        NotDecoded.push_back(file_range::CountText(Other_NotDecoded, "other file"));
     for (size_t i = 0; i < NotDecoded.size(); i++)
         Range_Info += (i ? (i + 1 == NotDecoded.size() ? " and " : ", ") : ", ") + NotDecoded[i];
     if (!NotDecoded.empty())
