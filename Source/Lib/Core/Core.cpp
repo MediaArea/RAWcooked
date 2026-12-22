@@ -1449,6 +1449,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     double Decoding_Content_Seconds = 0;
     const uint64_t Compressed_Size = ParseInfo.FileMap.Size();
     uint64_t Decoding_Size = 0; // Size of the decoded files, 0 if unknown
+    string OutputDirectory_Info; // Directory compared if it is not the provided one
     string Range_Info; // Files decoded and not decoded with a range of files
     size_t Range_Count = 0; // Files in the range of files, 0 if all the files are decoded or checked
     auto Range_IsRefused = false;
@@ -1479,9 +1480,11 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->ProgressIndicator_Summary = !Global.ShowStats; // Speed in the stats
         M->ProgressIndicator_Shares = Global.ShowStats;
         M->NoOutputCheck = NoOutputCheck;
+        M->OutputDirectory_MayBeTop = Global.OutputFileName_IsProvided && ParseInfo.Name; // Not for the check after an encoding, the directory of the source files is known
         M->RestoreOwner = Global.RestoreOwner;
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
+        M->Cancel = &Global.Cancel;
         if (Global.Range.IsSet() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]))
             M->Range = &Global.Range; // Also for a new check with less decoders
         if (FileOpenName)
@@ -1495,6 +1498,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         Decoding_Content_Seconds = M->Timestamp_Get() / 1000.0;
         for (size_t i = 0; i < decoders_stats::Max; i++)
             Decoding_Frames[i] = DecodersStats.Frames[i] - Decoding_Frames[i];
+        if (!M->OutputDirectory_Top.empty())
+            OutputDirectory_Info = "Files are compared with the ones in " + M->OutputDirectory_Top + " itself, as it is the top directory of the stored names";
         Range_Info = M->Range_Info;
         Range_Count = M->Range_Count;
         ffmpeg_decode_failure Failure;
@@ -1653,6 +1658,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         if (!Global.Quiet || Global.Log)
             Info += "\nInfo: " + FFmpeg_Library_DecoderName(Disabled) + " failed to decode the frame " + to_string(Disabled.Frame + 1) + (Disabled.Error.empty() ? string() : " (" + Disabled.Error + ')')
                   + ",\n      decoded by the " + (Disabled.ByInternal ? "internal" : "FFmpeg ffv1") + " decoder, this decoder was not used for next frames.";
+    if (!OutputDirectory_Info.empty() && !DoesNotHaveReversibility && (!Global.Quiet || Global.Log))
+        Info += "\nInfo: " + OutputDirectory_Info + '.'; // Also if there are issues
     if (ParseInfo.IsDetected && !DoesNotHaveReversibility)
     {
         if (Global.Actions[Action_Decode])

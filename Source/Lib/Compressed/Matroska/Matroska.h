@@ -54,6 +54,9 @@ public:
 
     bool                        Quiet = false;
     bool                        NoOutputCheck = false;
+    bool                        OutputDirectory_MayBeTop = false; // The output directory may also be the top directory of the files instead of the directory which holds it (only without decoding), see OutputDirectory_Find()
+    string                      OutputDirectory_Top; // Output directory (without a path separator at its end) if it is the top directory of the files, else empty; known at the end of the reversibility data parsing
+    const std::atomic<bool>*    Cancel = nullptr; // Tested where Decoders_Check is not called during a long time
     bool                        RestoreOwner = false; // User and group of the created files restored from the file system metadata (POSIX)
     std::function<bool()>       Decoders_Check; // Called when the format is detected, before any decoding, and before each block (a decoder may know later that it is not available e.g. a Vulkan device), parsing is stopped if it returns false
     bool                        Decoders_AreMissing = false;
@@ -132,6 +135,10 @@ private:
     bool Decoding_Init();
     void Decoded_Size_Compute();
     void Decoded_Files_Compute();
+    string OutputDirectory_Parent; // Directory which holds the output directory (with a path separator at its end, empty for the current directory), if OutputDirectory_MayBeTop
+    string OutputDirectory_Name; // Name of the output directory, if OutputDirectory_MayBeTop
+    bool OutputDirectory_IsTopOf(const string& Name) const; // True if the first directory of the file name has the name of the output directory
+    void OutputDirectory_Find();
 
     // SeekHead, for finding the attachments after the clusters (e.g. added by another tool)
     size_t Segment_Offset = (size_t)-1; // Start of the Segment content, SeekHead positions are relative to it
@@ -292,17 +299,17 @@ private:
     size_t                      Range_Last = 0; // Position of the last frame in the range
     bool                        Range_CanStop = false; // The rest of the file is not needed after the last frame in the range
     bool                        Range_IsDone = false; // Last frame in the range parsed, the parsing is stopped
-    bool                        Range_Attachments_Wait = false; // Attachments are kept until the check of the first frame in the range
-    struct range_attachment
+    bool                        Attachments_Wait = false; // Attachments are kept until the check of the first frame in the range of files, or until OutputDirectory_Find()
+    struct waiting_attachment
     {
         string                  Name;
         buffer                  Content;
         bool                    IsEmpty;
     };
-    vector<range_attachment>    Range_Attachments;
+    vector<waiting_attachment>  Attachments_Waiting;
     bool                        Range_Init(); // Frames in the range, true if the range is refused
     void                        Range_Refuse(const string& Message);
-    void                        Range_Attachments_Write();
+    void                        Attachments_Write();
 
     // Progress indicator, values published by the parser for the progress indicator thread
     size_t                      ProgressIndicator_Total = 0; // Not modified during the life of the thread

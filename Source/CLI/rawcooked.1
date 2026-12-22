@@ -72,6 +72,8 @@ When an external encoder/decoder is used, display the command to launch instead 
 Set the name of the output file or folder to \fIvalue\fR.
 .br
 The default output value is opposite to the input. Expect \fI${Input}.mkv\fR if the input is a folder, or \fI${Input}.RAWcooked\fR if input is a file, such as a DPX.
+.br
+With \fB--check\fR and a compressed input, the content is compared with the original files: \fIvalue\fR is the folder which contains the folder of the original files, or the folder of the original files itself.
 .TP
 .B --compute-output-hash
 Compute the hash of the output file while checking it.

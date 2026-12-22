@@ -176,6 +176,154 @@ pushd "${files_path}" >/dev/null 2>&1
     run_rawcooked --check "${file}"
     check_success "test failed on valid mkv" "test succeeded on valid mkv"
 
+    # output set to the directory of the source files itself, instead of the directory which contains it
+    top_info="Info: Files are compared with the ones in "
+    for output in ./ "${directory}" "${directory}/" "./${directory}//" "${files_path}/${directory}" "${directory}/." ; do
+        run_rawcooked --check "${file}" -o "${output}"
+        check_success "test failed on valid mkv with output set to ${output}" "test succeeded on valid mkv with output set to ${output}"
+        if [ "${output}" == "./" ] ; then
+            if contains "${top_info}" "${cmd_stdout}" ; then
+                echo "NOK: ${test}/${file}, unexpected directory with output set to ${output}: ${cmd_stdout}" >&${fd}
+                status=1
+            fi
+        elif ! contains "${top_info}" "${cmd_stdout}" || ! contains "${directory} itself, as it is the top directory of the stored names." "${cmd_stdout}" ; then
+            echo "NOK: ${test}/${file}, compared directory is not shown with output set to ${output}: ${cmd_stdout}" >&${fd}
+            status=1
+        fi
+    done
+
+    # only the missing files are reported
+    mv "${directory}/003.dpx" "${directory}/attachment" ./ || fatal "internal" "mv command failed"
+    run_rawcooked --check "${file}" -o "${directory}"
+    check_failure "test failed on missing files with output set to the source directory itself" "test succeeded on missing files with output set to the source directory itself"
+    if ! contains "${directory}/003.dpx" "${cmd_stderr}" || ! contains "${directory}/attachment" "${cmd_stderr}" || contains "000.dpx" "${cmd_stderr}" || ! contains "${top_info}" "${cmd_stdout}" ; then
+        echo "NOK: ${test}/${file}, wrong list of missing files or directory not shown: ${cmd_stdout} ${cmd_stderr}" >&${fd}
+        status=1
+    fi
+    mv 003.dpx attachment "${directory}/" || fatal "internal" "mv command failed"
+
+    # only the modified file is reported (same size), also with the other version of the output and with a range of files
+    run_rawcooked -y --output-version 2 "${directory}" -o "${test}_v2.mkv"
+    check_success "failed to generate mkv with --output-version 2" "mkv generated with --output-version 2"
+    # result expected with the options, "" if there is no issue, else the name of the only file reported
+    check_top() {
+        local name="${1}"
+        shift
+        run_rawcooked --check "${@}" -o "${directory}"
+        if [ -z "${name}" ] ; then
+            check_success "test failed on valid source files with ${*} and output set to the source directory itself" "test succeeded on valid source files with ${*} and output set to the source directory itself"
+        else
+            check_failure "test failed on modified ${name} with ${*} and output set to the source directory itself" "test succeeded on modified ${name} with ${*} and output set to the source directory itself"
+            if ! contains "${directory}/${name}" "${cmd_stderr}" ; then
+                echo "NOK: ${test}/${file}, modified ${name} not reported with ${*}: ${cmd_stderr}" >&${fd}
+                status=1
+            fi
+        fi
+        local other
+        for other in 000.dpx 003.dpx 004.dpx attachment ; do
+            if [ "${other}" != "${name}" ] && contains "${directory}/${other}" "${cmd_stderr}" ; then
+                echo "NOK: ${test}/${file}, ${other} reported with ${*}: ${cmd_stderr}" >&${fd}
+                status=1
+            fi
+        done
+        if ! contains "${top_info}" "${cmd_stdout}" ; then
+            echo "NOK: ${test}/${file}, compared directory is not shown with ${*}: ${cmd_stdout}" >&${fd}
+            status=1
+        fi
+    }
+    check_top "" "${test}_v2.mkv"
+    check_top "" "${file}" --start 3 --end 5
+    mv "${directory}/003.dpx" "${directory}/attachment" ./ || fatal "internal" "mv command failed"
+    cp attachment "${directory}/" || fatal "internal" "cp command failed"
+    cp 003.dpx "${directory}/" || fatal "internal" "cp command failed"
+    pos="$(($(${fsize} 003.dpx) - 100))" # In the image content
+    byte="00"
+    if [ "$(xxd -p -s "${pos}" -l 1 003.dpx)" == "00" ] ; then
+        byte="01"
+    fi
+    (echo "${byte}" | xxd -r -p -l 1 -s "${pos}" - "${directory}/003.dpx") || fatal "internal" "file patching failed"
+    check_top 003.dpx "${file}"
+    check_top 003.dpx "${test}_v2.mkv"
+    check_top 003.dpx "${file}" --start 3 --end 5
+    check_top "" "${file}" --start 4 --end 5
+    cp 003.dpx "${directory}/" || fatal "internal" "cp command failed"
+    echo "b" > "${directory}/attachment"
+    check_top attachment "${file}"
+    check_top attachment "${test}_v2.mkv"
+    check_top attachment "${file}" --start 3 --end 5
+    mv 003.dpx attachment "${directory}/" || fatal "internal" "mv command failed"
+
+    # another case of the name: only if it is the same directory for the file system
+    upper="$(echo "${directory}" | tr "a-z" "A-Z")"
+    if [ -n "${WINDOWS}" ] && [ -e "${upper}/000.dpx" ] ; then
+        run_rawcooked --check "${file}" -o "${upper}"
+        check_success "test failed on valid mkv with output set to ${upper}" "test succeeded on valid mkv with output set to ${upper}"
+        if ! contains "${top_info}${upper} itself" "${cmd_stdout}" ; then
+            echo "NOK: ${test}/${file}, compared directory is not shown with output set to ${upper}: ${cmd_stdout}" >&${fd}
+            status=1
+        fi
+    fi
+    mkdir "${test}_case" || fatal "internal" "mkdir command failed"
+    if [ -z "${WINDOWS}" ] || MSYS_NO_PATHCONV=1 fsutil.exe file setCaseSensitiveInfo "$(cygpath -w "${PWD}/${test}_case")" enable >/dev/null 2>&1 ; then
+        cp -r "${directory}" "${test}_case/${directory}" || fatal "internal" "cp command failed"
+        if mkdir "${test}_case/${upper}" 2>/dev/null ; then # Else the file system ignores the case
+            cp "${directory}/"* "${test}_case/${upper}/" || fatal "internal" "cp command failed"
+            echo "b" > "${test}_case/${upper}/attachment"
+            run_rawcooked --check "${file}" -o "${test}_case/${upper}"
+            check_failure "test failed with output set to another directory whose name differs by its case" "test succeeded with output set to another directory whose name differs by its case"
+            if contains "${top_info}" "${cmd_stdout}" ; then
+                echo "NOK: ${test}/${file}, unexpected directory with output set to ${test}_case/${upper}: ${cmd_stdout}" >&${fd}
+                status=1
+            fi
+        fi
+    fi
+    rm -r "${test}_case" || fatal "internal" "rm command failed"
+
+    # directories without the source files, the second one has the name of their directory
+    mkdir -p "${test}_other/${directory}" || fatal "internal" "mkdir command failed"
+    for output in "${test}_other" "${test}_other/${directory}" "${test}_none/${directory}" ; do
+        run_rawcooked --check "${file}" -o "${output}"
+        check_failure "test failed with output set to ${output}" "test succeeded with output set to ${output}"
+        if contains "${top_info}" "${cmd_stdout}" ; then
+            echo "NOK: ${test}/${file}, unexpected directory with output set to ${output}: ${cmd_stdout}" >&${fd}
+            status=1
+        fi
+    done
+
+    # source files in another directory than the one with the same name as the output
+    mv "${directory}" "${test}_source" || fatal "internal" "mv command failed"
+    run_rawcooked --check "${file}" -o "${test}_source"
+    check_failure "test failed with output set to a renamed source directory" "test succeeded with output set to a renamed source directory"
+    mv "${test}_source" "${directory}" || fatal "internal" "mv command failed"
+
+    # no change for the decoding, the files are written in a sub-directory
+    run_rawcooked -y "${file}" -o "${directory}"
+    check_success "mkv decoding failed with output set to the source directory" "mkv decoded with output set to the source directory"
+    if [ ! -e "${directory}/${directory}/000.dpx" ] || [ ! -e "${directory}/${directory}/attachment" ] ; then
+        echo "NOK: ${test}/${file}, files are not decoded in ${directory}/${directory}" >&${fd}
+        status=1
+    fi
+
+    # source files in both places, the sub-directory of the output is used
+    echo "b" > "${directory}/${directory}/attachment"
+    run_rawcooked --check "${file}" -o "${directory}"
+    check_failure "test failed with a modified file in the sub-directory of the output" "test succeeded with a modified file in the sub-directory of the output"
+
+    # also if the files of the sub-directory are not in the range of files
+    rm "${directory}/${directory}/attachment" "${directory}/${directory}/"00[3-5].dpx || fatal "internal" "rm command failed"
+    run_rawcooked --check "${file}" -o "${directory}" --start 3 --end 5
+    check_failure "test failed with a range of files missing in the sub-directory of the output" "test succeeded with a range of files missing in the sub-directory of the output"
+    rm -r "${directory:?}/${directory}" "${test}_other" || fatal "internal" "rm command failed"
+
+    # name without directory
+    cp "${directory}/000.dpx" "${test}_file.dpx" || fatal "internal" "cp command failed"
+    run_rawcooked -y --file "${test}_file.dpx" -o "${test}_file.mkv"
+    check_success "failed to generate mkv from a file" "mkv generated from a file"
+    run_rawcooked --check "${test}_file.mkv" -o ./
+    check_success "test failed on mkv without directory in the names" "test succeeded on mkv without directory in the names"
+    run_rawcooked --check "${test}_file.mkv" -o "${directory}"
+    check_failure "test failed on mkv without directory in the names and output set to another directory" "test succeeded on mkv without directory in the names and output set to another directory"
+
     # durations in the statistics
     run_rawcooked --show-stats --check "${file}"
     if check_success "test failed on valid mkv with statistics" "test succeeded on valid mkv with statistics" ; then

@@ -132,7 +132,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         if (!Mode[NoWrite])
         {
             // Open output file in writing mode only if the file does not exist
-            file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, true, false, CreatedDirectories.get());
+            file::return_value Result = Output->Write.Open_WriteMode(*BaseDirectory, OutputFileName, true, false, CreatedDirectories.get());
             switch (Result)
             {
                 case file::OK:
@@ -170,7 +170,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
         {
             // File already exists, we want to check it
             Output->Read.ReadErrors_SetOwner(Errors); // Read errors reported with the other errors
-            if (Output->Read.Open_ReadMode(BaseDirectory + OutputFileName))
+            if (Output->Read.Open_ReadMode(*BaseDirectory + OutputFileName))
             {
                 Output->Offset = (size_t)-1;
                 SizeOnDisk = (size_t)-1;
@@ -279,7 +279,7 @@ void frame_writer::FrameCall(raw_frame* RawFrame)
             }
             if (NewMode == AlwaysYes)
             {
-                if (file::return_value Result = Output->Write.Open_WriteMode(BaseDirectory, OutputFileName, false, false, CreatedDirectories.get()))
+                if (file::return_value Result = Output->Write.Open_WriteMode(*BaseDirectory, OutputFileName, false, false, CreatedDirectories.get()))
                 {
                     if (Errors)
                         switch (Result)
@@ -375,7 +375,7 @@ void frame_writer::WriteMetadata(const string& FileName_Source, const file_metad
     if (FileName.empty())
         return; // Never the base directory itself
 
-    if (!FileMetadata.Write(BaseDirectory + FileName, Mode[RestoreOwner]) && Errors)
+    if (!FileMetadata.Write(*BaseDirectory + FileName, Mode[RestoreOwner]) && Errors)
         Errors->Error(IO_FileWriter, error::type::Incoherent, (error::generic::code)filewriter_issue::incoherent::FileMetadata, FileName);
 }
 
@@ -388,7 +388,7 @@ bool frame_writer::MakeDirectory(const string& Name_Source)
     if (Name.empty())
         return true; // Base directory
 
-    if (file::CreateDirectories(BaseDirectory + Name, CreatedDirectories.get()))
+    if (file::CreateDirectories(*BaseDirectory + Name, CreatedDirectories.get()))
         return true;
     if (Errors)
         Errors->Error(IO_FileWriter, error::type::Undecodable, (error::generic::code)filewriter_issue::undecodable::CreateDirectory, Name);
@@ -400,7 +400,7 @@ bool frame_writer::IsCreatedDirectory(const string& Name_Source) const
 {
     auto Name = Name_Source;
     FileName_Sanitize(Name);
-    return !Name.empty() && CreatedDirectories->Contains(BaseDirectory + Name);
+    return !Name.empty() && CreatedDirectories->Contains(*BaseDirectory + Name);
 }
 
 //---------------------------------------------------------------------------

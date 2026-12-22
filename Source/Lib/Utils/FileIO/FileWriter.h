@@ -30,7 +30,7 @@ public:
         Mode(),
         Compound(nullptr),
         Output(nullptr),
-        BaseDirectory(BaseDirectory_Source),
+        BaseDirectory(make_shared<string>(BaseDirectory_Source)),
         UserMode(UserMode_Soure),
         Ask_Callback(Ask_Callback_Source),
         M(M_Source),
@@ -74,6 +74,10 @@ public:
     input_base_uncompressed_compound* Compound = nullptr;
     size_t                      Hash_Batch = 0; // Count of frames hashed at the same time by other threads, the hash may wait for them (lower CPU usage), 0 if no wait
 
+    // Base directory, also of all the copies of this writer, not changed after the first use of one of them
+    const string&               BaseDirectory_Get() const { return *BaseDirectory; }
+    void                        BaseDirectory_Set(const string& Value) { *BaseDirectory = Value; }
+
     // Info
     bool                        IsWritten = false; // The file was created (or replaced) and closed by this writer
 
@@ -94,7 +98,7 @@ private:
     bool                        CheckFile(raw_frame* RawFrame);
     bool                        CheckMD5(raw_frame* RawFrame);
     file_output*                Output;
-    string                      BaseDirectory;
+    shared_ptr<string>          BaseDirectory; // Shared by the copies of a writer
     user_mode*                  UserMode;
     ask_callback                Ask_Callback;
     matroska*                   M;
