@@ -255,7 +255,7 @@ uint64_t input_base::Get_EB()
 }
 
 //---------------------------------------------------------------------------
-void input_base::Error(error::type Type, error::generic::code Code)
+void input_base::Error(error::type Type, error::generic::code Code, const string* Detail)
 {
     if (HasBufferOverflow() || !IsDetected())
         return; // Next errors are not real, due to buffer overflow
@@ -271,7 +271,11 @@ void input_base::Error(error::type Type, error::generic::code Code)
         }
     }
     if (Errors)
+    {
         Errors->Error(ParserCode, Type, Code);
+        if (Detail)
+            Errors->Error(ParserCode, Type, Code, *Detail);
+    }
 }
 
 //---------------------------------------------------------------------------

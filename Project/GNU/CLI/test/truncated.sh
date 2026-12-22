@@ -109,6 +109,12 @@ pushd "${files_path}" >/dev/null 2>&1
         for cut in $(seq 1 64) ; do
             head -c $((size - cut)) "${mkv}" > "truncated_${mkv}" || fatal "internal" "head command failed"
             check_rejected "truncated_${mkv}" "without its last ${cut} bytes" ${actions} || rejected=
+            # the expected and the actual sizes are in the error
+            if ! contains "end offset ${size}, file size $((size - cut))" "${cmd_stderr}" ; then
+                echo "NOK: ${test}/truncated_${mkv}, without its last ${cut} bytes, sizes not in the error" >&${fd}
+                status=1
+                rejected=
+            fi
             actions="--decode"
         done
         reference=
@@ -141,7 +147,12 @@ pushd "${files_path}" >/dev/null 2>&1
             fatal "internal" "RawCookedSegment not found"
         fi
         if check_rejected "oversized_${mkv}" "with an element bigger than its parent" --decode --check ; then
-            echo "OK: ${test}/oversized_${mkv}, corrupted file rejected" >&${fd}
+            if contains "element at offset " "${cmd_stderr}" && contains ", parent end offset " "${cmd_stderr}" ; then
+                echo "OK: ${test}/oversized_${mkv}, corrupted file rejected" >&${fd}
+            else
+                echo "NOK: ${test}/oversized_${mkv}, offsets not in the error" >&${fd}
+                status=1
+            fi
         fi
     done
 

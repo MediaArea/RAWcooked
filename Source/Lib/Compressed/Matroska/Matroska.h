@@ -96,6 +96,7 @@ private:
     void                        ParseBuffer();
     void                        BufferOverflow();
     void                        Undecodable(matroska_issue::undecodable::code Code) { input_base::Undecodable((error::undecodable::code)Code); }
+    void                        Undecodable(matroska_issue::undecodable::code Code, const string& Detail) { input_base::Undecodable((error::undecodable::code)Code, Detail); }
     void                        Unsupported(matroska_issue::unsupported::code Code) { input_base::Unsupported((error::unsupported::code)Code); }
 
     typedef void (matroska::*call)();
@@ -307,7 +308,7 @@ private:
     void                        RejectIncompatibleVersions();
     void                        Reject(matroska_issue::undecodable::code Code);
     bool                        UnknownSize(uint64_t Name, uint64_t Size);
-    void                        BiggerSize();
+    void                        BiggerSize(uint64_t End, bool IsHeader = false);
     bool                        BiggerSize_IsReported = false;
     void                        End();
     input_base_uncompressed_compound* InitOutput_Find();

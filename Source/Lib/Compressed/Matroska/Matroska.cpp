@@ -604,10 +604,11 @@ void matroska::ParseBuffer()
         if (Buffer_Offset > Levels[Level - 1].Offset_End)
         {
             // Element header (ID and size) beyond the end of its parent: corrupted, ignored
+            uint64_t Header_End = Buffer_Offset;
             Buffer_Offset = Levels[Level - 1].Offset_End;
             Name = 0;
             Size = 0;
-            BiggerSize();
+            BiggerSize(Header_End, true);
         }
         Element_IsTruncated = false;
         if (Size <= Levels[Level - 1].Offset_End - Buffer_Offset)
@@ -623,7 +624,7 @@ void matroska::ParseBuffer()
             // valid one (e.g. a directory created with a part of its name or with wrong permissions); the content of an attachment is an exception,
             // its available part is written
             if (Size == (uint64_t)-1)
-                BiggerSize(); // Unknown size, not valid for an element without sub-elements
+                BiggerSize(Size); // Unknown size, not valid for an element without sub-elements
             Call = &matroska::Void;
         }
         if (Call != &matroska::Segment_Cluster && Call != &matroska::Segment_Cluster_Timestamp && Call != &matroska::Segment_Cluster_SimpleBlock && Call != &matroska::Segment_Cluster_BlockGroup && Call != &matroska::Segment_Cluster_BlockGroup_Block && Call != &matroska::Void)
@@ -2337,7 +2338,7 @@ bool matroska::UnknownSize(uint64_t Name, uint64_t Size)
             Undecodable(undecodable::UnknownSizeSegment);
         else
         {
-            Undecodable(undecodable::BiggerSizeSegment);
+            Undecodable(undecodable::BiggerSizeSegment, "end offset " + to_string(Buffer_Offset + Size) + ", file size " + to_string(Buffer.Size()));
             BiggerSize_IsReported = true; // Its last elements are also truncated, reported only once
         }
         if (Actions[Action_QuickCheckAfterEncode]) // Quick check after encoding
@@ -2347,7 +2348,7 @@ bool matroska::UnknownSize(uint64_t Name, uint64_t Size)
         }
     }
     else if (Size != (uint64_t)-1)
-        BiggerSize();
+        BiggerSize(Buffer_Offset + Size);
 
     // Continue
     Levels[Level].Offset_End = Levels[Level - 1].Offset_End;
@@ -2356,12 +2357,20 @@ bool matroska::UnknownSize(uint64_t Name, uint64_t Size)
 
 //---------------------------------------------------------------------------
 // Element not complete in its parent (or in the file), reported only once: its last sub-elements are also not complete
-void matroska::BiggerSize()
+// End is the end offset of the element (or of its header if IsHeader), -1 if its size is unknown
+void matroska::BiggerSize(uint64_t End, bool IsHeader)
 {
     if (BiggerSize_IsReported || !IsDetected()) // The error is ignored if not detected
         return;
     BiggerSize_IsReported = true;
-    Undecodable(undecodable::BiggerSizeElement);
+    string Detail = "element at offset " + to_string(Element_Begin_Offset) + ", ";
+    if (End == (uint64_t)-1)
+        Detail += "unknown size";
+    else
+        Detail += (IsHeader ? "header end offset " : "end offset ") + to_string(End);
+    Detail += Level > 1 ? ", parent end offset " : ", file size ";
+    Detail += to_string(Levels[Level - 1].Offset_End);
+    Undecodable(undecodable::BiggerSizeElement, Detail);
 }
 
 //---------------------------------------------------------------------------
