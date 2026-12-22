@@ -1549,6 +1549,23 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                         Info += 's';
                     Info += " (used by conformance check) found.";
                 }
+                if (Global.Actions[Action_Info])
+                {
+                    for (const auto& Files : M->Decoded_Files)
+                    {
+                        Info += "\nInfo: Decoding writes ";
+                        Info += Files.FirstName;
+                        if (!Files.LastName.empty())
+                        {
+                            Info += " to ";
+                            Info += Files.LastName;
+                            Info += " (";
+                            Info += to_string(Files.Count);
+                            Info += " files)";
+                        }
+                        Info += '.';
+                    }
+                }
                 cout << endl;
                 if (Global.Actions[Action_Info])
                     cout << Info;

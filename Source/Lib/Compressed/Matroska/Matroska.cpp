@@ -1343,6 +1343,8 @@ bool matroska::Decoding_Init()
         }
     }
 
+    if (Actions[Action_Info])
+        Decoded_Files_Compute();
     if (!Actions[Action_Decode] && !Actions[Action_Check] && !Actions[Action_Conch])
     {
         if (Actions[Action_Info])
@@ -1550,6 +1552,62 @@ void matroska::Range_Attachments_Write()
     for (const auto& Attachment : Range_Attachments)
         AttachedFile_Write(Attachment.Name, buffer_view(Attachment.Content.Data(), Attachment.Content.Size()), Attachment.IsEmpty);
     Range_Attachments.clear();
+}
+
+//---------------------------------------------------------------------------
+void matroska::Decoded_Files_Compute()
+{
+    // Names as the decoding writes them (sanitized, '/' as separator), first and last ones of each sequence
+    auto Name_Get = [](const reversibility* Data, size_t Pos)
+    {
+        string Name = Data->Data(reversibility::element::FileName, Pos);
+        FileName_Sanitize(Name);
+        FormatPath(Name);
+        return Name;
+    };
+    auto Files_Add = [&](const reversibility* Data)
+    {
+        auto Count = Data->Count();
+        if (!Count && Data->Unique())
+            Count = 1;
+        if (!Count)
+            return;
+        decoded_files Files;
+        Files.FirstName = Name_Get(Data, 0);
+        if (Files.FirstName.empty())
+            return; // E.g. tracks of a file for all the tracks
+        if (Count > 1)
+            Files.LastName = Name_Get(Data, Count - 1);
+        Files.Count = Count;
+        Decoded_Files.push_back(move(Files));
+    };
+
+    Decoded_Files.clear();
+    if (ReversibilityData)
+        Files_Add(ReversibilityData);
+    for (const auto& TrackInfo_Current : TrackInfo)
+        if (TrackInfo_Current && TrackInfo_Current->ReversibilityData)
+            Files_Add(TrackInfo_Current->ReversibilityData);
+    set<string> Names; // Sorted, without the names before their conversion
+    for (const auto& AttachedFile : AttachedFiles)
+    {
+        if (!AttachedFile.second.Flags[IsInFromAttachments] && !(AttachedFile.second.Flags[ReversibilityFileHasSize] && !AttachedFile.second.FileSizeFromReversibilityFile))
+            continue; // Missing attachment, not written
+        auto Name = AttachedFile.first;
+        if (FileNames_AreLegacy)
+            FileName_LegacyToUTF8(Name);
+        FileName_Sanitize(Name);
+        FormatPath(Name);
+        if (!Name.empty())
+            Names.insert(Name);
+    }
+    for (const auto& Name : Names)
+    {
+        decoded_files Files;
+        Files.FirstName = Name;
+        Files.Count = 1;
+        Decoded_Files.push_back(move(Files));
+    }
 }
 
 //---------------------------------------------------------------------------
