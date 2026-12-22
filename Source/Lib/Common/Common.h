@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <vector>
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -106,6 +107,48 @@ struct file_range
 
     bool                        IsSet() const { return Start_Unit != Unit_None || End_Unit != Unit_None; }
 };
+
+// Names of files and directories: * is for any characters and ? for one character, not a path separator; the case of the ASCII letters is ignored on all systems
+// A pattern with a path separator is compared with the path from a root directory, another one with the name alone; with a separator at its end, only for directories
+class name_patterns
+{
+public:
+    enum match : uint8_t
+    {
+        Match_No,
+        Match_IfImage, // Only if there is a file having the name AppleDouble_Image()
+        Match_Yes,
+    };
+
+    bool                        Add(const string& Pattern); // true if the pattern is empty
+    void                        Add_Default(); // Names of Excluded_Default
+    void                        Root_Remove(const vector<string>& Roots); // Names of the root directory which are not a part of the patterns, for the patterns with a path beginning with one of them
+    bool                        IsEmpty() const { return Patterns.empty(); }
+    match                       Match(const string& Path, size_t Root_Size, bool IsDirectory, vector<bool>* Used = nullptr) const; // Root_Size is the size of the root directory in Path, with its separator; the parent directories are not tested; the patterns which match are set in Used
+    match                       Match_WithParents(const string& Path, size_t Root_Size) const; // Path of a file, also if one of its directories matches
+    vector<string>              NotUsed(const vector<bool>& Used) const; // Patterns which are not set in Used, without the default ones
+
+    static string               AppleDouble_Image(const string& Path); // Name of the file described by an AppleDouble file (._name)
+
+private:
+    struct pattern
+    {
+        string                  Text; // As provided, empty for a default name
+        string                  Value;
+        bool                    IsPath;
+        bool                    IsDirectory;
+        bool                    IfImage;
+    };
+    vector<pattern>             Patterns;
+    bool                        Add(const string& Pattern, bool IfImage);
+};
+struct excluded_name
+{
+    const char*                 Pattern;
+    bool                        IfImage; // AppleDouble file: only if the file it describes is an image file (from its extension) in the same directory
+};
+extern const excluded_name Excluded_Default[]; // Names written by systems and storage devices, not taken from an input directory by default (see --exclude), nullptr at the end
+string Path_Clean(const string& Path); // With '/' as separator, without the repeated and trailing separators and the "." parts
 
 //---------------------------------------------------------------------------
 // Common types

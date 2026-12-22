@@ -63,6 +63,7 @@ public:
     float                       Decoders_AreMissing_Progress = 0; // Position of the parsing in the file (from 0 to 1) when it is stopped because a decoder is missing
     hashes*                     Hashes_FromRAWcooked = nullptr;
     hashes*                     Hashes_FromAttachments = nullptr;
+    const name_patterns*        Excluded = nullptr; // Names which may be in the hash files of the attachments and not in the file, not an error, see hashes
     output_hash*                OutputHash = nullptr;
     uint64_t                    Decoded_Size = 0; // Size of the files that a decoding writes, known at the end of the parsing if the content is not decoded (--info), 0 if unknown
     struct decoded_files

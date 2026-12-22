@@ -45,6 +45,7 @@ public:
     bool                        Edits_Help = false;
     size_t                      IoThreads = 0;
     size_t                      AttachmentMaxSize = (size_t)-1;
+    name_patterns               Excluded; // Files and directories which are not taken from an input directory (--exclude, and the default names without --no-exclude)
     string                      rawcooked_reversibility_FileName;
     string                      OutputFileName;
     string                      FrameMd5FileName;

@@ -223,10 +223,35 @@ void hashes::Finish()
     if (!IsSorted || (!CheckFromFiles && List_FromHashFiles.empty()))
         return;
 
+    // Excluded names, stored with the name of the input directory
+    auto Patterns = Excluded ? *Excluded : name_patterns();
+    string Root;
+    const auto IsExcluded = [&](const string& Name)
+    {
+        const auto Root_Size = Name.find('/') + 1;
+        if (Name.compare(0, Root_Size, Root))
+        {
+            Root = Name.substr(0, Root_Size);
+            Patterns = *Excluded;
+            Patterns.Root_Remove({ Root });
+        }
+        const auto Result = Patterns.Match_WithParents(Name, Root_Size);
+        if (Result != name_patterns::Match_IfImage)
+            return Result == name_patterns::Match_Yes;
+        const auto Image = equal_range(List_FromHashFiles.begin(), List_FromHashFiles.end(), name_patterns::AppleDouble_Image(Name), Hash_FileSearch());
+        return Image.first != Image.second && Image.first->Flags[hashes::value::Flag_IsFound];
+    };
+
     for (auto HashItem : List_FromHashFiles)
     {
         if (!HashItem.Flags[hashes::value::Flag_IsFound] && !HashItem.Flags[hashes::value::Flag_IsNotSelected] && find(HashFiles.begin(), HashFiles.end(), HashItem.Name) == HashFiles.end())
         {
+            if (Excluded && IsExcluded(HashItem.Name))
+            {
+                if (NotFound_Excluded.empty() || NotFound_Excluded.back() != HashItem.Name)
+                    NotFound_Excluded.push_back(HashItem.Name);
+                continue;
+            }
             if (Errors)
                 Errors->Error(IO_Hashes, WouldBeError ? error::type::Undecodable : error::type::Invalid, CheckFromFiles ? (error::generic::code)hashes_issue::undecodable::FileExtra : (error::generic::code)hashes_issue::invalid::FileHashExtra, HashItem.Name);
         }
@@ -346,6 +371,7 @@ void hashsum::ParseBuffer()
         FileName_FromStored(Name); // E.g. hash file created on Windows in the ANSI code page
         if (List)
             List->FromHashFile(HomePath + Name, MD5);
+        Names.push_back(Name);
 
         // End of line
         if (Buffer[Buffer_Offset++] == '\r')

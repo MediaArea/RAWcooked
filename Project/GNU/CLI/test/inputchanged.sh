@@ -236,6 +236,15 @@ pushd "${files_path}" >/dev/null 2>&1
     encode "" "${change_hidden}" "${file}"
     check_not_changed
 
+    # excluded files are not input: not reported, and FFmpeg does not read an excluded next image which is added
+    create_input
+    echo 1 > "${file}/Thumbs.db"
+    encode "cp ${file}/image_0003.dpx ${file}/image_0004.dpx" "echo 123 > ${file}/Thumbs.db ; echo 1 > ${file}/desktop.ini ; mkdir ${file}/@eaDir ; echo 1 > ${file}/@eaDir/a.txt ; rm ${file}/note.txt" --check --exclude note.txt --exclude image_0004.dpx "${file}"
+    check_not_changed
+    create_input
+    encode "" "echo 1 > ${file}/desktop.ini" --no-exclude "${file}"
+    check_changed "${message} (file added)." "       ${file}/desktop.ini"
+
     # log file
     create_input
     encode "" "echo > ${file}/new.txt" --log-name "${file}.log" "${file}"

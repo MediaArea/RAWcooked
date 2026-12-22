@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "Lib/Common/Common.h"
+#include <algorithm>
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -110,6 +111,255 @@ bool FileName_FrameNumber(const string& Name, uint64_t& Number)
     for (size_t i = Number_Pos; i < Number_Pos + Number_Size; i++)
         Number = Number * 10 + (Name[i] - '0');
     return true;
+}
+
+//---------------------------------------------------------------------------
+// Names written by a system or a storage device: nothing in them is made by the user, or it is not in the content of the directory (e.g. deleted files, thumbnails)
+const excluded_name Excluded_Default[] =
+{
+    // Windows
+    { "Thumbs.db", false }, // Thumbnails
+    { "desktop.ini", false }, // Display of the directory
+    { "$RECYCLE.BIN", false }, // Deleted files
+    { "System Volume Information", false },
+    // macOS
+    { ".DS_Store", false }, // Display of the directory
+    { "._*", true }, // AppleDouble: extended attributes and resource fork of another file, on a storage without them; the resource fork may be needed (e.g. audio parameters of Sound Designer II), not the one of an image
+    { ".apdisk", false }, // Network share
+    { ".fseventsd", false }, // Log of the changes of the volume
+    { ".DocumentRevisions-V100", false }, // Previous versions of documents, managed and readable only by the system
+    { ".Spotlight-V100", false }, // Search index
+    { ".TemporaryItems", false },
+    { ".Trashes", false }, // Deleted files
+    // Linux
+    { ".Trash-*", false }, // Deleted files
+    { "lost+found", false }, // File system check
+    // NAS
+    { "@eaDir", false }, // Synology: thumbnails and extended attributes
+    { "#recycle", false }, // Synology: deleted files
+    { ".@__thumb", false }, // QNAP: thumbnails
+    { "@Recycle", false }, // QNAP: deleted files
+    { nullptr, false },
+};
+
+//---------------------------------------------------------------------------
+// Usual extensions of the image formats (DPX, TIFF, EXR, PSD), the content is not read for the default excluded names
+static const char* const Image_Extensions[] = { "dpx", "tif", "tiff", "exr", "psd" };
+
+//---------------------------------------------------------------------------
+static bool IsSeparator(char Char)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        return Char == '/' || Char == '\\';
+    #else
+        return Char == '/';
+    #endif
+}
+
+//---------------------------------------------------------------------------
+static void LowerCase(string& Value)
+{
+    for (auto& Char : Value)
+        if (Char >= 'A' && Char <= 'Z')
+            Char += 'a' - 'A';
+}
+
+//---------------------------------------------------------------------------
+string Path_Clean(const string& Path)
+{
+    string Result;
+    if (!Path.empty() && IsSeparator(Path[0]))
+        Result += '/';
+    for (size_t Begin = 0; Begin < Path.size();)
+    {
+        auto End = Begin;
+        while (End < Path.size() && !IsSeparator(Path[End]))
+            End++;
+        if (End != Begin && Path.compare(Begin, End - Begin, "."))
+        {
+            if (!Result.empty() && Result.back() != '/')
+                Result += '/';
+            Result.append(Path, Begin, End - Begin);
+        }
+        Begin = End + 1;
+    }
+    return Result;
+}
+
+//---------------------------------------------------------------------------
+bool name_patterns::Add(const string& Pattern, bool IfImage)
+{
+    pattern Item{ Pattern, Pattern, false, false, IfImage };
+    auto Size = Pattern.size();
+    for (; Size && IsSeparator(Pattern[Size - 1]); Size--)
+        Item.IsDirectory = true;
+    for (size_t i = 0; i < Size && !Item.IsPath; i++)
+        Item.IsPath = IsSeparator(Pattern[i]);
+    if (Item.IsPath || Item.IsDirectory)
+        Item.Value = Path_Clean(Pattern);
+    LowerCase(Item.Value);
+    if (Item.Value.empty() || Item.Value == "/")
+        return true;
+    Patterns.push_back(Item);
+    return false;
+}
+
+//---------------------------------------------------------------------------
+bool name_patterns::Add(const string& Pattern)
+{
+    return Add(Pattern, false);
+}
+
+//---------------------------------------------------------------------------
+void name_patterns::Add_Default()
+{
+    for (auto Name = Excluded_Default; Name->Pattern; Name++)
+    {
+        Add(Name->Pattern, Name->IfImage);
+        Patterns.back().Text.clear();
+    }
+}
+
+//---------------------------------------------------------------------------
+void name_patterns::Root_Remove(const vector<string>& Roots)
+{
+    for (auto& Pattern : Patterns)
+    {
+        if (!Pattern.IsPath)
+            continue;
+        for (auto Root : Roots)
+        {
+            Root = Path_Clean(Root);
+            LowerCase(Root);
+            if (!Root.empty() && Root.back() != '/')
+                Root += '/';
+            if (!Root.empty() && Pattern.Value.size() > Root.size() && !Pattern.Value.compare(0, Root.size(), Root))
+            {
+                Pattern.Value.erase(0, Root.size());
+                break;
+            }
+        }
+    }
+}
+
+//---------------------------------------------------------------------------
+static bool Pattern_Match(const string& Pattern, size_t p, const char* Name, const char* Name_End) // From the position p of the pattern
+{
+    const auto IsContinuation = [](char Char) { return ((unsigned char)Char & 0xC0) == 0x80; }; // UTF-8
+    size_t Star = string::npos; // After the last *
+    const char* Star_Name = nullptr; // First character which is not in this *
+    while (Name != Name_End)
+    {
+        if (p < Pattern.size() && Pattern[p] == '*')
+        {
+            Star = ++p;
+            Star_Name = Name;
+            continue;
+        }
+        if (p < Pattern.size())
+        {
+            auto Char = *Name;
+            if (IsSeparator(Char))
+                Char = '/';
+            else if (Char >= 'A' && Char <= 'Z')
+                Char += 'a' - 'A';
+            if (Pattern[p] == Char)
+            {
+                p++;
+                Name++;
+                continue;
+            }
+            if (Pattern[p] == '?' && Char != '/')
+            {
+                p++;
+                do
+                    Name++;
+                while (Name != Name_End && IsContinuation(*Name));
+                continue;
+            }
+        }
+        if (Star == string::npos || IsSeparator(*Star_Name))
+            return false;
+        p = Star;
+        Name = ++Star_Name;
+    }
+    while (p < Pattern.size() && Pattern[p] == '*')
+        p++;
+    return p == Pattern.size();
+}
+
+//---------------------------------------------------------------------------
+// Position of the name in a path
+static size_t Name_Begin(const string& Path)
+{
+    auto Pos = Path.size();
+    while (Pos && !IsSeparator(Path[Pos - 1]))
+        Pos--;
+    return Pos;
+}
+
+//---------------------------------------------------------------------------
+static bool IsImageName(const string& Path)
+{
+    const auto Pos = Path.rfind('.');
+    if (Pos == string::npos)
+        return false;
+    auto Extension = Path.substr(Pos + 1);
+    LowerCase(Extension);
+    return find(begin(Image_Extensions), end(Image_Extensions), Extension) != end(Image_Extensions);
+}
+
+//---------------------------------------------------------------------------
+name_patterns::match name_patterns::Match(const string& Path, size_t Root_Size, bool IsDirectory, vector<bool>* Used) const
+{
+    const auto End = Path.data() + Path.size();
+    const auto Name = Path.data() + Name_Begin(Path);
+    const auto Relative = Path.data() + min(Root_Size, Path.size());
+    if (Used)
+        Used->resize(Patterns.size());
+    auto Result = Match_No;
+    for (size_t i = 0; i < Patterns.size(); i++)
+    {
+        const auto& Pattern = Patterns[i];
+        if (Result == Match_Yes && (!Used || Pattern.Text.empty() || (*Used)[i]))
+            continue; // Nothing more to know
+        if ((Pattern.IsDirectory && !IsDirectory) || (Pattern.IfImage && (IsDirectory || !IsImageName(Path))))
+            continue;
+        if (!Pattern_Match(Pattern.Value, Pattern.Value[0] == '/' ? 1 : 0, Pattern.IsPath ? Relative : Name, End)) // '/' is the root directory
+            continue;
+        if (Used)
+            (*Used)[i] = true;
+        if (!Pattern.IfImage)
+            Result = Match_Yes;
+        else if (Result == Match_No)
+            Result = Match_IfImage;
+    }
+    return Result;
+}
+
+//---------------------------------------------------------------------------
+name_patterns::match name_patterns::Match_WithParents(const string& Path, size_t Root_Size) const
+{
+    for (auto i = Root_Size; i < Path.size(); i++)
+        if (IsSeparator(Path[i]) && Match(Path.substr(0, i), Root_Size, true) == Match_Yes)
+            return Match_Yes;
+    return Match(Path, Root_Size, false);
+}
+
+//---------------------------------------------------------------------------
+vector<string> name_patterns::NotUsed(const vector<bool>& Used) const
+{
+    vector<string> List;
+    for (size_t i = 0; i < Patterns.size(); i++)
+        if (!Patterns[i].Text.empty() && (i >= Used.size() || !Used[i]))
+            List.push_back(Patterns[i].Text);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+string name_patterns::AppleDouble_Image(const string& Path)
+{
+    return string(Path).erase(Name_Begin(Path), 2); // "._"
 }
 
 //***************************************************************************

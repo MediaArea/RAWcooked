@@ -1389,6 +1389,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
         return Usage(argv[0]);
 
     AttachmentMaxSize = (size_t)-1;
+    Excluded = {};
     Edits_Enabled = false;
     Edits_Help = false;
     RuleSets = 0;
@@ -1414,6 +1415,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
 
     const char* Edit_Refused = nullptr; // First option of the command line which can not be used with --edit, wherever --edit is
     bool RuleSet_Value = false;
+    bool Excluded_Default_IsUsed = true;
     bool SequenceReport_FullIsRequested = false; // --sequence-report-full, before or after --sequence-report
     for (int i = 1; i < argc; i++)
     {
@@ -1543,6 +1545,12 @@ int global::ManageCommandLine(const char* argv[], int argc)
             int Value = SetEncode(true);
             if (Value)
                 return Value;
+        }
+        else if (strcmp(argv[i], "--exclude") == 0)
+        {
+            if (i + 1 == argc || Excluded.Add(argv[i + 1]))
+                return Error_Missing(argv[i]);
+            i++;
         }
         else if (strcmp(argv[i], "--framemd5") == 0)
         {
@@ -1705,6 +1713,10 @@ int global::ManageCommandLine(const char* argv[], int argc)
             Value = SetChecksumReport(true);
             if (Value)
                 return Value;
+        }
+        else if (strcmp(argv[i], "--no-exclude") == 0)
+        {
+            Excluded_Default_IsUsed = false;
         }
         else if (strcmp(argv[i], "--no-accept-gaps") == 0)
         {
@@ -2056,6 +2068,9 @@ int global::ManageCommandLine(const char* argv[], int argc)
         cerr << "Error: output file name '" << OutputFileName << "' can not be used with --edit." << endl;
         return 1;
     }
+
+    if (Excluded_Default_IsUsed)
+        Excluded.Add_Default();
 
     BinName_IsProvided = !BinName.empty();
     if (BinName.empty())
