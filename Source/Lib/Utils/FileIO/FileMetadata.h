@@ -59,6 +59,13 @@ struct file_metadata
     // Metadata of an existing file (the file it points to if it is a symbolic link, as its content), false on error (nothing is set then)
     bool                        Read(const string& FileName);
 
+    // Size and modification time only, of an existing file (the file it points to if it is a symbolic link), with one request and without reading it, false on error
+    static const int64_t        Time_Unknown = INT64_MIN;
+    static bool                 Read_SizeAndTime(const string& FileName, uintmax_t& Size, int64_t& Time);
+    #if defined(_WIN32) || defined(_WINDOWS)
+    static int64_t              Time_FromSystem(uint32_t High, uint32_t Low); // From the parts of a FILETIME
+    #endif
+
     // Restores the metadata on an existing file created by the decoding, the fields which can not be restored on this system are ignored
     // Returns false if a restoration failed (other fields are restored)
     bool                        Write(const string& FileName, bool RestoreOwner) const;

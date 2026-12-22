@@ -9,6 +9,8 @@
 #include <cerrno>
 #include <chrono>
 #include <iostream>
+#include <mutex>
+#include <set>
 #include <thread>
 #if defined(_WIN32) || defined(_WINDOWS)
     #include "windows.h"
@@ -43,6 +45,7 @@ static const char* MessageText[] =
     "file names (sequence names e.g. 09 and 9)",
     "file (can not be read)",
     "file (file system metadata can not be read)",
+    "directory (can not be read again after the encoding)",
 };
 
 enum code : uint8_t
@@ -51,6 +54,7 @@ enum code : uint8_t
     FileNameSequence,
     FileCanNotBeRead,
     MetadataCanNotBeRead,
+    DirectoryCanNotBeRead,
     Max
 };
 
@@ -67,6 +71,12 @@ static const char* MessageText[] =
     "frame size (not same as the first file of the sequence)",
     "orientation (not same as the first file of the sequence)",
     "file names (gap in file names, rejected due to --no-accept-gaps)",
+    "change of the input during the encoding (file added)",
+    "change of the input during the encoding (file removed)",
+    "change of the input during the encoding (file size)",
+    "change of the input during the encoding (file modified, same size)",
+    "change of the input during the encoding (directory added)",
+    "change of the input during the encoding (directory removed)",
 };
 
 enum code : uint8_t
@@ -75,6 +85,12 @@ enum code : uint8_t
     FrameSize,
     Orientation,
     FileMissing,
+    Changed_Added,
+    Changed_Removed,
+    Changed_Size,
+    Changed_Time,
+    Changed_DirectoryAdded,
+    Changed_DirectoryRemoved,
     Max
 };
 
@@ -237,6 +253,35 @@ void input::Files_VideoFirst()
 }
 
 //---------------------------------------------------------------------------
+void input::Sort(vector<FileEntry>& Files, size_t Begin)
+{
+    const auto Less = [](const FileEntry& l, const FileEntry& r) {return FileName_Compare(l.FileName, r.FileName) < 0; };
+    if (!is_sorted(Files.begin() + Begin, Files.end(), Less)) // Often already in order (e.g. NTFS), a sort would compare the names again
+        sort(Files.begin() + Begin, Files.end(), Less);
+}
+
+//---------------------------------------------------------------------------
+static void FrameNumber_Increment(string& FN)
+{
+    size_t i = FN.size() - 1;
+    for (;;)
+    {
+        if (FN[i] != '9')
+        {
+            FN[i]++;
+            break;
+        }
+        FN[i] = '0';
+        if (!i)
+        {
+            FN.insert(0, 1, '1');
+            break;
+        }
+        i--;
+    }
+}
+
+//---------------------------------------------------------------------------
 void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t AllFiles_Pos, vector<FileEntry>& RemovedFiles, size_t& Path_Pos, string& FileName_Template, string& FileName_StartNumber, string& FileName_EndNumber, string& FileList, bitset<Action_Max> const& Actions, errors* Errors)
 {
     string FN(Files[AllFiles_Pos].FileName);
@@ -265,22 +310,7 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
             RemovedFiles.push_back({ Before + FN + After, FileSize });
             FileSize = 0;
             FileName_EndNumber = FN;
-            size_t i = FN.size() - 1;
-            for (;;)
-            {
-                if (FN[i] != '9')
-                {
-                    FN[i]++;
-                    break;
-                }
-                FN[i] = '0';
-                if (!i)
-                {
-                    FN.insert(0, 1, '1');
-                    break;
-                }
-                i--;
-            }
+            FrameNumber_Increment(FN);
             string FullPath = Before + FN + After;
 
             if (CheckIfFilesExist)
@@ -462,7 +492,7 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, bool IsDirFromFileRead, uintmax_t FileSize = 0)
+static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed, bool IsDirFromFileRead, bool IsHidden, uintmax_t FileSize = 0, int64_t Time = file_metadata::Time_Unknown)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
@@ -476,20 +506,28 @@ static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector
         if (Dir_Name[Dir_Name.size() - 1] != PathSeparator)
             Dir_Name += PathSeparator;
         File_Name_Complete += File_Name;
+        IsHidden = IsHidden || (Flags & DirectoryList_InHidden);
         if (IsDirFromFileRead)
-            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, Flags);
+            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, IsHidden ? (uint8_t)(Flags | DirectoryList_InHidden) : Flags, Failed);
         if ((Flags & DirectoryList_AllFiles) || File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
-            Files.push_back({File_Name_Complete, FileSize});
+            Files.push_back({File_Name_Complete, FileSize, IsHidden, Time});
     }
     return false;
 }
 
 //---------------------------------------------------------------------------
-bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags)
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed)
 {
     string Dir_Name2 = Dir_Name;
     bool HasError = false; // Of this directory
     bool HasError_Sub = false; // Of a sub-directory
+    int Error_First = 0;
+    const auto SetError = [&](bool& Value)
+    {
+        if (!HasError && !HasError_Sub)
+            Error_First = SystemError();
+        Value = true;
+    };
 
     // Directory, with its file system metadata read before the listing of its content (access time)
     if (Dirs)
@@ -497,12 +535,12 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
         auto Name = Dir_Name2;
         while (Name.size() > 1 && (Name.back() == '/' || Name.back() == PathSeparator))
             Name.pop_back();
-        Dirs->push_back({Name, {}});
+        Dirs->push_back({Name, {}, (Flags & DirectoryList_InHidden) != 0});
         int Code;
-        if (input::Tries(Code, [&]() { return Dirs->back().Metadata.Read(Name); }))
+        if (!(Flags & DirectoryList_NoMetadata) && input::Tries(Code, [&]() { return Dirs->back().Metadata.Read(Name); }))
         {
-            cerr << "Error: file system metadata of directory " << Name << " can not be read" << (Code ? (" (" + SystemError_Text(Code) + ')') : string()) << '.' << endl;
-            HasError_Sub = true; // Its metadata would be silently missing
+            SetError(HasError_Sub);
+            cerr << "Error: file system metadata of directory " << Name << " can not be read" << (Code ? (" (" + SystemError_Text(Code) + ')') : string()) << '.' << endl; // Its metadata would be silently missing
         }
     }
 
@@ -512,25 +550,29 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
         WIN32_FIND_DATAW FindFileData;
         HANDLE hFind = FindFirstFileExW(WideFileName(Dir_Name2 + '*').c_str(), FindExInfoBasic, &FindFileData, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
         if (hFind == INVALID_HANDLE_VALUE)
-            HasError = GetLastError() != ERROR_FILE_NOT_FOUND; // Not found if the root of a drive is empty, there is at least "." in the other directories
+        {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND)
+                SetError(HasError); // Not found if the root of a drive is empty, there is at least "." in the other directories
+        }
         else
         {
             do {
                 if ((Flags & DirectoryList_SkipHidden) && (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
                     continue;
                 uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, FileSize))
-                    HasError_Sub = true;
+                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, Failed, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0, FileSize, file_metadata::Time_FromSystem(FindFileData.ftLastWriteTime.dwHighDateTime, FindFileData.ftLastWriteTime.dwLowDateTime)))
+                    SetError(HasError_Sub);
             }
             while (FindNextFileW(hFind, &FindFileData));
-            HasError = GetLastError() != ERROR_NO_MORE_FILES;
+            if (GetLastError() != ERROR_NO_MORE_FILES)
+                SetError(HasError);
 
             FindClose(hFind);
         }
     #else //WINDOWS
         DIR* Dir = opendir(Dir_Name2.c_str());
         if (!Dir)
-            HasError = true;
+            SetError(HasError);
         else
         {
             for (;;)
@@ -539,7 +581,8 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
                 struct dirent *DirEnt = readdir(Dir);
                 if (!DirEnt)
                 {
-                    HasError = errno != 0;
+                    if (errno)
+                        SetError(HasError);
                     break;
                 }
 
@@ -558,17 +601,25 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
                     const auto Name = Dir_Name2 + PathSeparator + File_Name;
                     isDir = !(FollowLinks ? stat(Name.c_str(), &Stat) : lstat(Name.c_str(), &Stat)) && S_ISDIR(Stat.st_mode); // A link is not a directory (except with FollowLinks), as when the type is known
                 }
-                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, isDir))
-                    HasError_Sub = true;
+                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, Failed, isDir, File_Name[0] == '.'))
+                    SetError(HasError_Sub);
             }
 
             closedir(Dir);
         }
     #endif
 
-    if (HasError && !(Flags & DirectoryList_Quiet))
+    if (HasError && Failed)
+    {
+        if (Failed->empty())
+            *Failed = Dir_Name;
+    }
+    else if (HasError && !(Flags & DirectoryList_Quiet))
         cerr << "Error: directory " << Dir_Name << " can not be read." << endl;
-    return HasError || HasError_Sub;
+    if (!HasError && !HasError_Sub)
+        return false;
+    SystemError_Set(Error_First);
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -580,6 +631,7 @@ int input::AnalyzeInputs(global& Global)
     Global.HasAtLeastOneDir = false;
     Global.HasAtLeastOneFile = false;
     bool HasMoreThanOneFile = false;
+    Analyzed_IsNeeded = Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.DisplayCommand;
     for (size_t i = 0; i < Global.Inputs.size(); i++)
     {
         if (IsDir(Global.Inputs[i].c_str()))
@@ -591,8 +643,23 @@ int input::AnalyzeInputs(global& Global)
             }
             Global.HasAtLeastOneDir = true;
 
+            const auto Files_Begin = Files.size();
             if (Directory_List(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
                 return 1; // Its content would be silently missing
+
+            // Listed again after the encoding
+            if (Analyzed_IsNeeded)
+            {
+                Sort(Files, Files_Begin);
+                Listed_Directory = Global.Inputs[i];
+                Listed.assign(Files.begin() + Files_Begin, Files.end());
+                for (auto& File : Listed)
+                {
+                    // Not the ones of the listing, they may be outdated (e.g. file being written)
+                    File.FileSize = (uintmax_t)-1;
+                    File.Time = file_metadata::Time_Unknown;
+                }
+            }
         }
         else
         {
@@ -660,6 +727,306 @@ int input::AnalyzeInputs(global& Global)
     }
 
     return 0;
+}
+
+//---------------------------------------------------------------------------
+void input::Analyzed_File(const string& FileName, uintmax_t FileSize, int64_t Time)
+{
+    if (!Analyzed_IsNeeded)
+        return;
+    const auto File = lower_bound(Listed.begin(), Listed.end(), FileName, [](const FileEntry& l, const string& r) {return FileName_Compare(l.FileName, r) < 0; });
+    if (File == Listed.end() || File->FileName != FileName)
+    {
+        NotListed.push_back({ FileName, FileSize, false, Time });
+        return;
+    }
+    File->FileSize = FileSize;
+    File->Time = Time;
+}
+
+//---------------------------------------------------------------------------
+void input::Analyzed_Sequence(const string& LastFileName)
+{
+    if (Analyzed_IsNeeded && !binary_search(Listed.begin(), Listed.end(), FileEntry(LastFileName, 0), [](const FileEntry& l, const FileEntry& r) {return FileName_Compare(l.FileName, r.FileName) < 0; }))
+        NotListed_Sequences.push_back(LastFileName);
+}
+
+//---------------------------------------------------------------------------
+// Position of the last path separator, string::npos if none
+static size_t Path_End(const string& Name)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        return Name.find_last_of("/\\");
+    #else
+        return Name.rfind('/');
+    #endif
+}
+
+//---------------------------------------------------------------------------
+// Empty directories (or with only hidden content) of a listing which are not in another listing; the other directories are known by their files
+static vector<string> Directories_EmptyAndNotIn(const vector<DirEntry>& Directories, const vector<FileEntry>& Files, const vector<DirEntry>& Others)
+{
+    set<string> Names;
+    for (const auto& Directory : Directories)
+        if (!Directory.IsHidden)
+            Names.insert(Directory.Name);
+    for (const auto& Other : Others)
+        Names.erase(Other.Name);
+    const auto Parent_Erase = [&](const string& Name)
+    {
+        const auto End = Path_End(Name);
+        if (End != string::npos)
+            Names.erase(Name.substr(0, End));
+    };
+    for (size_t i = 0; i < Files.size() && !Names.empty(); i++)
+        if (!Files[i].IsHidden)
+            Parent_Erase(Files[i].FileName);
+    for (size_t i = 0; i < Directories.size() && !Names.empty(); i++)
+        if (!Directories[i].IsHidden)
+            Parent_Erase(Directories[i].Name);
+    return vector<string>(Names.begin(), Names.end());
+}
+
+//---------------------------------------------------------------------------
+input::comparison input::Analyzed_Compare(global& Global, int64_t Start, const file_identities& Outputs, const vector<string>& Outputs_Directories)
+{
+    // Listing of the input directory, tried again as the other accesses to the storage
+    vector<FileEntry> Current;
+    vector<DirEntry> Current_Directories;
+    if (!Listed_Directory.empty())
+    {
+        string Failed;
+        int Code;
+        if (Tries(Code, [&]()
+            {
+                Current.clear();
+                Current_Directories.clear();
+                Failed.clear();
+                return !Directory_List(Listed_Directory.c_str(), Current, &Current_Directories, DirectoryList_NoMetadata, &Failed);
+            }, &Global.Cancel))
+        {
+            if (!Global.Cancel)
+                Global.Errors.Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::DirectoryCanNotBeRead, Code ? (Failed + " (" + SystemError_Text(Code) + ')') : Failed);
+            return Comparison_Failed;
+        }
+        Sort(Current);
+    }
+
+    // Files written by this run in the input
+    const auto IsDecoded = [&](const string& Name)
+    {
+        for (const auto& Directory : Outputs_Directories)
+            if (!Name.compare(0, Directory.size(), Directory) && (Name.size() == Directory.size() || Path_End(Name.substr(0, Directory.size() + 1)) == Directory.size()))
+                return true;
+        return false;
+    };
+    const auto IsOutput = [&](const string& Name)
+    {
+        return IsDecoded(Name)
+            || (Global.Edits_Enabled && File_IsLeftover(Name)) // Backup which could not be deleted
+            || Outputs.Contains(Name);
+    };
+
+    // Changes
+    vector<pair<string, string>> Changes[fileinput_issue::unsupported::Max]; // Name and details
+    const auto Add = [&](fileinput_issue::unsupported::code Code, const string& Name, const string& Details = string())
+    {
+        Changes[Code].push_back(make_pair(Name, Details));
+    };
+    const auto Add_Removed = [&](const string& Name)
+    {
+        if (!Global.Restore_IsDeleted(Name) && !IsDecoded(Name)) // Not the backup of a file restored by this run
+            Add(fileinput_issue::unsupported::Changed_Removed, Name);
+    };
+
+    // Names of the input directory, and files which need a request to the file system
+    struct request
+    {
+        const FileEntry* Before; // nullptr if the file is added
+        const FileEntry* After; // nullptr if the file is not in the input directory
+        uintmax_t FileSize;
+        enum { NotDone, Same, Added, Removed, Size, Time } Result;
+    };
+    vector<request> Requests;
+    const auto Time_IsChanged = [&](int64_t Before, int64_t After) { return After > Start && After != Before; }; // Same as at the analysis: not changed, also if the clock of the storage is ahead
+    auto Before = Listed.cbegin();
+    auto After = Current.cbegin();
+    while (Before != Listed.cend() || After != Current.cend())
+    {
+        const auto Order = Before == Listed.cend() ? 1 : After == Current.cend() ? -1 : FileName_Compare(Before->FileName, After->FileName);
+        if (Order < 0)
+        {
+            if (!Before->IsHidden)
+                Add_Removed(Before->FileName);
+            Before++;
+            continue;
+        }
+        if (Order > 0)
+        {
+            if (!After->IsHidden)
+                Requests.push_back({ nullptr, &*After, 0, request::NotDone });
+            After++;
+            continue;
+        }
+
+        // From the listing if it has them, the file system is asked only if they are not the expected ones (a listing may be outdated)
+        #if defined(_WIN32) || defined(_WINDOWS)
+        const auto IsKnown = After->FileSize == Before->FileSize && !Time_IsChanged(Before->Time, After->Time);
+        #else
+        const auto IsKnown = false;
+        #endif
+        if (!IsKnown && Before->FileSize != (uintmax_t)-1 && !Before->IsHidden && !After->IsHidden)
+            Requests.push_back({ &*Before, &*After, 0, request::NotDone });
+        Before++;
+        After++;
+    }
+    stable_partition(Requests.begin(), Requests.end(), [](const request& Request) { return !Request.Before; }); // The added files are known even if the storage is not available for the other requests
+
+    // Input files and files of their sequences
+    Sort(NotListed);
+    NotListed.erase(unique(NotListed.begin(), NotListed.end(), [](const FileEntry& l, const FileEntry& r) { return l.FileName == r.FileName; }), NotListed.end()); // The same file may be given twice
+    for (const auto& File : NotListed)
+        Requests.push_back({ &File, nullptr, 0, request::NotDone });
+
+    // Size and modification time of a file, true on failure (error set)
+    // The file is missing only if the file system says it and if its directory is there, else the storage may be unavailable
+    mutex Mutex;
+    atomic<bool> HasFailed{ false };
+    const auto Ask = [&](const string& Name, const string& Directory, uintmax_t& FileSize, int64_t& Time, bool& IsMissing)
+    {
+        int Code;
+        IsMissing = false;
+        if (!Tries(Code, [&]()
+            {
+                if (file_metadata::Read_SizeAndTime(Name, FileSize, Time))
+                    return true;
+                const auto Error = SystemError();
+                IsMissing = SystemError_IsNotFound(Error) && IsDir(Directory.c_str());
+                SystemError_Set(Error);
+                return IsMissing;
+            }, &Global.Cancel))
+            return false;
+        lock_guard<mutex> Lock(Mutex);
+        if (!HasFailed && !Global.Cancel) // The first one only, the other files are not asked
+            Global.Errors.Error(IO_FileInput, error::type::Undecodable, (error::generic::code)fileinput_issue::undecodable::MetadataCanNotBeRead, Code ? (Name + " (" + SystemError_Text(Code) + ')') : Name);
+        HasFailed = true;
+        return true;
+    };
+    const auto Directory_Of = [](const string& Name)
+    {
+        const auto End = Path_End(Name);
+        return End == string::npos ? string(".") : Name.substr(0, End + 1);
+    };
+
+    // Requests, with the threads used by the analysis
+    atomic<size_t> Requests_Pos{ 0 };
+    const auto Work = [&]()
+    {
+        while (!Global.Cancel && !HasFailed)
+        {
+            const auto i = Requests_Pos++;
+            if (i >= Requests.size())
+                break;
+            auto& Request = Requests[i];
+            const auto& Name = Request.Before ? Request.Before->FileName : Request.After->FileName;
+            if (!Request.Before)
+            {
+                Request.Result = IsOutput(Name) ? request::Same : request::Added;
+                continue;
+            }
+            int64_t Time;
+            bool IsMissing;
+            if (Ask(Name, Request.After ? Listed_Directory : Directory_Of(Name), Request.FileSize, Time, IsMissing))
+                break;
+            Request.Result = request::Same;
+            if (IsMissing)
+                Request.Result = request::Removed;
+            else if (Request.Before->FileSize == (uintmax_t)-1) // Not comparable
+                ;
+            else if (Request.FileSize != Request.Before->FileSize)
+                Request.Result = request::Size;
+            else if (Time_IsChanged(Request.Before->Time, Time))
+                Request.Result = request::Time;
+            if ((Request.Result == request::Size || Request.Result == request::Time) && IsOutput(Name))
+                Request.Result = request::Same;
+        }
+    };
+    vector<thread> Threads(min(Global.IoThreads, (Requests.size() + 15) / 16)); // At least 16 files per thread
+    for (size_t i = 1; i < Threads.size(); i++) // The current thread is also a worker
+        Threads[i] = thread(Work);
+    Work();
+    for (auto& Thread : Threads)
+        if (Thread.joinable())
+            Thread.join();
+    for (const auto& Request : Requests)
+        switch (Request.Result)
+        {
+            case request::Added: Add(fileinput_issue::unsupported::Changed_Added, Request.After->FileName); break;
+            case request::Removed: Add_Removed(Request.Before->FileName); break;
+            case request::Size: Add(fileinput_issue::unsupported::Changed_Size, Request.Before->FileName, " (" + to_string(Request.FileSize) + " bytes instead of " + to_string(Request.Before->FileSize) + ')'); break;
+            case request::Time: Add(fileinput_issue::unsupported::Changed_Time, Request.Before->FileName); break;
+            default:;
+        }
+
+    // Next files of the sequences of the input files
+    for (const auto& Last : NotListed_Sequences)
+    {
+        size_t Number_Pos, Number_Size;
+        if (!FileName_FrameNumber(Last, Number_Pos, Number_Size))
+            continue;
+        auto Number = Last.substr(Number_Pos, Number_Size);
+        while (!Global.Cancel && !HasFailed)
+        {
+            FrameNumber_Increment(Number);
+            const auto Name = Last.substr(0, Number_Pos) + Number + Last.substr(Number_Pos + Number_Size);
+            uintmax_t FileSize;
+            int64_t Time;
+            bool IsMissing;
+            if (Ask(Name, Directory_Of(Name), FileSize, Time, IsMissing) || IsMissing)
+                break;
+            if (!IsOutput(Name))
+                Add(fileinput_issue::unsupported::Changed_Added, Name);
+        }
+    }
+    if (Global.Cancel)
+        return Comparison_Failed;
+
+    // Empty directories, they are stored as the files
+    for (const auto& Name : Directories_EmptyAndNotIn(Current_Directories, Current, Directories))
+        if (!IsDecoded(Name))
+            Add(fileinput_issue::unsupported::Changed_DirectoryAdded, Name);
+    for (const auto& Name : Directories_EmptyAndNotIn(Directories, Listed, Current_Directories))
+        if (!IsDecoded(Name))
+            Add(fileinput_issue::unsupported::Changed_DirectoryRemoved, Name);
+
+    // Errors, with the first names
+    static const size_t Names_Max = 10;
+    auto Result = HasFailed ? Comparison_Failed : Comparison_Same;
+    for (size_t Code = 0; Code < fileinput_issue::unsupported::Max; Code++)
+    {
+        auto& List = Changes[Code];
+        if (List.empty())
+            continue;
+        Result = Comparison_Changed;
+        sort(List.begin(), List.end(), [](const pair<string, string>& l, const pair<string, string>& r) { return FileName_Compare(l.first, r.first) < 0; });
+        for (size_t i = 0; i < List.size() && i < Names_Max; i++)
+        {
+            string Name;
+            if (i + 1 == Names_Max && List.size() > Names_Max)
+                Name = "... (" + to_string(List.size()) + (Code == fileinput_issue::unsupported::Changed_DirectoryAdded || Code == fileinput_issue::unsupported::Changed_DirectoryRemoved ? " directories)" : " files)");
+            else
+            {
+                Name = List[i].first;
+                FormatPath(Name);
+                const auto Pos = Global.Path_Pos_Global;
+                if (Pos && Pos < Name.size() && Name[Pos - 1] == '/') // Else the whole name, a file which was not there at the analysis may have a shorter path than the other ones
+                    Name.erase(0, Pos);
+                Name += List[i].second;
+            }
+            Global.Errors.Error(IO_FileInput, error::type::Unsupported, (error::generic::code)Code, Name);
+        }
+    }
+    return Result;
 }
 
 //---------------------------------------------------------------------------

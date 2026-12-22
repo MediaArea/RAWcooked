@@ -12,6 +12,7 @@
 //---------------------------------------------------------------------------
 #include "Lib/Utils/Errors/Errors.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
+#include <array>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -195,8 +196,23 @@ int File_Delete(const string& FileName); // Not 0 if not done; a file briefly op
 // Last error of the system in this thread (GetLastError() on Windows, errno elsewhere), 0 if none since SystemError_Clear()
 int SystemError();
 void SystemError_Clear();
+void SystemError_Set(int Code);
+bool SystemError_IsNotFound(int Code); // The file or its directory does not exist
 // Text of an error of the system, with its code
 string SystemError_Text(int Code);
+
+// Files recognized whatever the name used (e.g. relative and absolute names, other case), from their identity in the file system, or from the text of their name if there is none
+class file_identities
+{
+public:
+    void                        Add(const string& FileName); // Ignored if empty
+    void                        Add_StandardOutputs(); // Files where the standard output and the standard error of the program are redirected, if any
+    bool                        Contains(const string& FileName) const; // Usable by several threads
+
+private:
+    vector<string>              Names;
+    vector<array<uint64_t, 3>>  Ids;
+};
 
 // Directory kept open for opening the files in it from their name (cheaper than from the full path, which is parsed again for each file)
 class directory

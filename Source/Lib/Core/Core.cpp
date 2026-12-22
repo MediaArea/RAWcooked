@@ -603,8 +603,6 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
     if (input::OpenInput(FileMap, Name, RemovedFiles[i].FileSize, &Global.Errors, Global.Edits_Enabled, HeaderSize, Dir, &Global.Cancel, S.Edits_Rewrite ? S.Edits_Rewrite->InUse : file_inuse())) { // The files of an edited track may be freed by the user
         return true;
     }
-    if (!RemovedFiles[i].FileSize)
-        RemovedFiles[i].FileSize = FileMap.Size(); // The list of files did not have it; each file is handled by one thread
     if (Restore_Interrupted(FileMap, Name, [&]() {
             if (Global.Actions[Action_Encode] && !Global.AnalyzeOnly && input::ReadMetadata(S.FileMetadata, Name, &Global.Errors, &Global.Cancel)) // Of the restored file
                 return true; // It would be silently missing
@@ -612,6 +610,9 @@ bool core::ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMa
         })) {
         return true;
     }
+    if (!RemovedFiles[i].FileSize || (Global.Actions[Action_Encode] && !Global.Edits_Enabled))
+        RemovedFiles[i].FileSize = FileMap.Size(); // The list of files did not have it, or it may be outdated; each file is handled by one thread
+    RemovedFiles[i].Time = S.FileMetadata.Has(file_metadata::ModificationTime) ? S.FileMetadata.Times[file_metadata::ModificationTime] : file_metadata::Time_Unknown;
     if (Global.Actions[Action_Encode] || Global.Actions[Action_Hash] || Global.Edits_Enabled) { // Also needed for the hash, for its comparison with the hash files, and for the names of the files which can not be edited
         S.FileName = Name.substr(Global.Path_Pos_Global);
         FormatPath(S.FileName);
@@ -1353,6 +1354,13 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
             if (!File.FileSize)
                 FileSize_Unknown++;
         }
+        for (size_t i = 1; i < ParseInfo.RemovedFiles.size(); i++) // The first file is already there
+        {
+            const auto& File = ParseInfo.RemovedFiles[i];
+            Input.Analyzed_File(File.FileName, Global.Edits_Enabled ? (uintmax_t)-1 : File.FileSize, Global.Edits_Enabled ? file_metadata::Time_Unknown : File.Time); // Changed by the edit
+        }
+        if (!ParseInfo.FileName_StartNumber.empty() && ParseInfo.FileList.empty())
+            Input.Analyzed_Sequence(ParseInfo.RemovedFiles.back().FileName);
         if (FileSize_Unknown && FileSize_Unknown < ParseInfo.RemovedFiles.size()) // Files which were not read
         {
             Stream.FileSize += Stream.FileSize / (ParseInfo.RemovedFiles.size() - FileSize_Unknown) * FileSize_Unknown;
@@ -1864,6 +1872,8 @@ int core::ParseFile(size_t Files_Pos)
             return input::OpenInput(ParseInfo.FileMap, *ParseInfo.Name, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
         }))
         return 1;
+    const auto& FileMetadata = ParseInfo.FileMetadata;
+    Input.Analyzed_File(*ParseInfo.Name, Global.Edits_Enabled ? (uintmax_t)-1 : ParseInfo.FileMap.Size(), !Global.Edits_Enabled && FileMetadata.Has(file_metadata::ModificationTime) ? FileMetadata.Times[file_metadata::ModificationTime] : file_metadata::Time_Unknown); // Changed by the edit
 
     // Compressed content
     if (int Value = ParseFile_Compressed(ParseInfo, ParseInfo.Name))
@@ -1907,6 +1917,7 @@ int core::Run(const char* argv[], int argc)
     }
     HasRun = true;
     const auto Run_Start = chrono::steady_clock::now();
+    const auto Run_Start_Time = (int64_t)chrono::duration_cast<chrono::nanoseconds>(chrono::system_clock::now().time_since_epoch()).count(); // As the times in file_metadata
     filemap::ReadErrors_Take(&Global.Errors); // Read errors of a previous core with the same address, if any
 
     // Nothing is kept from a previous run in the same process, except the FFmpeg libraries if they are loaded
@@ -1948,9 +1959,7 @@ int core::Run(const char* argv[], int argc)
     // Analyze input
     if (int Value = Input.AnalyzeInputs(Global))
         return Value;
-    const auto FileEntry_Less = [](const FileEntry& l, const FileEntry& r) {return input::FileName_Compare(l.FileName, r.FileName) < 0; };
-    if (!is_sorted(Input.Files.begin(), Input.Files.end(), FileEntry_Less)) // Often already in order (e.g. NTFS), a sort would compare the names again
-        sort(Input.Files.begin(), Input.Files.end(), FileEntry_Less);
+    input::Sort(Input.Files);
     if (!Global.Edits_Only()) // No track is created by an edit
         Input.Files_VideoFirst(); // Before the parsing: the inputs of FFmpeg and the reversibility data describe the tracks by position, in the order of the parsing
 
@@ -2412,6 +2421,34 @@ int core::Run(const char* argv[], int argc)
             cerr << "Warning: " << (FrameMd5Only ? Global.FrameMd5FileName : Global.OutputFileName) << " is incomplete, it must not be used." << endl;
     }
 
+    // Input compared with what the analysis read: a file written during the encoding is not in the output file, or not as it is now
+    auto Input_Comparison = input::Comparison_Same;
+    if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.DisplayCommand && !Output.Streams.empty())
+    {
+        // Written by this run, maybe in the input directory
+        file_identities Outputs;
+        const auto Outputs_Protocol = !Global.OutputFileName.compare(0, 5, "file:") ? 5 : 0; // The name may be given with the protocol of FFmpeg
+        for (const auto& Name : { Global.OutputFileName.substr(Outputs_Protocol), Global.FrameMd5FileName, Global.LogFileName })
+            Outputs.Add(Name);
+        for (const auto& Name : Global.MoreOutputOptions) // Maybe other output files of FFmpeg
+            Outputs.Add(Name);
+        if (Reports)
+            for (const auto& Name : { Reports->Metadata_FileName, Reports->Rules_FileName, Reports->Sequence_FileName, Reports->Checksum_FileName })
+                Outputs.Add(Name);
+        Outputs.Add_StandardOutputs();
+        vector<string> Outputs_Directories; // Decoding of the RAWcooked files which are in the input
+        for (const auto& Compressed : Output.Compressed)
+            if (!Compressed.OutputDirectory.empty())
+                Outputs_Directories.push_back(Compressed.OutputDirectory);
+
+        Input_Comparison = Input.Analyzed_Compare(Global, Run_Start_Time, Outputs, Outputs_Directories);
+        if (Input_Comparison != input::Comparison_Same)
+            Value = 1; // The output file is not checked, it must not be seen as a good one
+    }
+    if (Global.Cancel)
+        Input_Comparison = input::Comparison_Same; // Nothing is said about the input
+    const auto Input_IsSame = Input_Comparison == input::Comparison_Same;
+
     // Check result
     if (!Value && !Global.DisplayCommand && !Global.AnalyzeOnly && (!Global.Actions[Action_CheckOptionIsSet] || Global.Actions[Action_Check]) && !Global.Errors.HasErrors() && !Global.OutputFileName.empty() && !Output.Streams.empty())
     {
@@ -2443,7 +2480,7 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Edits: an error if no track of the input accepted them
-    if (!Value && Global.Edits_Enabled && !Global.Edits_Accepted && !Global.Inputs.empty())
+    if ((!Value || !Input_IsSame) && Global.Edits_Enabled && !Global.Edits_Accepted && !Global.Inputs.empty())
     {
         cerr << '\n';
         if (Global.Edits_NotEditable.none())
@@ -2459,9 +2496,23 @@ int core::Run(const char* argv[], int argc)
     input::ReadErrors(nullptr, &Global.Errors); // Not reported by the check after the encoding
     if (Global.Errors.HasErrors())
     {
-        cerr << Global.Errors.ErrorMessage() << endl;
+        const auto Message = Global.Errors.ErrorMessage();
+        cerr << Message << endl;
+        if (Global.Log && !Input_IsSame)
+            *Global.Log += Message + '\n';
         if (!Value)
             Value = 1;
+    }
+    if (!Input_IsSame)
+    {
+        auto Message = "Warning: " + Global.OutputFileName;
+        if (Input_Comparison == input::Comparison_Changed)
+            Message += " is not checked and may not have the content of the input, encode again when the input is complete, or use --check on this file if the change does not matter.";
+        else
+            Message += " is not checked, the input can not be read again after the encoding and it is not known if it changed, use --check on this file.";
+        cerr << Message << endl;
+        if (Global.Log)
+            *Global.Log += Message + '\n';
     }
 
     // Edit, files which were left because they are used by another program (they are also in the errors, as files which can not be written)

@@ -13,6 +13,7 @@
 #include "Lib/Core/Config.h"
 #include "Lib/Core/Global.h"
 #include "Lib/Utils/FileIO/FileMetadata.h"
+#include "Lib/Utils/FileIO/FileIO.h"
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,6 +25,10 @@ struct FileEntry
 {
     string FileName;
     uintmax_t FileSize;
+    bool IsHidden; // From the directory listing: the file, or a sub-directory it is in, is hidden (POSIX: name beginning with a dot)
+    int64_t Time; // Modification time as in file_metadata, from the directory listing if available (Windows)
+
+    FileEntry(string FileName_, uintmax_t FileSize_, bool IsHidden_ = false, int64_t Time_ = file_metadata::Time_Unknown) : FileName(std::move(FileName_)), FileSize(FileSize_), IsHidden(IsHidden_), Time(Time_) {}
 };
 
 // Directory of the input (the input directory and its sub-directories), with its file system metadata (encoding only)
@@ -31,18 +36,22 @@ struct DirEntry
 {
     string Name;
     file_metadata Metadata;
+    bool IsHidden; // As for a file
 };
 
 // Files of a directory and of its sub-directories, in the order of the system, also the hidden ones (as ZIP archivers), without the RAWcooked reversibility data files
-// Directories in Dirs if not nullptr; true if a directory can not be read (error displayed)
+// Directories in Dirs if not nullptr; true if a directory can not be read, SystemError() is then the first error
+// The error is displayed, except if Failed is not nullptr: it is then the first directory which can not be read
 enum directory_list_flags : uint8_t
 {
     DirectoryList_SkipHidden = 1 << 0, // Hidden files and directories not listed (POSIX: names beginning with a dot)
     DirectoryList_AllFiles = 1 << 1, // Also the reversibility data files
     DirectoryList_FollowLinks = 1 << 2, // POSIX: a symbolic link to a directory is a directory
     DirectoryList_Quiet = 1 << 3, // No error displayed
+    DirectoryList_InHidden = 1 << 4, // The content of a hidden directory (set by the listing of the sub-directories)
+    DirectoryList_NoMetadata = 1 << 5, // Only the names of the directories in Dirs
 };
-bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0);
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0, string* Failed = nullptr);
 bool IsDir(const char* Name);
 
 // Flavor, frame size and orientation of the first file of a sequence, the other files must have the same ones (FFmpeg would convert their frames)
@@ -72,14 +81,30 @@ public:
     static void CheckDurations(vector<double> const& Durations, vector<string> const& Durations_FileName, errors* Errors = nullptr);
     static bool CheckFormat(const sequence_format& First, input_base_uncompressed& File, errors* Errors = nullptr); // true if the flavor, the frame size or the orientation is not the one of the first file
 
+    // Change of the input during the encoding: what is read by the analysis is compared with what is there after the encoding
+    // Input directory: its files and its empty directories; input files: these files, the files of their sequences and the next file of each sequence (FFmpeg may read it)
+    // Changes: added, removed, other size, or other modification time if it is after the start of the run; the ones of hidden files and of files written by this run are ignored
+    enum comparison { Comparison_Same, Comparison_Changed, Comparison_Failed };
+    void Analyzed_File(const string& FileName, uintmax_t FileSize, int64_t Time); // File as it was when it was read by the analysis, (uintmax_t)-1 and Time_Unknown if they must not be compared
+    void Analyzed_Sequence(const string& LastFileName); // Sequence whose next file did not exist
+    comparison Analyzed_Compare(global& Global, int64_t Start, const file_identities& Outputs, const vector<string>& Outputs_Directories); // Outputs: files and directories written by this run; the errors are set (not after a cancellation, Comparison_Failed is then returned)
+
     // Order of file names, negative if Left is before Right, positive if Left is after Right, 0 if same
     static int FileName_Compare(const string& Left, const string& Right);
+    static void Sort(vector<FileEntry>& Files, size_t Begin = 0); // In this order, from the index Begin
 
     // I/O
     static bool Tries(int& Code, const function<bool()>& Try, const atomic<bool>* Cancel = nullptr); // Try() (true on success) tried again a few times if it fails with a system error (no new try if Cancel is set), true on failure with the system error in Code (0 if none)
     static bool ReadMetadata(file_metadata& Metadata, const string& Name, errors* Errors, const atomic<bool>* Cancel = nullptr); // File system metadata, tried again a few times if it can not be read, true on failure
     static bool ReadErrors(filemap* FileMap, errors* Errors); // Read errors of the memory map of FileMap (if not null) and of the other memory maps (e.g. network storage unavailable), true if any
     static bool OpenInput(filemap& FileMap, const string& Name, uintmax_t FileSize, errors* Errors, bool AlsoWrite = false, size_t HeaderSize = 0, const directory* Dir = nullptr, const atomic<bool>* Cancel = nullptr, const file_inuse& InUse = {}); // Only the header is read if HeaderSize is not 0, the file is opened relative to Dir if it is directly in it, only for reading if it can not be written, tried again a few times if it can not be open (no new try if Cancel is set); InUse: called (the file is then not open, not tried again before) if it can not be written because it is used by another program, true if the opening for writing must be tried again
+
+private:
+    bool                        Analyzed_IsNeeded = false; // Encoding only
+    string                      Listed_Directory; // Input directory
+    vector<FileEntry>           Listed; // Its files, in the order of FileName_Compare(), with the size and the time when they were read
+    vector<FileEntry>           NotListed; // Files which are not in the input directory (input files, files of their sequences)
+    vector<string>              NotListed_Sequences; // Last file of their sequences
 };
 
 #endif

@@ -483,6 +483,26 @@ void SystemError_Clear()
 }
 
 //---------------------------------------------------------------------------
+void SystemError_Set(int Code)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        SetLastError((DWORD)Code);
+    #else
+        errno = Code;
+    #endif
+}
+
+//---------------------------------------------------------------------------
+bool SystemError_IsNotFound(int Code)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        return Code == ERROR_FILE_NOT_FOUND || Code == ERROR_PATH_NOT_FOUND;
+    #else
+        return Code == ENOENT || Code == ENOTDIR;
+    #endif
+}
+
+//---------------------------------------------------------------------------
 string SystemError_Text(int Code)
 {
     string Text;
@@ -677,6 +697,50 @@ static bool Links_Id(const string& FileName, links_id& Id)
     struct stat Info;
     return !stat(FileName.c_str(), &Info) && Links_Id(Info, Id, false);
 #endif
+}
+
+//---------------------------------------------------------------------------
+// Text of a file name for the comparison of names
+static string Name_Normalized(string Name)
+{
+#if defined(_WIN32) || defined(_WINDOWS)
+    replace(Name.begin(), Name.end(), '\\', '/');
+#endif
+    return Name;
+}
+
+//---------------------------------------------------------------------------
+void file_identities::Add(const string& FileName)
+{
+    if (FileName.empty())
+        return;
+    Names.push_back(Name_Normalized(FileName));
+    links_id Id;
+    if (Links_Id(FileName, Id))
+        Ids.push_back({ { Id.Volume, Id.File, Id.File_High } });
+}
+
+//---------------------------------------------------------------------------
+void file_identities::Add_StandardOutputs()
+{
+#if !defined(_WIN32) && !defined(_WINDOWS) // On Windows, a file where they are redirected can not be opened by the analysis if it is in the input
+    for (const auto Output : { STDOUT_FILENO, STDERR_FILENO })
+    {
+        struct stat Info;
+        links_id Id;
+        if (!fstat(Output, &Info) && S_ISREG(Info.st_mode) && Links_Id(Info, Id, false))
+            Ids.push_back({ { Id.Volume, Id.File, Id.File_High } });
+    }
+#endif
+}
+
+//---------------------------------------------------------------------------
+bool file_identities::Contains(const string& FileName) const
+{
+    if (find(Names.begin(), Names.end(), Name_Normalized(FileName)) != Names.end())
+        return true;
+    links_id Id;
+    return !Ids.empty() && Links_Id(FileName, Id) && find(Ids.begin(), Ids.end(), array<uint64_t, 3>{ { Id.Volume, Id.File, Id.File_High } }) != Ids.end();
 }
 
 //---------------------------------------------------------------------------

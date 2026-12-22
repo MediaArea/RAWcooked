@@ -80,6 +80,9 @@ uint64_t file_metadata::Get(field Field) const
     }
 }
 
+//---------------------------------------------------------------------------
+const int64_t file_metadata::Time_Unknown;
+
 #if defined(_WIN32) || defined(_WINDOWS)
 
 //---------------------------------------------------------------------------
@@ -92,6 +95,36 @@ static bool FileTime_To(const FILETIME& Time, int64_t& Value)
     if (Diff > INT64_MAX / 100 || Diff < INT64_MIN / 100)
         return false; // Not representable
     Value = Diff * 100;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+int64_t file_metadata::Time_FromSystem(uint32_t High, uint32_t Low)
+{
+    FILETIME Time;
+    Time.dwHighDateTime = High;
+    Time.dwLowDateTime = Low;
+    int64_t Value;
+    return FileTime_To(Time, Value) ? Value : Time_Unknown;
+}
+
+//---------------------------------------------------------------------------
+bool file_metadata::Read_SizeAndTime(const string& FileName, uintmax_t& Size, int64_t& Time)
+{
+    const auto Handle = CreateFileW(WideFileName(FileName).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION Data;
+    const auto IsOK = GetFileInformationByHandle(Handle, &Data);
+    const auto Error = GetLastError();
+    CloseHandle(Handle);
+    if (!IsOK)
+    {
+        SetLastError(Error);
+        return false;
+    }
+    Size = ((uintmax_t)Data.nFileSizeHigh << 32) | Data.nFileSizeLow;
+    Time = Time_FromSystem(Data.ftLastWriteTime.dwHighDateTime, Data.ftLastWriteTime.dwLowDateTime);
     return true;
 }
 
@@ -193,6 +226,23 @@ static bool TimeSpec_To(const struct timespec& Time, int64_t& Value)
     if (Time.tv_sec > INT64_MAX / NanosecondsPerSecond - 1 || Time.tv_sec < INT64_MIN / NanosecondsPerSecond + 1)
         return false; // Not representable
     Value = (int64_t)Time.tv_sec * NanosecondsPerSecond + Time.tv_nsec;
+    return true;
+}
+
+//---------------------------------------------------------------------------
+bool file_metadata::Read_SizeAndTime(const string& FileName, uintmax_t& Size, int64_t& Time)
+{
+    struct stat Stat;
+    if (stat(FileName.c_str(), &Stat))
+        return false;
+    Size = (uintmax_t)Stat.st_size;
+    #if defined(__APPLE__)
+        const auto& Time_System = Stat.st_mtimespec;
+    #else
+        const auto& Time_System = Stat.st_mtim;
+    #endif
+    if (!TimeSpec_To(Time_System, Time))
+        Time = Time_Unknown;
     return true;
 }
 
