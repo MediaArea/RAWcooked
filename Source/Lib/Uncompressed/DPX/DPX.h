@@ -36,6 +36,7 @@ public:
 
     // General info
     string                      Flavor_String();
+    bool                        OffsetToData_IsIncoherent = false; // Offset to image data of the file used instead of the one of the image element (not decodable by RAWcooked 26.11 and older)
 
     // Flavors
     ENUM_BEGIN(flavor)

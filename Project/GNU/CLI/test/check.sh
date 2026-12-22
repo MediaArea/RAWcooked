@@ -103,6 +103,17 @@ pushd "${files_path}" >/dev/null 2>&1
     run_rawcooked -y --check --file "${files_path}/${directory}/sd.dpx"
     check_success "test failed on file with absolute path" "test succeeded on file with absolute path"
 
+    # offset to data of the image element not same as offset to image data, accepted only with the check after encoding
+    offset="00070000" # Little endian
+    if [ "$(xxd -p -l 4 "${directory}/sd.dpx")" == "53445058" ] ; then
+        offset="00000700" # Big endian
+    fi
+    (echo "${offset}" | xxd -r -p -l 4 -s 808 - "${directory}/sd.dpx") || fatal "internal" "file patching failed"
+    run_rawcooked -y --file "${directory}/sd.dpx"
+    check_failure "file with incoherent offsets to data rejected without check" "file with incoherent offsets to data accepted without check"
+    run_rawcooked -y --check --file "${directory}/sd.dpx"
+    check_success "file with incoherent offsets to data rejected with check" "file with incoherent offsets to data accepted with check"
+
     rm -r "${directory}"|| fatal "internal" "rm command failed"
 
     mkdir "${directory}"|| fatal "internal" "mkdir command failed"
