@@ -39,16 +39,20 @@ public:
     condition_variable*         ProgressIndicator_IsEnd = nullptr;
     errors*                     Errors = nullptr;
     void                        SetErrorFileBecomingTooBig();
+    void                        SetErrorFileWrite();
+    void                        SetErrorReversibilityFileRead();
 
     // File IO
     void WriteToDisk(const uint8_t* Buffer, size_t Buffer_Size); // Written by big blocks, small writes are slow on some network storage
     void Flush(); // Pending data written to the file
+    uint64_t                    WrittenSize() const { return Written_Size; } // Without the pending data
 
 protected:
     // File IO
     file                        File;
     bool                        File_WasCreated = false;
     vector<uint8_t>             Pending;
+    uint64_t                    Written_Size = 0;
 };
 
 //---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ static const char* MessageText[] =
     "cannot write to the file",
     "cannot remove file",
     "file is becoming too big",
+    "reversibility data file (can not be read, or its size changed)",
 };
 
 enum code : uint8_t
@@ -35,6 +36,7 @@ enum code : uint8_t
     FileWrite,
     FileRemove,
     FileBecomingTooBig,
+    ReversibilityFileRead,
     Max
 };
 
@@ -137,6 +139,20 @@ void intermediate_write::SetErrorFileBecomingTooBig()
 }
 
 //---------------------------------------------------------------------------
+void intermediate_write::SetErrorFileWrite()
+{
+    if (Errors)
+        Errors->Error(IO_IntermediateWriter, error::type::Undecodable, (error::generic::code)intermediatewrite_issue::undecodable::FileWrite, FileName);
+}
+
+//---------------------------------------------------------------------------
+void intermediate_write::SetErrorReversibilityFileRead()
+{
+    if (Errors)
+        Errors->Error(IO_IntermediateWriter, error::type::Undecodable, (error::generic::code)intermediatewrite_issue::undecodable::ReversibilityFileRead, FileName);
+}
+
+//---------------------------------------------------------------------------
 void intermediate_write::WriteToDisk(const uint8_t* Buffer, size_t Buffer_Size)
 {
     if (!File_WasCreated)
@@ -178,7 +194,9 @@ void intermediate_write::Flush()
 {
     if (Pending.empty())
         return;
-    if (File.Write(Pending.data(), Pending.size()) && Errors)
-        Errors->Error(IO_IntermediateWriter, error::type::Undecodable, (error::generic::code)intermediatewrite_issue::undecodable::FileWrite, FileName);
+    if (File.Write(Pending.data(), Pending.size()))
+        SetErrorFileWrite();
+    else
+        Written_Size += Pending.size();
     Pending.clear();
 }
