@@ -49,7 +49,7 @@ public:
 
     // Fill
     void                        Init(vector<metadata_field>&& Fields);
-    void                        Add(uint64_t Index, vector<string>&& Values, const vector<bool>& Missing = vector<bool>()); // Values of the file at this position in the track, from any thread and in any order; Missing: for each field, if the file has no place for it
+    void                        Add(uint64_t Index, vector<string>&& Values, const vector<bool>& Missing = vector<bool>(), const vector<bool>& Described = vector<bool>()); // Values of the file at this position in the track, from any thread and in any order; Missing: for each field, if the file has no place for it; Described: for each field, if the value only describes its content
     void                        Finish(); // No more file
 
     // Result, after Finish()

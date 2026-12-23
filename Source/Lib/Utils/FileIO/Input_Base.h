@@ -93,6 +93,7 @@ struct metadata_field
         Structural  = 1 << 1, // The content can not be read with a wrong value
         Escaped     = 1 << 2, // The value of an edit has escape sequences (see Edit_Unescape()), the value which is read has not
         Addable     = 1 << 3, // An edit gives a place to the field in a file which has none
+        Described   = 1 << 4, // The value which is read only describes the content of the field (e.g. binary data) in at least one file; set for the files of a track (see metadata), not in the list of fields of a format
     };
     const char*                 Group;          // Part of the format having the field
     const char*                 Name;           // Also the key for editing if editable. Unique in its group and among the editable fields, not in the whole list (a field of the format may have the name of a common field)
@@ -355,7 +356,7 @@ public:
     void                        CheckRules(const vector<string>& Values, const rule_file& File, rule_sets RuleSets, vector<uint16_t>& Violations); // Rules of these rule sets violated by a file having these values (from GetMetadata()): their positions in the list of ListRules(), sorted; only the values and File are used, so it is usable from any thread for any file of the format
     bool                        CheckRule(const string& Name, const string& Value, rule_sets RuleSets, metadata_rule& Rule, const rule_file* File = nullptr); // True if this value of the field having this name (as for an edit) violates a rule of these rule sets, Rule is then the first rule violated (the one of the first rule set); rules about the file are checked only with what is known in File; a rule about a field of an image element is checked whatever the count of image elements; no file is needed
     int                         ListRules_Help(); // Text about the rules of the format on the standard output, nothing if the format has no rule
-    void                        GetMetadata(vector<string>& Values, vector<bool>* Missing = nullptr); // Value of each field for the parsed file, in the order of ListMetadata(), empty if not set or not available; Missing (if not null): for each field, if the file has no place for it (e.g. a header ending before the field), such a field must not be edited; to be called while the content of the file is still available
+    void                        GetMetadata(vector<string>& Values, vector<bool>* Missing = nullptr, vector<bool>* Described = nullptr); // Value of each field for the parsed file, in the order of ListMetadata(), empty if not set or not available; Missing (if not null): for each field, if the file has no place for it (e.g. a header ending before the field), such a field must not be edited; Described (if not null): for each field, if the value only describes the content of the field (e.g. binary data); to be called while the content of the file is still available
     void                        ParseRAWcooked(parse_params& Params);
 
 protected:
@@ -377,7 +378,7 @@ protected:
     size_t                      CustomRules_Offset = 0; // Position of the first one in the list of ListRules()
     virtual string              ListEditsParser() { return string(); } // Empty if the format can not be edited
     virtual void                ListMetadataParser(vector<metadata_field>& /*Fields*/) {}
-    virtual void                GetMetadataParser(vector<string>& /*Values*/, vector<bool>* /*Missing*/) {}
+    virtual void                GetMetadataParser(vector<string>& /*Values*/, vector<bool>* /*Missing*/, vector<bool>* /*Described*/) {}
     virtual void                ListRulesParser(vector<metadata_rule>& /*Rules*/, size_t /*Fields_Offset*/) {} // Fields_Offset: position of the first field of the parser in the list of ListMetadata()
     virtual void                CheckRulesParser(const vector<string>& /*Values*/, size_t /*Fields_Offset*/, const rule_file& /*File*/, rule_sets /*RuleSets*/, vector<uint16_t>& /*Violations*/) {}
     virtual bool                Edit_IsEscapedParser(const string& /*Name*/) { return false; } // True if the value of an edit of the field having this name has escape sequences

@@ -345,7 +345,8 @@ static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed
 
     vector<string> Values;
     vector<bool> Missing;
-    Parser.GetMetadata(Values, &Missing);
+    vector<bool> Described;
+    Parser.GetMetadata(Values, &Missing, &Described);
     vector<uint16_t> Violations;
     if (Analysis.Rules)
     {
@@ -377,7 +378,7 @@ static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed
         Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations, Data, Data_Size);
     }
     if (Analysis.Metadata)
-        Analysis.Metadata->Add(Index, std::move(Values), Missing);
+        Analysis.Metadata->Add(Index, std::move(Values), Missing, Described);
 }
 
 //---------------------------------------------------------------------------

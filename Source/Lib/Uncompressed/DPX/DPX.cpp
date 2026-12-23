@@ -875,8 +875,8 @@ static string Metadata_BinaryData(size_t Size)
 }
 
 //---------------------------------------------------------------------------
-// Value of the user defined data: the text without its trailing NUL bytes, the count of bytes if it is not a text, nothing if not set (all bits set)
-static string Metadata_UserDefinedData(const uint8_t* Data, size_t Size)
+// Value of the user defined data: the text without its trailing NUL bytes, the count of bytes if it is not a text (IsBinary is then set), nothing if not set (all bits set)
+static string Metadata_UserDefinedData(const uint8_t* Data, size_t Size, bool& IsBinary)
 {
     auto Text_Size = Size;
     while (Text_Size && !Data[Text_Size - 1])
@@ -894,12 +894,15 @@ static string Metadata_UserDefinedData(const uint8_t* Data, size_t Size)
     if (NotSet_Size == Size)
         return string();
     if (!IsText)
+    {
+        IsBinary = true;
         return Metadata_BinaryData(Size);
+    }
     return string((const char*)Data, Text_Size);
 }
 
 //---------------------------------------------------------------------------
-void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
+void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing, vector<bool>* Described)
 {
     // Header in the buffer: not after the end of the file or of what is read from it, nor in the image data (as for an edit, see Data_Start())
     // Endianness and offsets to the image data are read from the buffer, not from what the parsing kept (the file may be rejected, or edited after its parsing)
@@ -958,13 +961,14 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
             && (EditInfo.Offset < UserDefined_Offset || UserDefined_End);
         if (Missing)
             Missing->push_back(!IsInHeader);
+        auto IsBinary = IsInHeader && IsNotRead;
         if (IsInHeader)
         {
             const auto Field = Data + EditInfo.Offset;
             switch (EditInfo.Type)
             {
             case Edit_D:
-                Value = IsNotRead ? Metadata_BinaryData(Field_Size) : Metadata_UserDefinedData(Field, Field_Size);
+                Value = IsNotRead ? Metadata_BinaryData(Field_Size) : Metadata_UserDefinedData(Field, Field_Size, IsBinary);
                 break;
             case Edit_S:
             {
@@ -1012,6 +1016,8 @@ void dpx::GetMetadataParser(vector<string>& Values, vector<bool>* Missing)
             }
         }
         Values.push_back(move(Value));
+        if (Described)
+            Described->push_back(IsBinary);
     }
 }
 

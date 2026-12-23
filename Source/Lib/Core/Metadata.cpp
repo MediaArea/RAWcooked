@@ -96,7 +96,7 @@ void metadata::Init(vector<metadata_field>&& Fields)
 }
 
 //---------------------------------------------------------------------------
-void metadata::Add(uint64_t Index, vector<string>&& Values, const vector<bool>& Missing)
+void metadata::Add(uint64_t Index, vector<string>&& Values, const vector<bool>& Missing, const vector<bool>& Described)
 {
     lock_guard<mutex> Lock(Mutex);
 
@@ -114,6 +114,9 @@ void metadata::Add(uint64_t Index, vector<string>&& Values, const vector<bool>& 
     for (size_t i = 0; i < Fields_Value.size() && i < Missing.size(); i++)
         if (Missing[i] && !(Fields_Value[i].Info.Flags & metadata_field::Addable))
             Fields_Value[i].Info.Flags &= (uint8_t)~metadata_field::Editable;
+    for (size_t i = 0; i < Fields_Value.size() && i < Described.size(); i++)
+        if (Described[i])
+            Fields_Value[i].Info.Flags |= metadata_field::Described;
 
     // The file extends the range it follows, else it is a new range
     if (Previous != Ranges.end() && Previous->second.End == Index)

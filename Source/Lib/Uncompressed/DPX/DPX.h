@@ -106,7 +106,7 @@ private:
 
     // Metadata
     void                        ListMetadataParser(vector<metadata_field>& Fields);
-    void                        GetMetadataParser(vector<string>& Values, vector<bool>* Missing);
+    void                        GetMetadataParser(vector<string>& Values, vector<bool>* Missing, vector<bool>* Described);
 
     // Rules
     void                        ListRulesParser(vector<metadata_rule>& Rules, size_t Fields_Offset);
