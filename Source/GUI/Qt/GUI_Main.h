@@ -105,6 +105,7 @@ public:
     // Actions
     void                        Open(const QStringList& Paths); // Each directory is a package, the files together are one package
     void                        Menu_Update(); // After a change of content, of selection or of modified fields
+    void                        Menu_Package_Fill(QMenu* Menu); // Context menu of the Files view: the actions about the selected packages, the same as in the menus
     void                        Queue_Restore(); // At the start: operations of the queue which were not finished when the program was closed, if the user wants them, and results of the queue after which it was closed
 
     // Helpers for the views
@@ -204,6 +205,7 @@ private:
     QAction*                    Menu_Help_Help;
     QAction*                    Menu_Help_About;
     QAction*                    Menu_Help_Website;
+    QObject*                    Menu_Tips;      // Shows the status tips of the disabled items of the menus
     QHash<QAction*, QString>    Menu_StatusTips; // Status tip of each action while it is enabled
     void                        Menu_Enable(QAction* Action, bool IsEnabled, const QString& Reason = QString()); // Reason: why the action is disabled, in place of its status tip
     void                        Menu_ToolTip(QAction* Action); // Tool tip of the action: its name, its shortcut and its status tip

@@ -10,6 +10,7 @@
 #include "GUI/Qt/GUI_Summary.h"
 #include <QCollator>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -17,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressBar>
@@ -28,6 +30,8 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <climits>
+#include <functional>
+#include <memory>
 //---------------------------------------------------------------------------
 
 //***************************************************************************
@@ -50,6 +54,36 @@ static QString Cancel_Text(const GUI_Main::encoding_view& View)
 static bool Cancel_IsEnabled(const GUI_Main::encoding_view& View)
 {
     return !View.IsCanceling || View.IsSave; // A canceled save: what it waits for
+}
+
+//---------------------------------------------------------------------------
+static bool Cancel_IsAsked(const GUI_Main::encoding_view& View)
+{
+    return !View.IsQueued && !View.IsAnalysis && !View.IsCanceling;
+}
+
+//---------------------------------------------------------------------------
+static bool CanMove(const GUI_Main::encoding_view& View)
+{
+    return View.IsQueued && (View.CanUp || View.CanDown);
+}
+
+//---------------------------------------------------------------------------
+static bool CanPause(const GUI_Main::encoding_view& View)
+{
+    return !View.IsQueued && !View.IsSave && !View.IsAnalysis; // A save is not paused: it has files open
+}
+
+//---------------------------------------------------------------------------
+static QString Up_Text()
+{
+    return GUI_Main_Files::tr("Start it earlier");
+}
+
+//---------------------------------------------------------------------------
+static QString Down_Text()
+{
+    return GUI_Main_Files::tr("Start it later");
 }
 
 //---------------------------------------------------------------------------
@@ -104,12 +138,12 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
     };
     Up = Button();
     Up->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
-    Up->setToolTip(GUI_Main_Files::tr("Start it earlier"));
+    Up->setToolTip(Up_Text());
     Up->setAccessibleName(Up->toolTip());
     connect(Up, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, true); });
     Down = Button();
     Down->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
-    Down->setToolTip(GUI_Main_Files::tr("Start it later"));
+    Down->setToolTip(Down_Text());
     Down->setAccessibleName(Down->toolTip());
     connect(Down, &QToolButton::clicked, this, [this]() { Main->Encoding_Move(Id, false); });
     Pause = Button();
@@ -128,7 +162,8 @@ files_encoding::files_encoding(GUI_Main* Main_, quint64 Id_, QWidget* Parent) :
 void files_encoding::mousePressEvent(QMouseEvent* Event)
 {
     // A question about the operation may be behind another window
-    Main->Encoding_Show(Id);
+    if (Event->button() != Qt::RightButton) // The one of the context menu
+        Main->Encoding_Show(Id);
     QWidget::mousePressEvent(Event);
 }
 
@@ -150,12 +185,11 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Bar->setAccessibleName(View.Text);
     Bar->setToolTip(GUI_Main_Files::ToolTip_Text(View.Text + QLatin1Char('\n') + View.Details));
 
-    const bool CanMove = View.IsQueued && (View.CanUp || View.CanDown);
-    Up->setVisible(CanMove);
+    Up->setVisible(CanMove(View));
     Up->setEnabled(View.CanUp);
-    Down->setVisible(CanMove);
+    Down->setVisible(CanMove(View));
     Down->setEnabled(View.CanDown);
-    Pause->setVisible(!View.IsQueued && !View.IsSave && !View.IsAnalysis); // A save is not paused: it has files open
+    Pause->setVisible(CanPause(View));
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
     Pause->setToolTip(View.IsCanceling ? Canceling_Text() : Pause_Text(View));
@@ -1089,6 +1123,65 @@ void GUI_Main_Files::changeEvent(QEvent* Event)
     // The colors of the texts are chosen for the background: again for the one of a new theme
     if (Event->type() == QEvent::PaletteChange && topLevelItemCount())
         Refresh();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::contextMenuEvent(QContextMenuEvent* Event)
+{
+    // The menu is about the selection, as the actions: a line which is not selected is selected first.
+    // From the keyboard: for the current line, or else a selected one, the mouse may be anywhere
+    Event->accept();
+    const bool IsMouse = Event->reason() == QContextMenuEvent::Mouse;
+    QTreeWidgetItem* Item = IsMouse ? itemAt(Event->pos()) : currentItem();
+    if (!IsMouse && !(Item && Item->isSelected()) && !selectedItems().isEmpty())
+        Item = selectedItems().first();
+    if (!Item)
+        return;
+    if (!Item->isSelected())
+        setCurrentItem(Item, Column_Name, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    QPoint Position = Event->globalPos();
+    if (!IsMouse)
+    {
+        if (Item->parent() && !Item->parent()->isExpanded())
+            Item = Item->parent();
+        scrollToItem(Item);
+        Position = viewport()->mapToGlobal(visualItemRect(Item).center());
+    }
+
+    // The buttons of the operation of the package, which is known by its Id: the view may be filled again meanwhile
+    QMenu Menu(this);
+    std::vector<std::unique_ptr<QAction>> Actions;
+    const auto Add = [this, &Menu, &Actions](const QString& Text, bool IsEnabled, const QString& Reason, const std::function<void()>& Do)
+    {
+        QAction* Action = new QAction(Text, Main); // The status tips are for the window
+        Actions.emplace_back(Action);
+        Action->setEnabled(IsEnabled);
+        if (!IsEnabled)
+            Action->setStatusTip(Reason);
+        connect(Action, &QAction::triggered, this, Do);
+        Menu.addAction(Action);
+    };
+    const std::vector<size_t> List = Selection();
+    GUI_Main::encoding_view View;
+    if (List.size() == 1 && Main->Encoding_View(List.front(), View))
+    {
+        const quint64 Id = Main->Packages[List.front()].Id;
+        if (CanPause(View))
+        {
+            const bool IsPaused = View.IsPaused;
+            Add(Pause_Text(View), !View.IsCanceling, Canceling_Text(), [this, Id, IsPaused]() { IsPaused ? Main->Encoding_Resume(Id) : Main->Encoding_Pause(Id); });
+        }
+        Add(Cancel_Text(View) + (Cancel_IsAsked(View) ? QStringLiteral("...") : QString()), Cancel_IsEnabled(View), Canceling_Text(), [this, Id]() { Main->Encoding_Cancel(Id); });
+        if (CanMove(View))
+        {
+            Add(Up_Text(), View.CanUp, tr("It is the first one to start"), [this, Id]() { Main->Encoding_Move(Id, true); });
+            Add(Down_Text(), View.CanDown, tr("It is the last one to start"), [this, Id]() { Main->Encoding_Move(Id, false); });
+        }
+        Menu.addSeparator();
+    }
+
+    Main->Menu_Package_Fill(&Menu);
+    Menu.exec(Position);
 }
 
 //---------------------------------------------------------------------------

@@ -479,9 +479,33 @@ void GUI_Main::Menu_Create()
     Menu_Help->addAction(Menu_Help_Website);
 
     //Status tips of the disabled items
-    QObject* Tips = new menu_tips(this);
+    Menu_Tips = new menu_tips(this);
     for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Actions_Queue_After, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
-        Menu->installEventFilter(Tips);
+        Menu->installEventFilter(Menu_Tips);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Menu_Package_Fill(QMenu* Menu)
+{
+    Menu->addAction(Menu_Actions_Encode);
+    Menu->addAction(Menu_Actions_Decode);
+    Menu->addAction(Menu_Actions_Decode_To);
+    Menu->addAction(Menu_Actions_Check);
+    Menu->addAction(Menu_Actions_Check_Originals);
+    Menu->addSeparator();
+    Menu->addAction(Menu_Actions_Analyze);
+    QMenu* Reports = Menu->addMenu(Menu_Reports->title()); // Not the menu of the menu bar, which the system may own
+    for (QAction* Action : Menu_Reports_List)
+        Reports->addAction(Action);
+    connect(Reports->menuAction(), &QAction::hovered, this, [this]()
+    {
+        QStatusTipEvent Tip((QString())); // Not the one of the previous item
+        QCoreApplication::sendEvent(this, &Tip);
+    });
+    Menu->addSeparator();
+    Menu->addAction(Menu_File_Close_Files);
+    Menu->installEventFilter(Menu_Tips);
+    Reports->installEventFilter(Menu_Tips);
 }
 
 //---------------------------------------------------------------------------

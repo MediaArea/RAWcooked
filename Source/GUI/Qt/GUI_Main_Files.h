@@ -86,6 +86,7 @@ private:
 
     // Events
     void                        changeEvent(QEvent* Event) override;
+    void                        contextMenuEvent(QContextMenuEvent* Event) override;
     bool                        eventFilter(QObject* Object, QEvent* Event) override;
     void                        keyPressEvent(QKeyEvent* Event) override;
     void                        paintEvent(QPaintEvent* Event) override;
