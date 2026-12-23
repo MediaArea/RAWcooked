@@ -1158,13 +1158,12 @@ void GUI_Main_Files::contextMenuEvent(QContextMenuEvent* Event)
     // The buttons of the operation of the package, which is known by its Id: the view may be filled again meanwhile
     QMenu Menu(this);
     std::vector<std::unique_ptr<QAction>> Actions;
-    const auto Add = [this, &Menu, &Actions](const QString& Text, bool IsEnabled, const QString& Reason, const std::function<void()>& Do)
+    const auto Add = [this, &Menu, &Actions](const QString& Text, const QString& Tip, bool IsEnabled, const QString& Reason, const std::function<void()>& Do)
     {
         QAction* Action = new QAction(Text, Main); // The status tips are for the window
         Actions.emplace_back(Action);
         Action->setEnabled(IsEnabled);
-        if (!IsEnabled)
-            Action->setStatusTip(Reason);
+        Action->setStatusTip(IsEnabled ? Tip : Reason);
         connect(Action, &QAction::triggered, this, Do);
         Menu.addAction(Action);
     };
@@ -1176,13 +1175,13 @@ void GUI_Main_Files::contextMenuEvent(QContextMenuEvent* Event)
         if (CanPause(View))
         {
             const bool IsPaused = View.IsPaused;
-            Add(Pause_Text(View), !View.IsCanceling, Canceling_Text(), [this, Id, IsPaused]() { IsPaused ? Main->Encoding_Resume(Id) : Main->Encoding_Pause(Id); });
+            Add(Pause_Text(View), Pause_Text(View), !View.IsCanceling, Canceling_Text(), [this, Id, IsPaused]() { IsPaused ? Main->Encoding_Resume(Id) : Main->Encoding_Pause(Id); });
         }
-        Add(Cancel_Text(View) + (Cancel_IsAsked(View) ? QStringLiteral("...") : QString()), Cancel_IsEnabled(View), Canceling_Text(), [this, Id]() { Main->Encoding_Cancel(Id); });
+        Add(Cancel_Text(View) + (Cancel_IsAsked(View) ? QStringLiteral("...") : QString()), Cancel_Text(View), Cancel_IsEnabled(View), Canceling_Text(), [this, Id]() { Main->Encoding_Cancel(Id); });
         if (CanMove(View))
         {
-            Add(Up_Text(), View.CanUp, tr("It is the first one to start"), [this, Id]() { Main->Encoding_Move(Id, true); });
-            Add(Down_Text(), View.CanDown, tr("It is the last one to start"), [this, Id]() { Main->Encoding_Move(Id, false); });
+            Add(Up_Text(), Up_Text(), View.CanUp, tr("It is the first one to start"), [this, Id]() { Main->Encoding_Move(Id, true); });
+            Add(Down_Text(), Down_Text(), View.CanDown, tr("It is the last one to start"), [this, Id]() { Main->Encoding_Move(Id, false); });
         }
         Menu.addSeparator();
     }

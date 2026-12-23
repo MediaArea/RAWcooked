@@ -219,7 +219,7 @@ void GUI_Main::Menu_Create()
     Menu_File_Open_Directory->setStatusTip(tr("Open a directory: the whole directory is one package"));
     connect(Menu_File_Open_Directory, &QAction::triggered, this, &GUI_Main::OnMenu_File_Open_Directory);
 
-    Menu_File_Close_Files = new QAction(tr("&Close"), this);
+    Menu_File_Close_Files = new QAction(tr("C&lose"), this); // Not the letter of Check, both are in the context menu of the Files view
     Menu_File_Close_Files->setShortcut(QKeySequence(tr("Ctrl+W")));
     Menu_File_Close_Files->setStatusTip(tr("Close the selected packages"));
     connect(Menu_File_Close_Files, &QAction::triggered, this, &GUI_Main::OnMenu_File_Close_Files);
@@ -460,7 +460,7 @@ void GUI_Main::Menu_Create()
     //Menu Help
     Menu_Help_Help = new QAction(Menu_Icon("Help.svg"), tr("&Help"), this);
     Menu_Help_Help->setShortcut(QKeySequence(QKeySequence::HelpContents)); // F1, Cmd+? on macOS
-    Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields"));
+    Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields, rules"));
     connect(Menu_Help_Help, &QAction::triggered, this, &GUI_Main::OnMenu_Help_Help);
 
     Menu_Help_About = new QAction(Menu_Icon("About.svg"), tr("&About"), this);

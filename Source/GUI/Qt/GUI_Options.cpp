@@ -575,7 +575,7 @@ static const gui_option Options_List[] =
         "More", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Other command line options"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "Other options of the command line of rawcooked (the tab Options of the help lists them), added as they are after the options of the preferences of an encoding, a decoding or a check: they have the priority. "
-        "The analyses, the reports and the saves of metadata do not get them. "
+        "The analyses, the reports and the saves of metadata do not get them, except the report of the frame checksums, which uses --bin-name and --framemd5-an. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
         "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,

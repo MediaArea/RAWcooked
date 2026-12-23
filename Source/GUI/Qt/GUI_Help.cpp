@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Help.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Main_Metadata.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QDialogButtonBox>
@@ -71,12 +72,11 @@ GUI_Help::GUI_Help(QWidget* Parent)
 {
     setWindowTitle(tr("RAWcooked - Help"));
 
-    // The keys starting the edition of a value, as the keyboards of the platform name it, and an analysis, as in the menu
+    // The keys starting the edition of a value and an analysis, as in the menus
+    const QString EditKey = Key(GUI_Main_Metadata::Edit_Key());
     #ifdef Q_OS_MACOS
-        const QString EditKey = Key(Qt::Key_Return);
         const QString AnalyzeKey = Key(QKeySequence(QKeySequence::Refresh));
     #else
-        const QString EditKey = tr("Enter");
         const QString AnalyzeKey = Key(Qt::Key_F5);
     #endif
 
@@ -145,9 +145,10 @@ GUI_Help::GUI_Help(QWidget* Parent)
     Central->addTab(HowTo, tr("How to"));
     // Lines as long as the ones of the text of the library
     Central->addTab(Text_Create(tr(
-        "This is the help of the command line program. In the preferences, the label of a\n"
-        "control has the name of its option; the actions and the reports of the menus give\n"
-        "the options they need themselves (e.g. --check, --edit, --rules-report).") + QStringLiteral("\n\n") + Options_Text()), tr("Options"));
+        "This is the help of the command line program. In the preferences, a control for\n"
+        "one of these options has the name of the option in its label or in its choices;\n"
+        "the actions and the reports of the menus give the options they need themselves\n"
+        "(e.g. --check, --edit, --rules-report).") + QStringLiteral("\n\n") + Options_Text()), tr("Options"));
     Central->addTab(Text_Create(Edits_Text()), tr("Metadata fields"));
     Central->addTab(Text_Create(Rules_Text()), tr("Rules"));
 

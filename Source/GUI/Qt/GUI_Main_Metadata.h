@@ -18,6 +18,7 @@ class GUI_Main;
 class GUI_Main_Metadata_Delegate;
 class GUI_Main_Metadata_Tree;
 class QCheckBox;
+class QKeySequence;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -44,6 +45,9 @@ public:
     // The track is made visible (expanded, scrolled to)
     void                        Track_Show(size_t Package, size_t Track);
     bool                        IsBusy(const QTreeWidgetItem* Item) const; // The content of the item must not be changed (operation running, package in the queue, saved or analyzed)
+
+    // Key starting the edition of a value, as the keyboards of the platform name it (the tree accepts Return and Enter)
+    static QKeySequence         Edit_Key();
 
     // Focus in the filter of the fields
     void                        Filter_Show();

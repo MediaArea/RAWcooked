@@ -1544,6 +1544,16 @@ QTreeWidgetItem* GUI_Main_Metadata::Item_Find(size_t Package, size_t Track) cons
 }
 
 //---------------------------------------------------------------------------
+QKeySequence GUI_Main_Metadata::Edit_Key()
+{
+    #ifdef Q_OS_MACOS
+        return QKeySequence(Qt::Key_Return);
+    #else
+        return QKeySequence(Qt::Key_Enter);
+    #endif
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main_Metadata::Filter_Show()
 {
     Filter->setFocus(Qt::ShortcutFocusReason);
@@ -1775,7 +1785,7 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     if (Field && Field->IsEditable)
     {
         Edit = Menu.addAction(tr("&Edit value"));
-        Edit->setShortcut(QKeySequence(Qt::Key_Enter)); // The shortcuts of this menu are only shown, the keys are handled by the tree
+        Edit->setShortcut(Edit_Key()); // The shortcuts of this menu are only shown, the keys are handled by the tree
         Enable(Edit);
     }
     if (Field && Field->IsEditable && Field->Type == gui_field::Type_Text && Field->Name == QLatin1String("Image filename"))

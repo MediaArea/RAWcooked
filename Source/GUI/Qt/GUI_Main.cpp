@@ -1076,11 +1076,11 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_File_Open_Directory, !Busy, Running);
     const std::vector<size_t> List = Selected(false);
     if (List.empty())
-        Menu_File_Close_Files->setText(tr("&Close"));
+        Menu_File_Close_Files->setText(tr("C&lose"));
     else if (List.size() == 1)
-        Menu_File_Close_Files->setText(tr("&Close %1").arg(Menu_Text(Packages[List.front()].Name())));
+        Menu_File_Close_Files->setText(tr("C&lose %1").arg(Menu_Text(Packages[List.front()].Name())));
     else
-        Menu_File_Close_Files->setText(tr("&Close %1 packages").arg(List.size()));
+        Menu_File_Close_Files->setText(tr("C&lose %1 packages").arg(List.size()));
     const auto CanClose = [this](const std::vector<size_t>& Concerned) { return std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return !IsEncoding(Pos) && !IsSaving(Pos); }); }; // An analysis is stopped
     const auto NoClose = [](size_t Count) { return Count == 1 ? tr("The package is in the queue, or it is being saved") : tr("The packages are in the queue, or they are being saved"); };
     Menu_Enable(Menu_File_Close_Files, !Busy && CanClose(List), Busy || Packages.empty() ? Nothing : List.empty() ? tr("Select a package in the Files view to close it") : NoClose(List.size()));
@@ -2114,7 +2114,7 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
         if (Directory.isEmpty())
             Directory = Decode_Directory(Operation);
         if (!Directory.isEmpty() && QDir(Directory).exists() && !QDir(Directory).isEmpty())
-            Hints += tr("The files already decoded stay in %1.").arg(QDir::toNativeSeparators(Directory));
+            Hints += tr("The files already decoded, if any, stay in %1.").arg(QDir::toNativeSeparators(Directory));
     }
     if (Operation.Kind == operation::Edit)
     {
