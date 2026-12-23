@@ -1321,6 +1321,9 @@ bool matroska::Decoding_Init()
 {
     const auto IsFirst = !Decoding_IsInit; // This function is called at each cluster
     Decoding_IsInit = true;
+    for (const auto& TrackInfo_Current : TrackInfo)
+        if (TrackInfo_Current)
+            TrackInfo_Current->DPX_NoLinePadding = ReversibilityCompat >= Compat_21_09;
     if (IsQuickCheck())
     {
         QuickCheck();
@@ -2612,7 +2615,11 @@ void matroska::RejectIncompatibleVersions()
     {
         if (RAWcooked_LibraryVersion < "18.10.1.20200219")
             ReversibilityCompat = Compat_18_10_1;
+        else if (RAWcooked_LibraryVersion < "21.09.20221126")
+            ReversibilityCompat = Compat_21_09;
     }
+    else if (!RAWcooked_LibraryName.empty() && RAWcooked_LibraryName != "RAWcooked") // Next alpha versions
+        ReversibilityCompat = Compat_21_09;
 }
 
 //---------------------------------------------------------------------------

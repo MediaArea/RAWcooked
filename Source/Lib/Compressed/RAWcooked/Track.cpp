@@ -708,6 +708,8 @@ input_base_uncompressed* track_info::InitOutput(input_base_uncompressed* Potenti
 
     RawFrame->Flavor = Flavor;
     RawFrame->Flavor_Private = PotentialParser->ParserCode == Parser_PSD ? (uint64_t)psd::TIFF_Flavor((psd::flavor)PotentialParser->Flavor) : PotentialParser->Flavor; // PSD pixels are handled as TIFF
+    if (DPX_NoLinePadding && Flavor == raw_frame::flavor::DPX)
+        RawFrame->Flavor_Private |= (uint64_t)1 << (int)dpx::feature::NoLinePadding;
 
     if (!ReversibilityData->Unique())
     {

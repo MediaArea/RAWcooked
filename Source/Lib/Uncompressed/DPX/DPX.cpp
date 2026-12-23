@@ -1791,7 +1791,10 @@ void dpx::ParseBuffer()
                 size_t BytesPerLineMinus4 = (UsedBits / 32) * 4;
                 i = EOL_i = OffsetToData + BytesPerLineMinus4;
                 Step = EOL_Step = BytesPerLineMinus4 + 4;
-                EOL_Mask = ((uint32_t)-1) << RemainingPaddingBits;
+                if (Info.BitDepth % 8)
+                    EOL_Mask = ((uint32_t)-1) << RemainingPaddingBits;
+                else
+                    EOL_Mask = ((uint32_t)-1) >> RemainingPaddingBits; // Components are in the order of the bytes, padding is the last bytes
             }
             else
                 i = OffsetAfterData; // No padding
@@ -2834,6 +2837,16 @@ size_t dpx::BytesPerBlock(dpx::flavor Flavor)
 size_t dpx::PixelsPerBlock(dpx::flavor Flavor)
 {
     return DPX_Tested[(uint8_t)Flavor].Info.PixelsPerBlock;
+}
+
+//---------------------------------------------------------------------------
+size_t dpx::LinePadding(uint64_t Flavor, size_t Width)
+{
+    if ((flavor)Flavor == (flavor)-1 || Flavor & ((uint64_t)1 << (int)feature::NoLinePadding) || DPX_Tested[(uint8_t)Flavor].Test.BitDepth % 8)
+        return 0;
+
+    auto Remaining = Width * BytesPerBlock((flavor)Flavor) % 4; // 1 pixel per block
+    return Remaining ? 4 - Remaining : 0;
 }
 
 //---------------------------------------------------------------------------
