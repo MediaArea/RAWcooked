@@ -65,6 +65,9 @@ public:
     int AnalyzeInputs(global& Global);
     void DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t AllFiles_Pos, vector<FileEntry>& RemovedFiles, size_t& Path_Pos, string& FileName_Template, string& FileName_StartNumber, string& FileName_EndNumber, string& FileList, bitset<Action_Max> const& Actions, errors* Errors = nullptr);
 
+    // Order of the tracks: the video files before the audio files, from their extensions, each group in the order of the names; to call when Files is sorted by name
+    void Files_VideoFirst();
+
     // Checks
     static void CheckDurations(vector<double> const& Durations, vector<string> const& Durations_FileName, errors* Errors = nullptr);
     static bool CheckFormat(const sequence_format& First, input_base_uncompressed& File, errors* Errors = nullptr); // true if the flavor, the frame size or the orientation is not the one of the first file
