@@ -1441,9 +1441,9 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
         const gui_package& Package = Packages[Operation.Package];
         QTreeWidgetItem* Item = new QTreeWidgetItem(Outputs);
         Item->setText(Column_Package, Package.Name());
-        Item->setToolTip(Column_Package, Package.Inputs.value(0));
+        Item->setToolTip(Column_Package, GUI_Main_Files::ToolTip_Text(Package.Inputs.value(0)));
         Item->setText(Column_Output, Operation.Output);
-        Item->setToolTip(Column_Output, Operation.Output);
+        Item->setToolTip(Column_Output, GUI_Main_Files::ToolTip_Text(Operation.Output));
 
         // A package whose output file can not have the usual name needs the choice of a name
         QString Why, Why_ToolTip;
@@ -1462,7 +1462,7 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
             }
         }
         Item->setText(Column_State, Why);
-        Item->setToolTip(Column_State, Why_ToolTip.isEmpty() ? Why : Why_ToolTip);
+        Item->setToolTip(Column_State, GUI_Main_Files::ToolTip_Text(Why_ToolTip.isEmpty() ? Why : Why_ToolTip));
         Refused.push_back(!Why.isEmpty());
         Exists.push_back(Why.isEmpty() && QFileInfo::exists(Operation.Output));
         if (Exists.back())

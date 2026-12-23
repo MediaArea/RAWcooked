@@ -55,6 +55,8 @@ public:
     static QString              Leftover_Details(const QString& FileName); // What this file left by an edit is and what to do with it, empty if it is not such a file
     static QColor               Color_Error(const QPalette& Palette); // For the text of an error, readable on the background of a view
     static QColor               Color_Warning(const QPalette& Palette); // For the text of a warning
+    static QString              ToolTip_Limit(const QString& Text); // Text for a tool tip: only the start of a long one
+    static QString              ToolTip_Text(const QString& Text); // Tool tip showing a text as it is (no markup, line ends kept), on several lines if it is long; same limit
     static void                 Hint_Paint(QAbstractScrollArea* View, const QString& Text); // Text in the middle of a view which has no content
     static void                 FocusFrame_Hide(QStyleOptionViewItem* Option); // Whole lines are selected: the frame of the current cell is only for the keyboard
 

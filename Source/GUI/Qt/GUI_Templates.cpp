@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Templates.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -188,7 +189,7 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     New = new QPushButton(tr("&New..."), this);
     Delete = new QPushButton(tr("&Delete..."), this);
     Import = new QPushButton(tr("&Import..."), this);
-    Import->setToolTip(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file"));
+    Import->setToolTip(GUI_Main_Files::ToolTip_Text(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file")));
     connect(Import, &QPushButton::clicked, this, &GUI_Templates::OnImport);
     connect(Names, &QListWidget::currentRowChanged, this, [this]()
     {
@@ -218,8 +219,8 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     connect(Rows, &QTableWidget::itemSelectionChanged, this, &GUI_Templates::Buttons_Update);
     Field = new QComboBox(this);
     Field->addItems(Fields);
-    Field->setToolTip(Fields.isEmpty() ? tr("The fields which can be added are the ones of the track shown in the Metadata view: open files first")
-                                       : tr("Field to add: the fields which can be edited in the track shown in the Metadata view"));
+    Field->setToolTip(GUI_Main_Files::ToolTip_Text(Fields.isEmpty() ? tr("The fields which can be added are the ones of the track shown in the Metadata view: open files first")
+                                                                    : tr("Field to add: the fields which can be edited in the track shown in the Metadata view")));
     Add = new QPushButton(tr("&Add field"), this);
     Add->setToolTip(Field->toolTip()); // Also why it is disabled
     Remove = new QPushButton(tr("Re&move field"), this);

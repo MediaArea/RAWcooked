@@ -80,8 +80,6 @@ enum
 //---------------------------------------------------------------------------
 const int Field_Percent_Max = 45;       // Percent of the view for the names of the fields, at most: the values need the rest
 const int Field_Lines_Min = 12;         // Width the names keep in a narrow view, in heights of a line of text
-const int ToolTip_Lines_Max = 30;       // Lines of a value shown in a tool tip
-const int ToolTip_Size_Max = 2000;      // Characters of a value shown in a tool tip
 const int Refused_Lines_Max = 10;       // Values of a template which can not be applied, listed in the question
 
 //---------------------------------------------------------------------------
@@ -252,16 +250,7 @@ static QString ToolTip_Value(const QString& Value)
 {
     if (Value.isEmpty())
         return QLatin1String("<i>") + GUI_Main_Metadata::tr("not set") + QLatin1String("</i>");
-    QString Text = Value.left(ToolTip_Size_Max);
-    if (Text.at(Text.size() - 1).isHighSurrogate())
-        Text.chop(1); // Not the half of a character
-    QStringList Lines = Text.remove(QLatin1Char('\r')).split(QLatin1Char('\n'));
-    const bool IsCut = Value.size() > ToolTip_Size_Max || Lines.size() > ToolTip_Lines_Max;
-    if (Lines.size() > ToolTip_Lines_Max)
-        Lines.erase(Lines.begin() + ToolTip_Lines_Max, Lines.end());
-    if (IsCut)
-        Lines += QStringLiteral("...");
-    return Lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>"));
+    return GUI_Main_Files::ToolTip_Limit(Value).toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>"));
 }
 
 //---------------------------------------------------------------------------
@@ -1002,7 +991,7 @@ QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleO
         QPalette Palette = Editor->palette();
         Palette.setColor(QPalette::Text, Problem.isEmpty() ? Color_Normal : Color_Refused);
         Editor->setPalette(Palette);
-        Editor->setToolTip(Problem);
+        Editor->setToolTip(GUI_Main_Files::ToolTip_Text(Problem));
         if (!Problem_Before.isEmpty() && QToolTip::isVisible() && QToolTip::text() == Problem_Before)
             Problem_Show(Editor); // It was about the previous text
     });
@@ -1144,20 +1133,20 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     Filter->setAcceptDrops(false); // The files dropped there are opened too
     Filter->installEventFilter(this);
     Filter->setMaximumWidth(24 * fontMetrics().height()); // As the filter of the Files view
-    Filter->setToolTip(tr("Only the fields having this text in their name or in their value are shown"));
+    Filter->setToolTip(GUI_Main_Files::ToolTip_Text(tr("Only the fields having this text in their name or in their value are shown")));
     connect(Filter, &QLineEdit::textChanged, this, [this]()
     {
         Filter_Apply();
     });
     connect(Filter, &QLineEdit::returnPressed, this, [this]() { Tree->setFocus(); });
     Violations = new QCheckBox(tr("Violations only"), this);
-    Violations->setToolTip(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in %1 > Rules)").arg(GUI_Options::Preferences_Path()));
+    Violations->setToolTip(GUI_Main_Files::ToolTip_Text(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in %1 > Rules)").arg(GUI_Options::Preferences_Path())));
     connect(Violations, &QCheckBox::toggled, this, [this]()
     {
         Filter_Apply();
     });
     Templates = new QPushButton(tr("Templates"), this);
-    Templates->setToolTip(tr("Templates of values: a template sets its values as modified values of the fields of a track, the modified values of a track can be saved as a template"));
+    Templates->setToolTip(GUI_Main_Files::ToolTip_Text(tr("Templates of values: a template sets its values as modified values of the fields of a track, the modified values of a track can be saved as a template")));
     Templates->setMenu(new QMenu(Templates));
     Templates->menu()->setToolTipsVisible(true);
     connect(Templates->menu(), &QMenu::aboutToShow, this, &GUI_Main_Metadata::Templates_Menu);
@@ -1172,8 +1161,8 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     Tree = new GUI_Main_Metadata_Tree(this);
     Tree->setColumnCount(Column_Max);
     Tree->setHeaderLabels(QStringList() << tr("Field") << tr("Value") << tr("Files"));
-    Tree->headerItem()->setToolTip(Column_Value, tr("Value of the field in the files of the track: one value if all the files have the same one, else the values of the first file and of the last file"));
-    Tree->headerItem()->setToolTip(Column_Files, tr("Count of files of the track. For a field: what its value is among them, and whether the field describes the structure of the file (a wrong value makes the file unreadable)"));
+    Tree->headerItem()->setToolTip(Column_Value, GUI_Main_Files::ToolTip_Text(tr("Value of the field in the files of the track: one value if all the files have the same one, else the values of the first file and of the last file")));
+    Tree->headerItem()->setToolTip(Column_Files, GUI_Main_Files::ToolTip_Text(tr("Count of files of the track. For a field: what its value is among them, and whether the field describes the structure of the file (a wrong value makes the file unreadable)")));
     Tree->setItemDelegate(new GUI_Main_Metadata_Delegate(this));
     Tree->setSelectionMode(QAbstractItemView::SingleSelection);
     Tree->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1344,7 +1333,7 @@ void GUI_Main_Metadata::Refresh()
                     {
                         QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
                         Item_R->setText(Column_Field, tr("Rules checked on the first and last files only"));
-                        Item_R->setToolTip(Column_Field, tr("The other files were not read: Actions > Analyze again reads all of them"));
+                        Item_R->setToolTip(Column_Field, GUI_Main_Files::ToolTip_Text(tr("The other files were not read: Actions > Analyze again reads all of them")));
                     }
 
                     // The values are not the ones of all the files
@@ -1352,7 +1341,7 @@ void GUI_Main_Metadata::Refresh()
                     {
                         QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
                         Item_R->setText(Column_Field, tr("The metadata of some files could not be read"));
-                        Item_R->setToolTip(Column_Field, tr("The values are the ones of the files which were read"));
+                        Item_R->setToolTip(Column_Field, GUI_Main_Files::ToolTip_Text(tr("The values are the ones of the files which were read")));
                     }
 
                     // File left by an edit: its fields are shown, they can not be edited
@@ -1360,7 +1349,7 @@ void GUI_Main_Metadata::Refresh()
                     {
                         QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
                         Item_R->setText(Column_Field, GUI_Main_Files::Leftover_Text());
-                        Item_R->setToolTip(Column_Field, GUI_Main_Files::Leftover_Details(Track.FileName));
+                        Item_R->setToolTip(Column_Field, GUI_Main_Files::ToolTip_Text(GUI_Main_Files::Leftover_Details(Track.FileName)));
                     }
                 }
 
@@ -1462,7 +1451,7 @@ void GUI_Main_Metadata::Help_Update()
                     CanEdit = CanEdit || std::any_of(Track.Fields.begin(), Track.Fields.end(), [](const gui_field& Field) { return Field.IsEditable; });
         Text = CanEdit ? tr("Double-click a value to edit it") : tr("In the queue, or being saved or analyzed: the values can not be edited now");
     }
-    Help->setToolTip(Text); // It may not have the place for the whole text
+    Help->setToolTip(GUI_Main_Files::ToolTip_Text(Text)); // It may not have the place for the whole text
     Help->setText(Text); // Not hidden: it keeps the filter at the left
 }
 
@@ -1777,7 +1766,7 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     {
         Action->setEnabled(CanChange);
         if (!CanChange)
-            Action->setToolTip(Busy_Text());
+            Action->setToolTip(GUI_Main_Files::ToolTip_Text(Busy_Text()));
     };
     QAction* Edit = nullptr;
     QAction* Revert = nullptr;
@@ -1806,7 +1795,7 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     if (CanChange && !Track->IsModified())
     {
         Revert_All->setEnabled(false);
-        Revert_All->setToolTip(tr("No field of this track is modified"));
+        Revert_All->setToolTip(GUI_Main_Files::ToolTip_Text(tr("No field of this track is modified")));
     }
     if (Field)
     {
@@ -1877,7 +1866,7 @@ void GUI_Main_Metadata::Templates_Menu()
     {
         QAction* Action = Menu->addAction(QString(Name).replace(QLatin1Char('&'), QLatin1String("&&")));
         Action->setEnabled(CanEdit);
-        Action->setToolTip(!Track ? NoTrack : (CanEdit || !CanChange ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : tr("The package of %1 is in the queue, or it is being saved or analyzed: its fields can not be modified now").arg(Title)));
+        Action->setToolTip(GUI_Main_Files::ToolTip_Text(!Track ? NoTrack : (CanEdit || !CanChange ? tr("Set the values of the template %1 as modified values of the fields of %2").arg(Name, Title) : tr("The package of %1 is in the queue, or it is being saved or analyzed: its fields can not be modified now").arg(Title))));
         connect(Action, &QAction::triggered, this, [this, Name]() { Template_Apply(Name); });
     }
     if (Names.isEmpty())
@@ -1885,11 +1874,11 @@ void GUI_Main_Metadata::Templates_Menu()
     Menu->addSeparator();
     QAction* Save = Menu->addAction(tr("&Save edits as template..."));
     Save->setEnabled(CanChange && Track && Track->IsModified());
-    Save->setToolTip(!Track ? NoTrack : (Track->IsModified() ? tr("Save the modified values of %1 as a template").arg(Title) : tr("%1 has no modified value to save as a template").arg(Title)));
+    Save->setToolTip(GUI_Main_Files::ToolTip_Text(!Track ? NoTrack : (Track->IsModified() ? tr("Save the modified values of %1 as a template").arg(Title) : tr("%1 has no modified value to save as a template").arg(Title))));
     connect(Save, &QAction::triggered, this, &GUI_Main_Metadata::Template_Save);
     QAction* Manage = Menu->addAction(tr("&Manage templates..."));
     Manage->setEnabled(CanChange);
-    Manage->setToolTip(tr("List of the templates: their values, rename, delete"));
+    Manage->setToolTip(GUI_Main_Files::ToolTip_Text(tr("List of the templates: their values, rename, delete")));
     connect(Manage, &QAction::triggered, this, &GUI_Main_Metadata::Templates_Manage);
 }
 

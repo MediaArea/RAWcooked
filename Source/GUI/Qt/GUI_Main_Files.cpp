@@ -35,6 +35,30 @@
 //***************************************************************************
 
 //---------------------------------------------------------------------------
+static QString Pause_Text(const GUI_Main::encoding_view& View)
+{
+    return View.IsPaused ? GUI_Main_Files::tr("Resume") : GUI_Main_Files::tr("Pause");
+}
+
+//---------------------------------------------------------------------------
+static QString Cancel_Text(const GUI_Main::encoding_view& View)
+{
+    return View.IsSave && View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : View.Cancel;
+}
+
+//---------------------------------------------------------------------------
+static bool Cancel_IsEnabled(const GUI_Main::encoding_view& View)
+{
+    return !View.IsCanceling || View.IsSave; // A canceled save: what it waits for
+}
+
+//---------------------------------------------------------------------------
+static QString Canceling_Text()
+{
+    return GUI_Main_Files::tr("Already being canceled");
+}
+
+//---------------------------------------------------------------------------
 class files_encoding : public QWidget
 {
 public:
@@ -124,7 +148,7 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     }
     Bar->setFormat(View.Text);
     Bar->setAccessibleName(View.Text);
-    Bar->setToolTip(View.Details.isEmpty() ? View.Text : (View.Text + QLatin1Char('\n') + View.Details));
+    Bar->setToolTip(GUI_Main_Files::ToolTip_Text(View.Text + QLatin1Char('\n') + View.Details));
 
     const bool CanMove = View.IsQueued && (View.CanUp || View.CanDown);
     Up->setVisible(CanMove);
@@ -134,13 +158,12 @@ void files_encoding::Set(const GUI_Main::encoding_view& View)
     Pause->setVisible(!View.IsQueued && !View.IsSave && !View.IsAnalysis); // A save is not paused: it has files open
     Pause->setEnabled(!View.IsCanceling);
     Pause->setIcon(style()->standardIcon(View.IsPaused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
-    Pause->setToolTip(View.IsPaused ? GUI_Main_Files::tr("Resume") : GUI_Main_Files::tr("Pause"));
-    Pause->setAccessibleName(Pause->toolTip());
-    Stop->setEnabled(!View.IsCanceling || View.IsSave); // A canceled save: what it waits for
+    Pause->setToolTip(View.IsCanceling ? Canceling_Text() : Pause_Text(View));
+    Pause->setAccessibleName(Pause_Text(View));
+    Stop->setEnabled(Cancel_IsEnabled(View));
     Stop->setIcon(style()->standardIcon(View.IsQueued ? QStyle::SP_DialogCancelButton : QStyle::SP_MediaStop));
-    Stop->setToolTip(View.IsSave ? (View.IsCanceling ? GUI_Main_Files::tr("Canceled save: what it waits for") : GUI_Main_Files::tr("Cancel the save"))
-                                 : (View.IsAnalysis ? GUI_Main_Files::tr("Cancel the analysis") : (View.IsQueued ? GUI_Main_Files::tr("Remove from the queue") : GUI_Main_Files::tr("Cancel"))));
-    Stop->setAccessibleName(Stop->toolTip());
+    Stop->setToolTip(Cancel_IsEnabled(View) ? Cancel_Text(View) : Canceling_Text());
+    Stop->setAccessibleName(Cancel_Text(View));
 }
 
 //***************************************************************************
@@ -194,7 +217,8 @@ enum
 };
 
 //---------------------------------------------------------------------------
-const int ToolTip_Lines_Max = 30;       // Lines of the messages of a package shown in a tool tip
+const int ToolTip_Lines_Max = 30;       // Lines of a text shown in a tool tip
+const int ToolTip_Size_Max = 2000;      // Characters of a text shown in a tool tip
 const int Hint_Margin = 16;             // Pixels around the text of a view without content
 
 //---------------------------------------------------------------------------
@@ -217,27 +241,17 @@ protected:
 };
 
 //---------------------------------------------------------------------------
-// Tool tip showing a text as it is (no markup, line ends kept), limited to its first lines
-static QString ToolTip_Text(const QString& Text)
-{
-    QStringList Lines = Text.split(QLatin1Char('\n'));
-    while (!Lines.isEmpty() && Lines.last().trimmed().isEmpty())
-        Lines.removeLast();
-    if (Lines.isEmpty())
-        return QString();
-    if (Lines.size() > ToolTip_Lines_Max)
-    {
-        Lines.erase(Lines.begin() + ToolTip_Lines_Max, Lines.end());
-        Lines.append(QStringLiteral("..."));
-    }
-    return QStringLiteral("<p style='white-space:pre-wrap'>") + Lines.join(QLatin1Char('\n')).toHtmlEscaped() + QStringLiteral("</p>");
-}
-
-//---------------------------------------------------------------------------
 // Count for a text with a plural (a count of files is far under the limit)
 static int Count_Get(quint64 Count)
 {
     return (int)qMin<quint64>(Count, INT_MAX);
+}
+
+//---------------------------------------------------------------------------
+static QString Files_Text(quint64 Files)
+{
+    const int Count = Count_Get(Files);
+    return Count == 1 ? GUI_Main_Files::tr("%n file", nullptr, Count) : GUI_Main_Files::tr("%n files", nullptr, Count);
 }
 
 //---------------------------------------------------------------------------
@@ -256,6 +270,25 @@ static bool Item_Track_Get(const QTreeWidgetItem* Item, const GUI_Main* Main, si
 }
 
 //---------------------------------------------------------------------------
+// The last operation failed, or an encoding is refused: the status says why
+static bool Package_HasError(const gui_package& Package)
+{
+    return Package.IsError || Package.IsNotEncodable || Package.IsLicenseRefused();
+}
+
+//---------------------------------------------------------------------------
+// Files of a package: the ones of its tracks and its attachments, or its Matroska files to decode
+static quint64 Package_Files(const gui_package& Package)
+{
+    quint64 Count = (quint64)Package.Attachments.size();
+    for (const gui_track& Track : Package.Tracks)
+        Count += Track.FileCount;
+    if (Package.Kind == gui_package::Kind_Compressed)
+        Count += Package.Compressed.size();
+    return Count;
+}
+
+//---------------------------------------------------------------------------
 // Result of the last operation and what is waiting for a save
 static QString Package_Status(const gui_package& Package)
 {
@@ -267,10 +300,20 @@ static QString Package_Status(const gui_package& Package)
 }
 
 //---------------------------------------------------------------------------
+// What a quick analysis did not read
+static QString Partial_Text()
+{
+    return GUI_Main_Files::tr("Only the first and the last files were read, Actions > Analyze again reads all of them");
+}
+
+//---------------------------------------------------------------------------
 // The status in full (its cell may be too narrow for it), then the messages of the last operation if they say more
 static QString Package_Status_Details(const gui_package& Package)
 {
-    const QString Status = Package_Status(Package);
+    QString Status = Package_Status(Package);
+    if (!Package_HasError(Package) && Package.Encoded_FileName.isEmpty()
+     && std::any_of(Package.Tracks.begin(), Package.Tracks.end(), [](const gui_track& Track) { return Track.IsMetadataPartial; }))
+        Status += QLatin1Char('\n') + Partial_Text(); // The other files may have issues; an encoding reads all of them
     const QString Messages = Package.Messages.trimmed();
     if (Messages.isEmpty() || Messages == Package.Status.trimmed())
         return Status;
@@ -541,6 +584,8 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         Item->setText(Column_Type, tr("Directory"));
     else
         Item->setText(Column_Type, Package.Inputs.size() > 1 ? tr("Files") : tr("File"));
+    if (const quint64 Files = Package_Files(Package))
+        Item->setText(Column_Files, Files_Text(Files));
     bool IsEstimated;
     if (const quint64 Size = Package.FileSize(&IsEstimated))
     {
@@ -562,7 +607,7 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
     }
     Item->setText(Column_Status, Package_Status(Package));
     Item->setToolTip(Column_Status, ToolTip_Text(Package_Status_Details(Package)));
-    if (Package.IsError || Package.IsNotEncodable)
+    if (Package_HasError(Package))
         Item->setForeground(Column_Status, Error);
     else if (Package.HasWarnings)
         Item->setForeground(Column_Status, Warning);
@@ -580,7 +625,7 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         if (!Track.Fields.empty())
             Tip += QLatin1Char('\n') + tr("Double-click to see the metadata");
         if (Track.IsMetadataPartial)
-            Tip += QLatin1Char('\n') + tr("Only the first and the last files were read, Actions > Analyze again reads all of them");
+            Tip += QLatin1Char('\n') + Partial_Text();
         Child->setToolTip(Column_Name, ToolTip_Text(Tip));
         Child->setText(Column_Type, Track.Flavor);
         Child->setToolTip(Column_Type, ToolTip_Text(Track.Flavor));
@@ -659,6 +704,8 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
             Child->setToolTip(Column_Name, ToolTip_Text(Compressed.FileName));
             Child->setText(Column_Type, tr("Matroska file"));
             Child->setText(Column_Size, Size_Shown(Compressed.FileSize, false));
+            if (Compressed.FileSize)
+                Child->setToolTip(Column_Size, ToolTip_Text(Size_Details(Compressed.FileSize, false)));
             Child->setText(Column_Status, tr("Not encoded with the package"));
             Child->setToolTip(Column_Status, ToolTip_Text(tr("A Matroska file is not encoded: it will not be in the Matroska file of the package.\nOpened alone, it can be checked and decoded.")));
             Child->setForeground(Column_Status, Warning);
@@ -770,10 +817,10 @@ bool GUI_Main_Files::Filter_Match(size_t Pos) const
     const bool IsRunning = Main->IsEncoding(Pos) || Main->IsSaving(Pos) || Main->IsAnalyzing(Pos);
     switch (Filter_State->currentIndex())
     {
-        case State_ToEncode     : if (IsRunning || !GUI_Main::IsEncodable(Package) || !Package.Encoded_FileName.isEmpty()) return false; break;
+        case State_ToEncode     : if (IsRunning || !GUI_Main::IsEncodable(Package) || Package.IsLicenseRefused() || !Package.Encoded_FileName.isEmpty()) return false; break;
         case State_Queue        : if (!IsRunning) return false; break;
         case State_Encoded      : if (IsRunning || Package.Encoded_FileName.isEmpty()) return false; break;
-        case State_Errors       : if (!Package.IsError && !Package.IsNotEncodable) return false; break;
+        case State_Errors       : if (!Package_HasError(Package)) return false; break;
         case State_Warnings     : if (!Package.HasWarnings) return false; break;
         case State_Modified     : if (!Package.IsModified()) return false; break;
         case State_Compressed   : if (Package.Kind != gui_package::Kind_Compressed) return false; break;
@@ -851,9 +898,7 @@ void GUI_Main_Files::Sort(std::vector<size_t>& List) const
                                       if (!Package.Tracks.empty())
                                           Key.Text = Package.Tracks.front().Flavor;
                                       break;
-            case Column_Files       : for (const gui_track& Track : Package.Tracks)
-                                          Key.Number += (double)Track.FileCount;
-                                      Key.Number += (double)(Package.Attachments.size() + (Package.Kind == gui_package::Kind_Compressed ? (double)Package.Compressed.size() : 0));
+            case Column_Files       : Key.Number = (double)Package_Files(Package);
                                       Key.IsKnown = Key.Number > 0;
                                       break;
             case Column_Size        : Key.Number = (double)Package.FileSize(); Key.IsKnown = Key.Number > 0; break;
@@ -871,7 +916,7 @@ void GUI_Main_Files::Sort(std::vector<size_t>& List) const
                                       Key.IsKnown = Key.Number > 0;
                                       break;
             default                 : // What needs the user first
-                                      Key.Number = Package.IsError || Package.IsNotEncodable ? 0 : (Package.HasWarnings ? 1 : (Package.IsModified() ? 2 : (Main->IsEncoding(Pos) || Main->IsSaving(Pos) || Main->IsAnalyzing(Pos) ? 3 : 4)));
+                                      Key.Number = Package_HasError(Package) ? 0 : (Package.HasWarnings ? 1 : (Package.IsModified() ? 2 : (Main->IsEncoding(Pos) || Main->IsSaving(Pos) || Main->IsAnalyzing(Pos) ? 3 : 4)));
                                       Key.Text = Package.Status;
         }
         Keys.push_back(Key);
@@ -948,8 +993,7 @@ QString GUI_Main_Files::Track_Files(const gui_track& Track)
 {
     if (!Track.FileCount)
         return QString();
-    const int Count = Count_Get(Track.FileCount);
-    QString Text = Count == 1 ? tr("%n file", nullptr, Count) : tr("%n files", nullptr, Count);
+    QString Text = Files_Text(Track.FileCount);
     if (!Track.Numbers.isEmpty())
         Text += QLatin1String(" (") + Track.Numbers + QLatin1Char(')');
     return Text;
@@ -986,6 +1030,32 @@ QColor GUI_Main_Files::Color_Error(const QPalette& Palette)
 QColor GUI_Main_Files::Color_Warning(const QPalette& Palette)
 {
     return Palette.color(QPalette::Base).lightness() < 128 ? QColor(255, 180, 80) : QColor(152, 96, 0);
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main_Files::ToolTip_Limit(const QString& Text)
+{
+    QString Shown = Text.left(ToolTip_Size_Max);
+    if (!Shown.isEmpty() && Shown.at(Shown.size() - 1).isHighSurrogate())
+        Shown.chop(1); // Not the half of a character
+    QStringList Lines = Shown.remove(QLatin1Char('\r')).split(QLatin1Char('\n'));
+    const bool IsCut = Text.size() > ToolTip_Size_Max || Lines.size() > ToolTip_Lines_Max;
+    if (Lines.size() > ToolTip_Lines_Max)
+        Lines.erase(Lines.begin() + ToolTip_Lines_Max, Lines.end());
+    if (IsCut)
+        Lines += QStringLiteral("...");
+    return Lines.join(QLatin1Char('\n'));
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Main_Files::ToolTip_Text(const QString& Text)
+{
+    QString Shown = Text;
+    while (!Shown.isEmpty() && Shown.at(Shown.size() - 1).isSpace())
+        Shown.chop(1);
+    if (Shown.isEmpty())
+        return QString();
+    return QStringLiteral("<p style='white-space:pre-wrap'>") + ToolTip_Limit(Shown).toHtmlEscaped() + QStringLiteral("</p>");
 }
 
 //---------------------------------------------------------------------------

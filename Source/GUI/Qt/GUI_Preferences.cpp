@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Preferences.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QAbstractButton>
 #include <QCheckBox>
@@ -51,7 +52,7 @@ GUI_Preferences::GUI_Preferences(GUI_Options* Options_, QWidget* Parent)
     setWindowTitle(tr("RAWcooked - Preferences"));
 
     Dialog = new QDialogButtonBox(QDialogButtonBox::RestoreDefaults | QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    Dialog->button(QDialogButtonBox::RestoreDefaults)->setToolTip(tr("The options of all the tabs get their default value. Nothing is saved before Save."));
+    Dialog->button(QDialogButtonBox::RestoreDefaults)->setToolTip(GUI_Main_Files::ToolTip_Text(tr("The options of all the tabs get their default value. Nothing is saved before Save.")));
     connect(Dialog, &QDialogButtonBox::accepted, this, &GUI_Preferences::OnSave);
     connect(Dialog, &QDialogButtonBox::rejected, this, &GUI_Preferences::reject);
     connect(Dialog, &QDialogButtonBox::clicked, this, &GUI_Preferences::OnDialogClicked);

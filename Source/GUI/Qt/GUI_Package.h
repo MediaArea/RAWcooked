@@ -161,6 +161,7 @@ struct gui_package
     void                        Encoded_Clear();    // No more Matroska file made from this content
     bool                        IsModified() const; // At least a field of a track is modified
     size_t                      Modified_Count() const;
+    bool                        IsLicenseRefused() const; // A track is not in the license, as the last analysis saw it: an encoding is refused
     quint64                     FileSize(bool* IsEstimated = nullptr) const; // Of the content (to encode, or the Matroska files to decode), in bytes, 0 if unknown
 
     static Qt::CaseSensitivity  Path_Sensitivity(); // Of the names of files on this system

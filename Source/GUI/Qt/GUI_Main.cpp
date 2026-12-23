@@ -518,7 +518,7 @@ void GUI_Main::Status_Set(const QString& Text, quint64 Package)
     Status_Package = Package;
     Status_Note.clear();
     Status_Result->setText(Text);
-    Status_Result->setToolTip(Text.isEmpty() ? QString() : QStringLiteral("<span>") + Text.toHtmlEscaped() + QStringLiteral("</span>")); // The whole text, on several lines if it is long
+    Status_Result->setToolTip(GUI_Main_Files::ToolTip_Text(Text)); // The whole text, on several lines if it is long
     Status_Update();
 }
 
@@ -2385,6 +2385,8 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
     }
     else if (Package.Tracks.empty())
         Package.Status = tr("Analyzed, no audio or video content");
+    else if (Package.IsLicenseRefused())
+        Package.Status = tr("Can not be encoded: a track is not in the license");
     else
         Package.Status = Package.HasWarnings ? tr("Ready to encode, with warnings") : tr("Ready to encode");
     return false;

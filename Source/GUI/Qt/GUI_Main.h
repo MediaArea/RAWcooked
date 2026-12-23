@@ -93,6 +93,7 @@ public:
         int                     Percent = -1;   // -1 if unknown
         QString                 Text;           // What is shown with the progress
         QString                 Details;        // Progress line of the library or of the encoder
+        QString                 Cancel;         // What its cancellation does (e.g. Cancel the encoding)
     };
     bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if nothing is done nor queued for the package
     void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id

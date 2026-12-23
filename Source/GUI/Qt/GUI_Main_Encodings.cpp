@@ -635,6 +635,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
 
         View = encoding_view();
         View.IsSave = true;
+        View.Cancel = tr("Cancel the save");
         if (!Save.Worker)
         {
             View.IsQueued = true;
@@ -683,12 +684,20 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         if (!Encoding.Worker)
         {
             View.IsQueued = true;
+            View.Cancel = tr("Remove from the queue");
             View.CanUp = Queued_Pos > 1;
             View.CanDown = std::any_of(&Encoding + 1, Encodings.data() + Encodings.size(), [IsReport](const encoding& Next) { return !Next.Worker && Next.IsReport() == IsReport; });
             View.Text = Queue_IsHeld ? tr("Paused (number %1 in the queue)").arg(Queued_Pos) : tr("Waiting (number %1 in the queue)").arg(Queued_Pos);
             if (Encoding.IsBlocked && !Queue_IsHeld)
                 View.Details = tr("It starts after the end of the operation which uses the same directory or the same reversibility data file");
             return true;
+        }
+        switch (Encoding.Operation.Kind)
+        {
+            case operation::Decode  : View.Cancel = tr("Cancel the decoding"); break;
+            case operation::Check   : View.Cancel = tr("Cancel the check"); break;
+            case operation::Report  : View.Cancel = tr("Cancel the report"); break;
+            default                 : View.Cancel = tr("Cancel the encoding");
         }
         const GUI_Worker* Worker = Encoding.Worker;
         quint64 Current, Total;
@@ -732,6 +741,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
             return false; // Any other action comes first
         View = encoding_view();
         View.IsAnalysis = true;
+        View.Cancel = tr("Cancel the analysis");
         if (!Analysis.Worker)
         {
             View.IsQueued = true;

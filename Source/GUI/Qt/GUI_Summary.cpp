@@ -206,7 +206,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     const auto Button = [this, Buttons](const QString& Text, const QString& ToolTip)
     {
         QPushButton* Result = new QPushButton(Text, this);
-        Result->setToolTip(ToolTip);
+        Result->setToolTip(GUI_Main_Files::ToolTip_Text(ToolTip));
         Buttons->addWidget(Result);
         return Result;
     };
@@ -276,10 +276,10 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
 void GUI_Summary::Line_Set(QTreeWidgetItem* Line, const gui_summary_item& Item) const
 {
     Line->setText(Column_Name, Item.Name);
-    Line->setToolTip(Column_Name, QDir::toNativeSeparators(Item.Input));
+    Line->setToolTip(Column_Name, GUI_Main_Files::ToolTip_Text(QDir::toNativeSeparators(Item.Input)));
     Line->setText(Column_Kind, Kind_Text(Item.Kind));
     Line->setText(Column_Result, Result_Text(Item));
-    Line->setToolTip(Column_Result, QStringLiteral("<span>") + Item.Status.toHtmlEscaped() + QStringLiteral("</span>"));
+    Line->setToolTip(Column_Result, GUI_Main_Files::ToolTip_Text(Item.Status));
     if (Item.Original_Size)
         Line->setText(Column_Original, Size_Text(Item.Original_Size));
     if (Item.Encoded_Size)
