@@ -109,7 +109,7 @@ void GUI_Preferences::OnSave()
         Central->setCurrentIndex(Widgets_Page[Pos]);
         Pages[Widgets_Page[Pos]]->ensureWidgetVisible(Widgets[Pos]);
         Widgets[Pos]->setFocus();
-        QMessageBox Box(QMessageBox::Warning, windowTitle(), tr("The value of \"%1\" is not valid.").arg(GUI_Options::tr(List[Pos].Label)), QMessageBox::Ok, this);
+        QMessageBox Box(QMessageBox::Warning, windowTitle(), tr("The value of '%1' is not valid.").arg(GUI_Options::tr(List[Pos].Label)), QMessageBox::Ok, this);
         Box.setTextFormat(Qt::PlainText);
         Box.setInformativeText(Why.isEmpty() ? GUI_Options::tr(List[Pos].Help) : Why); // Without a reason to tell, the help says what the value can be
         Box.exec();
