@@ -133,10 +133,20 @@ Force the number of IO threads to \fIvalue\fR.
 .br
 Default value is twice the system hardware concurrency (4 times when only editing), with a hardware concurrency of 4 if it is not available.
 .TP
+.B -threads \fIvalue\fR
+Set the number of threads of the FFmpeg encoder and of the decoding to \fIvalue\fR.
+.br
+By default FFmpeg decides for the encoding, and the decoding uses the system hardware concurrency.
+.TP
 .B --quiet
 Do not show information related to RAWcooked.
 .br
-External encoder or decoder may need an additional option.
+FFmpeg only shows its warnings and errors.
+.TP
+.B -loglevel \fIvalue\fR | -v \fIvalue\fR
+Set the messages that FFmpeg shows to \fIvalue\fR: \fIwarning\fR (warnings and errors) or \fIerror\fR (errors only).
+.br
+Information related to RAWcooked is not shown, as with --quiet.
 .TP
 .B --show-stats
 Show the CPU and the GPU used, the speed and the duration of the encoding and of the decoding, with the share of each decoder if several decoders are used in parallel (e.g. CPU and GPU), and the total duration of the run.
@@ -152,7 +162,7 @@ Automatic no to prompts.
 Assume \fIno\fR as answer to all prompts, and run non-interactively.
 .TP
 .B --log-name \fIvalue\fR
-Set the name of the RAWcooked log file written after successful processing.
+Set the name of the RAWcooked log file written at the end of the processing, also if it failed.
 .SS ACTIONS
 .TP
 .B --all
@@ -191,7 +201,7 @@ Don't provide extra information (see above).
 This is the default, but may change in the future.
 .TP
 .B --check-padding
-Runs padding checks for DPX files that have no zero padding. Data found in the padding is stored in the RAWcooked reversibility file. Be aware check function can be demanding of time and processor usage.
+Runs padding checks for DPX and TIFF files that have no zero padding. Data found in the padding is stored in the RAWcooked reversibility file. Be aware check function can be demanding of time and processor usage.
 .br
 It is a slower process but guarantees reversibility.
 .TP
@@ -400,10 +410,12 @@ Computes the hash of audio-visual RAW data files.
 .br
 During encoding it computes a hash for each file within a source folder and stores this within the RAWcooked reversibility metadata for comparison during --check or --check-padding.
 .br
-During decoding of a matroska with hashes in the metadata the file is decoded and new hashes generated for the files are then tested against the source file hashes stored in the metadata. Any issues raised by this check is considered a decoding error. This permits a reversibility check without the original files.
+During decoding or check of a Matroska file with hashes in the metadata, new hashes are generated for the decoded files and tested against the source file hashes stored in the metadata, with or without this option. Any issue raised by this test is considered a decoding error. This permits a reversibility check without the original files.
 .TP
 .B --no-hash
-Do not compute or test the hash of the file (see above).
+Do not compute the hash of the files (see above).
+.br
+The hashes stored in a Matroska file are tested anyway.
 .br
 This is default, but may change in the future.
 .TP
@@ -507,7 +519,7 @@ The default value is \fI1\fR. Ensure you leave the setting at \fI1\fR for archiv
 .B -level \fIvalue
 The video encoding format \fIffv1\fR can have Version set to \fIvalue\fR: \fI0\fR, \fI1\fR, \fI3\fR.
 .br
-The default value is the latest version \fI3\fR.
+The default value is \fI3\fR, or \fI1\fR if -slices is \fI1\fR.
 .TP
 .B -slicecrc \fIvalue
 If video encoding format is \fIffv1\fR, you can set the CRC checksum to \fIvalue\fR: \fI0\fR (CRC checksums off), \fI1\fR (CRC checksum on).
