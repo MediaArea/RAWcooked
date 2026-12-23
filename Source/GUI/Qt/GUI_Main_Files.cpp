@@ -520,7 +520,6 @@ void GUI_Main_Files::Encodings_Update()
 QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
 {
     const gui_package& Package = Main->Packages[Pos];
-    const QString Key = Package.Inputs.join(QLatin1Char('\n'));
     const QBrush Error(Color_Error(palette()));
     const QBrush Warning(Color_Warning(palette()));
 
@@ -530,7 +529,7 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
     Item->setData(Column_Name, Role_Id, (qulonglong)Package.Id);
     Item->setData(Column_Name, Role_Elide, (int)Qt::ElideMiddle);
     Item->setText(Column_Name, Package.Name());
-    Item->setToolTip(Column_Name, ToolTip_Text(Key));
+    Item->setToolTip(Column_Name, ToolTip_Text(Package.Inputs.mid(0, ToolTip_Lines_Max + 1).join(QLatin1Char('\n')))); // There may be many files
     Item->setIcon(Column_Name, Package.IsDirectory ? Icon_Directory : Icon_File);
     if (Package.Kind == gui_package::Kind_Compressed)
         Item->setText(Column_Type, Package.Inputs.size() > 1 ? tr("Matroska files") : tr("Matroska file"));
@@ -610,6 +609,8 @@ QTreeWidgetItem* GUI_Main_Files::Package_Add(size_t Pos)
         {
             Texts += tr("The metadata of some files could not be read");
             Details += Texts.last();
+            if (!Track.IsNotLicensed || Package.IsLicenseIgnored)
+                Child->setForeground(Column_Status, Warning); // Else the one of the error stays
         }
         if (Track.IsLeftover)
         {

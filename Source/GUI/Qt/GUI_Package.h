@@ -54,6 +54,7 @@ struct gui_field
     bool                        IsEditable = false;
     bool                        IsStructural = false; // The content can not be read with a wrong value
     bool                        IsEscaped = false;  // A new value has escape sequences (backslash + n, r, t or backslash), the values which are read have not
+    bool                        IsBinary = false;   // At least one file has data which is not a text: its value is only a description of it (e.g. its size), never a text to edit
     QString                     First;              // Value in the first file, empty if not set
     QString                     Last;               // Value in the last file
     kind                        Kind = Kind_Same;

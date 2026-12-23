@@ -25,12 +25,14 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QPointer>
 #include <QPolygonF>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -78,6 +80,9 @@ enum
 //---------------------------------------------------------------------------
 const int Field_Percent_Max = 45;       // Percent of the view for the names of the fields, at most: the values need the rest
 const int Field_Lines_Min = 12;         // Width the names keep in a narrow view, in heights of a line of text
+const int ToolTip_Lines_Max = 30;       // Lines of a value shown in a tool tip
+const int ToolTip_Size_Max = 2000;      // Characters of a value shown in a tool tip
+const int Refused_Lines_Max = 10;       // Values of a template which can not be applied, listed in the question
 
 //---------------------------------------------------------------------------
 // Property of an editor: the user changed its content
@@ -87,10 +92,7 @@ static const char* const Editor_IsEdited = "IsEdited";
 // A track is the same one after a rebuild of the tree if it has the same first file in the same package
 static QString Track_Key(const gui_package& Package, const gui_track& Track)
 {
-    QString Key = Package.Inputs.join(QLatin1Char('\n'));
-    Key += QLatin1Char('\n');
-    Key += Track.FileName;
-    return Key;
+    return QString::number(Package.Id) + QLatin1Char('\n') + Track.FileName; // Not the names of the files of the package: there may be many of them
 }
 
 //---------------------------------------------------------------------------
@@ -118,6 +120,21 @@ static bool Value_IsSame(const gui_field& Field, const QString& Left, const QStr
         default:
             return false;
     }
+}
+
+//---------------------------------------------------------------------------
+// The text of an editor for a value of the files: a line of text for the lines of the value
+static QString Value_Edited(const gui_field& Field, const QString& Value)
+{
+    QString Text = Value;
+    if (Field.IsEscaped)
+    {
+        Text.replace(QLatin1Char('\\'), QLatin1String("\\\\"));
+        Text.replace(QLatin1Char('\n'), QLatin1String("\\n"));
+        Text.replace(QLatin1Char('\r'), QLatin1String("\\r"));
+        Text.replace(QLatin1Char('\t'), QLatin1String("\\t"));
+    }
+    return Text;
 }
 
 //---------------------------------------------------------------------------
@@ -230,12 +247,21 @@ static QString Field_Files(const gui_field& Field, const gui_track& Track)
 }
 
 //---------------------------------------------------------------------------
-// Value in a tool tip
+// Value in a tool tip, its line ends are kept; only the start of a long one
 static QString ToolTip_Value(const QString& Value)
 {
     if (Value.isEmpty())
         return QLatin1String("<i>") + GUI_Main_Metadata::tr("not set") + QLatin1String("</i>");
-    return Value.toHtmlEscaped();
+    QString Text = Value.left(ToolTip_Size_Max);
+    if (Text.at(Text.size() - 1).isHighSurrogate())
+        Text.chop(1); // Not the half of a character
+    QStringList Lines = Text.remove(QLatin1Char('\r')).split(QLatin1Char('\n'));
+    const bool IsCut = Value.size() > ToolTip_Size_Max || Lines.size() > ToolTip_Lines_Max;
+    if (Lines.size() > ToolTip_Lines_Max)
+        Lines.erase(Lines.begin() + ToolTip_Lines_Max, Lines.end());
+    if (IsCut)
+        Lines += QStringLiteral("...");
+    return Lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>"));
 }
 
 //---------------------------------------------------------------------------
@@ -275,7 +301,7 @@ static QString Field_ToolTip(const gui_field& Field, const gui_track& Track, int
     if (Field.Kind == gui_field::Kind_Same && Track.IsMetadataPartial)
         Lines += GUI_Main_Metadata::tr("Value in the first and last files: %1").arg(ToolTip_Value(Field.First));
     else if (Field.Kind == gui_field::Kind_Same)
-        Lines += (Track.FileCount > 1 ? GUI_Main_Metadata::tr("Value in all files: %1") : GUI_Main_Metadata::tr("Value: %1")).arg(ToolTip_Value(Field.First));
+        Lines += (!Track.IsMetadataComplete ? GUI_Main_Metadata::tr("Value in all the files read: %1") : Track.FileCount > 1 ? GUI_Main_Metadata::tr("Value in all files: %1") : GUI_Main_Metadata::tr("Value: %1")).arg(ToolTip_Value(Field.First));
     else
     {
         Lines += GUI_Main_Metadata::tr("First file: %1").arg(ToolTip_Value(Field.First));
@@ -317,6 +343,13 @@ static QString Field_ToolTip(const gui_field& Field, const gui_track& Track, int
         Lines += GUI_Main_Metadata::tr("Describes the structure of the files: a wrong value makes them unreadable");
 
     return QLatin1String("<qt>") + Lines.join(QLatin1String("<br>")) + QLatin1String("</qt>");
+}
+
+//---------------------------------------------------------------------------
+// Why the fields of a package can not be edited for the moment
+static QString Busy_Text()
+{
+    return GUI_Main_Metadata::tr("The package is in the queue, or it is being saved or analyzed: its fields can not be modified now");
 }
 
 //---------------------------------------------------------------------------
@@ -733,12 +766,16 @@ protected:
     void                        changeEvent(QEvent* Event) override;
     void                        drawRow(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override;
     void                        keyPressEvent(QKeyEvent* Event) override;
+    void                        mouseReleaseEvent(QMouseEvent* Event) override;
     void                        contextMenuEvent(QContextMenuEvent* Event) override;
     void                        paintEvent(QPaintEvent* Event) override;
     void                        resizeEvent(QResizeEvent* Event) override;
 
 private:
     GUI_Main_Metadata*          View;
+    QPersistentModelIndex       Busy_Clicked; // Value which was double-clicked while it can not be edited
+
+    void                        Busy_Show(const QModelIndex& Index); // Why the value can not be edited, at its place
 };
 
 //---------------------------------------------------------------------------
@@ -756,9 +793,35 @@ bool GUI_Main_Metadata_Tree::edit(const QModelIndex& Index, EditTrigger Trigger,
 {
     // Only the value of a field which can be changed, from any column of its line
     const gui_field* Field = View->Field_Get(itemFromIndex(Index));
-    if (!Field || !Field->IsEditable || View->IsBusy(itemFromIndex(Index)))
+    if (!Field || !Field->IsEditable)
         return false;
-    return QTreeWidget::edit(Index.sibling(Index.row(), Column_Value), Trigger, Event);
+    const QModelIndex Index_Value = Index.sibling(Index.row(), Column_Value);
+    if (View->IsBusy(itemFromIndex(Index)))
+    {
+        if (Trigger == DoubleClicked)
+            Busy_Clicked = Index_Value; // Said when the button is released: it hides the tool tips
+        else if (Trigger == EditKeyPressed)
+            Busy_Show(Index_Value);
+        return false;
+    }
+    return QTreeWidget::edit(Index_Value, Trigger, Event);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata_Tree::Busy_Show(const QModelIndex& Index)
+{
+    const QRect Rect = visualRect(Index);
+    QToolTip::showText(viewport()->mapToGlobal(QPoint(Rect.left(), Rect.center().y())), Busy_Text(), viewport());
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Metadata_Tree::mouseReleaseEvent(QMouseEvent* Event)
+{
+    QTreeWidget::mouseReleaseEvent(Event);
+
+    if (Busy_Clicked.isValid())
+        Busy_Show(Busy_Clicked);
+    Busy_Clicked = QPersistentModelIndex();
 }
 
 //---------------------------------------------------------------------------
@@ -926,7 +989,7 @@ QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleO
     Editor->setFrame(Editor->style()->styleHint(QStyle::SH_ItemView_DrawDelegateFrame, nullptr, Editor));
     QString Placeholder;
     GUI_Main_Metadata_Validator* Validator = Validator_Create(*Field, View->Track_Get(View->Tree->Item(Index)), View->Main->Options.RuleSets(), Editor, &Placeholder);
-    Editor->setPlaceholderText(Placeholder);
+    Editor->setPlaceholderText(Field->IsBinary && !Field->IsModified ? GUI_Main_Metadata::tr("Binary data: a text replaces it") : Placeholder);
     Editor->setValidator(Validator);
 
     // A text which is not valid is seen at once, what is wrong with it is its tool tip: the Enter key does nothing with it
@@ -943,9 +1006,12 @@ QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleO
         if (!Problem_Before.isEmpty() && QToolTip::isVisible() && QToolTip::text() == Problem_Before)
             Problem_Show(Editor); // It was about the previous text
     });
-    QObject::connect(Editor, &QLineEdit::textEdited, Editor, [Editor]()
+    QObject::connect(Editor, &QLineEdit::textEdited, Editor, [this, Editor]()
     {
+        if (Editor->property(Editor_IsEdited).toBool())
+            return;
         Editor->setProperty(Editor_IsEdited, true);
+        View->Main->Menu_Update(); // The value being typed can be saved
     });
     Editor_Open = Editor;
     return Editor;
@@ -954,26 +1020,15 @@ QWidget* GUI_Main_Metadata_Delegate::createEditor(QWidget* Parent, const QStyleO
 //---------------------------------------------------------------------------
 void GUI_Main_Metadata_Delegate::setEditorData(QWidget* Editor, const QModelIndex& Index) const
 {
-    // The value if there is one for all files, else nothing: the files have several values
+    // The value if there is one for all files, else nothing: the files have several values, or binary data which is not a text to edit
     const gui_field* Field = View->Field_Get(View->Tree->Item(Index));
     QLineEdit* Edit = qobject_cast<QLineEdit*>(Editor);
     if (!Field || !Edit)
         return;
     if (Field->IsModified)
         Edit->setText(Field->NewValue);
-    else if (Field->Kind == gui_field::Kind_Same)
-    {
-        QString Text = Field->First;
-        if (Field->IsEscaped)
-        {
-            // A line of text for the lines of the value
-            Text.replace(QLatin1Char('\\'), QLatin1String("\\\\"));
-            Text.replace(QLatin1Char('\n'), QLatin1String("\\n"));
-            Text.replace(QLatin1Char('\r'), QLatin1String("\\r"));
-            Text.replace(QLatin1Char('\t'), QLatin1String("\\t"));
-        }
-        Edit->setText(Text);
-    }
+    else if (Field->Kind == gui_field::Kind_Same && !Field->IsBinary)
+        Edit->setText(Value_Edited(*Field, Field->First));
     else
         Edit->clear();
     if (Edit->text().isEmpty())
@@ -1004,6 +1059,8 @@ void GUI_Main_Metadata_Delegate::destroyEditor(QWidget* Editor, const QModelInde
         QToolTip::hideText();
     if (Editor_Open == Editor)
         Editor_Open = nullptr; // It is deleted later
+    if (Editor->property(Editor_IsEdited).toBool())
+        QTimer::singleShot(0, View->Main, &GUI_Main::Menu_Update); // Its text can not be saved any more; later: the view may be changing
 
     QStyledItemDelegate::destroyEditor(Editor, Index);
 }
@@ -1082,10 +1139,11 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     // Filter
     Filter = new QLineEdit(this);
     Filter->setPlaceholderText(tr("Filter fields"));
+    Filter->setAccessibleName(tr("Filter on the name or the value of the fields"));
     Filter->setClearButtonEnabled(true);
     Filter->setAcceptDrops(false); // The files dropped there are opened too
     Filter->installEventFilter(this);
-    Filter->setMaximumWidth(320);
+    Filter->setMaximumWidth(24 * fontMetrics().height()); // As the filter of the Files view
     Filter->setToolTip(tr("Only the fields having this text in their name or in their value are shown"));
     connect(Filter, &QLineEdit::textChanged, this, [this]()
     {
@@ -1287,6 +1345,14 @@ void GUI_Main_Metadata::Refresh()
                         QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
                         Item_R->setText(Column_Field, tr("Rules checked on the first and last files only"));
                         Item_R->setToolTip(Column_Field, tr("The other files were not read: Actions > Analyze again reads all of them"));
+                    }
+
+                    // The values are not the ones of all the files
+                    if (!Track.IsMetadataComplete)
+                    {
+                        QTreeWidgetItem* Item_R = new QTreeWidgetItem(Item_T, Item_Rules);
+                        Item_R->setText(Column_Field, tr("The metadata of some files could not be read"));
+                        Item_R->setToolTip(Column_Field, tr("The values are the ones of the files which were read"));
                     }
 
                     // File left by an edit: its fields are shown, they can not be edited
@@ -1508,6 +1574,13 @@ bool GUI_Main_Metadata::Editor_IsOpen() const
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Main_Metadata::Editor_IsTyped() const
+{
+    const QLineEdit* Editor = static_cast<GUI_Main_Metadata_Delegate*>(Tree->itemDelegate())->Editor_Open;
+    return Editor && Editor->property(Editor_IsEdited).toBool();
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main_Metadata::Item_Field_Update(QTreeWidgetItem* Item)
 {
     const gui_field* Field = Field_Get(Item);
@@ -1553,6 +1626,12 @@ void GUI_Main_Metadata::Item_Track_Update(QTreeWidgetItem* Item)
             Title += QLatin1String(" (") + (Group_Violations == 1 ? tr("%n field in violation", nullptr, Group_Violations) : tr("%n fields in violation", nullptr, Group_Violations)) + QLatin1Char(')');
         Group->setText(Column_Field, Group_Modified ? Title + Mark : Title);
         Group->setIcon(Column_Field, Track->HasRules ? RuleSet_Icon(Group_Violation) : QIcon());
+        QStringList ToolTip; // What the marks of the group mean
+        if (Group_Modified)
+            ToolTip += Group_Modified == 1 ? tr("%n modified field not saved", nullptr, Group_Modified) : tr("%n modified fields not saved", nullptr, Group_Modified);
+        if (Group_Violation >= 0)
+            ToolTip += tr("%1 violation").arg(GUI_Job::RuleSet_Name(Group_Violation)).toHtmlEscaped();
+        Group->setToolTip(Column_Field, ToolTip.isEmpty() ? QString() : QLatin1String("<qt>") + ToolTip.join(QLatin1String("<br>")) + QLatin1String("</qt>"));
         Track_Modified += Group_Modified;
         if (Group_Violation >= 0 && (Track_Violation < 0 || Group_Violation < Track_Violation))
             Track_Violation = Group_Violation;
@@ -1585,11 +1664,12 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text, b
 
     // Is it a change?
     const bool HasValue = Field->IsModified || Field->Kind == gui_field::Kind_Same; // Else several values in the files, the editor shows none
-    if (HasValue && Value_IsSame(*Field, Value, Field->IsModified ? Field->NewValue : Field->First))
+    const bool IsBinary = Field->IsBinary && !Field->IsModified; // The editor shows no value either: no text is the same as the data
+    if (HasValue && !IsBinary && Value_IsSame(*Field, Value, Field->IsModified ? Field->NewValue : Value_Edited(*Field, Field->First)))
         return false;
 
     // Back to the value of the files
-    if (Field->IsModified && Field->Kind == gui_field::Kind_Same && Value_IsSame(*Field, Value, Field->First))
+    if (Field->IsModified && Field->Kind == gui_field::Kind_Same && !Field->IsBinary && Value_IsSame(*Field, Value, Value_Edited(*Field, Field->First)))
     {
         Field_Revert(Item);
         return true;
@@ -1599,6 +1679,8 @@ bool GUI_Main_Metadata::Field_Edit(QTreeWidgetItem* Item, const QString& Text, b
     QStringList Question; // Why it is asked, then what will be done
     if (!HasValue)
         Question += tr("This field does not have the same value in all files (%1).").arg(Field->Display());
+    if (IsBinary)
+        Question += Track->FileCount > 1 ? tr("This field has binary data in the files: it is lost if it is replaced.") : tr("This field has binary data in the file: it is lost if it is replaced.");
     if (Field->IsStructural)
         Question += tr("This field describes the structure of the files: a wrong value makes them unreadable.");
     if (Ask && !Question.isEmpty())
@@ -1690,6 +1772,13 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     const bool CanChange = !IsBusy(Item);
 
     QMenu Menu(this);
+    Menu.setToolTipsVisible(true);
+    const auto Enable = [CanChange](QAction* Action) // An item which can not be used says why
+    {
+        Action->setEnabled(CanChange);
+        if (!CanChange)
+            Action->setToolTip(Busy_Text());
+    };
     QAction* Edit = nullptr;
     QAction* Revert = nullptr;
     QAction* Copy = nullptr;
@@ -1697,25 +1786,33 @@ void GUI_Main_Metadata::Menu_Show(QTreeWidgetItem* Item, const QPoint& Position)
     if (Field && Field->IsEditable)
     {
         Edit = Menu.addAction(tr("&Edit value"));
-        Edit->setEnabled(CanChange);
+        Edit->setShortcut(QKeySequence(Qt::Key_Enter)); // The shortcuts of this menu are only shown, the keys are handled by the tree
+        Enable(Edit);
     }
     if (Field && Field->IsEditable && Field->Type == gui_field::Type_Text && Field->Name == QLatin1String("Image filename"))
     {
         // The field which has the name of its file: each file gets its own name
         FromFileName = Menu.addAction(tr("Set from &file name"));
-        FromFileName->setEnabled(CanChange);
+        Enable(FromFileName);
     }
     if (Field && Field->IsModified)
     {
         Revert = Menu.addAction(tr("&Revert this field"));
-        Revert->setEnabled(CanChange);
+        Revert->setShortcut(QKeySequence(Qt::Key_Delete));
+        Enable(Revert);
     }
     QAction* Revert_All = Menu.addAction(tr("Revert &all fields of this track"));
-    Revert_All->setEnabled(CanChange && Track->IsModified());
+    Enable(Revert_All);
+    if (CanChange && !Track->IsModified())
+    {
+        Revert_All->setEnabled(false);
+        Revert_All->setToolTip(tr("No field of this track is modified"));
+    }
     if (Field)
     {
         Menu.addSeparator();
         Copy = Menu.addAction(tr("&Copy value"));
+        Copy->setShortcut(QKeySequence(QKeySequence::Copy));
     }
 
     const size_t Generation_Before = Generation;
@@ -1856,12 +1953,14 @@ void GUI_Main_Metadata::Template_Apply(const QString& Name)
     }
 
     // Nothing is changed without the agreement of the user, who is told what the values alone do not show
-    int Mixed = 0, Structural = 0;
+    int Mixed = 0, Binary = 0, Structural = 0;
     for (const value& Value : Values)
     {
         const gui_field& Field = Track->Fields[Value.Field];
         if (!Field.IsModified && Field.Kind != gui_field::Kind_Same)
             Mixed++;
+        if (!Field.IsModified && Field.IsBinary)
+            Binary++;
         if (Field.IsStructural)
             Structural++;
     }
@@ -1872,15 +1971,27 @@ void GUI_Main_Metadata::Template_Apply(const QString& Name)
                  + QLatin1Char(' ') + tr("Nothing is written in the files before File > Save modified metadata.");
     if (Mixed)
         Informative += Mixed == 1 ? tr("%n of these fields does not have the same value in all files.", nullptr, Mixed) : tr("%n of these fields do not have the same value in all files.", nullptr, Mixed);
+    if (Binary)
+        Informative += Binary == 1 ? tr("%n of these fields has binary data in the files: it is lost if it is replaced.", nullptr, Binary) : tr("%n of these fields have binary data in the files: it is lost if it is replaced.", nullptr, Binary);
     if (Structural)
         Informative += Structural == 1 ? tr("%n of these fields describes the structure of the files: a wrong value makes them unreadable.", nullptr, Structural)
                                        : tr("%n of these fields describe the structure of the files: a wrong value makes them unreadable.", nullptr, Structural);
+    if (!Refused.isEmpty())
+    {
+        QStringList Lines = Refused.mid(0, Refused_Lines_Max);
+        if (Lines.size() < Refused.size())
+            Lines += QStringLiteral("...");
+        Informative += (Refused.size() == 1 ? tr("%n value is not applied:", nullptr, (int)Refused.size()) : tr("%n values are not applied:", nullptr, (int)Refused.size())) + QLatin1Char('\n') + Lines.join(QLatin1Char('\n'));
+    }
     const size_t Generation_Before = Generation;
     QMessageBox Box(QMessageBox::Question, tr("RAWcooked - Templates"), tr("Apply the template %1 to %2?").arg(Name, Title), QMessageBox::Cancel, this);
     Box.setTextFormat(Qt::PlainText);
     Box.setInformativeText(Informative.join(QLatin1String("\n\n")));
     QAbstractButton* Apply = Box.addButton(tr("&Apply"), QMessageBox::AcceptRole);
-    Box.setDefaultButton(qobject_cast<QPushButton*>(Apply));
+    if (Mixed || Binary || Structural)
+        Box.setDefaultButton(QMessageBox::Cancel); // As for a value typed in the editor of such a field
+    else
+        Box.setDefaultButton(qobject_cast<QPushButton*>(Apply));
     Box.setEscapeButton(QMessageBox::Cancel);
     Box.exec();
     if (Box.clickedButton() != Apply || Generation != Generation_Before || IsBusy(Item) || !Track_Get(Item))
@@ -1892,11 +2003,6 @@ void GUI_Main_Metadata::Template_Apply(const QString& Name)
             for (int j = 0; j < Item->child(i)->childCount(); j++)
                 if (Item->child(i)->child(j)->type() == Item_Field && (size_t)Item->child(i)->child(j)->data(Column_Field, Role_Field).toULongLong() == Value.Field)
                     Field_Edit(Item->child(i)->child(j), Value.Text, false);
-
-    if (!Refused.isEmpty())
-        Template_Message(this, QMessageBox::Warning,
-                         Refused.size() == 1 ? tr("%n value of the template %1 is not applied:", nullptr, (int)Refused.size()).arg(Name) : tr("%n values of the template %1 are not applied:", nullptr, (int)Refused.size()).arg(Name),
-                         Refused.join(QLatin1Char('\n')));
 }
 
 //---------------------------------------------------------------------------

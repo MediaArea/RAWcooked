@@ -1080,7 +1080,7 @@ void GUI_Main::Menu_Update()
         Modified += Package.Modified_Count();
     const size_t Saveable = Modified_Count(Idle(All())); // Not the fields of the packages in the queue, saved or analyzed
     Menu_File_Save_All->setText(Saveable ? tr("&Save modified metadata (%1)").arg(Saveable) : tr("&Save modified metadata"));
-    Menu_Enable(Menu_File_Save_All, !Busy && Saveable != 0, Busy ? Running : (Modified ? tr("The packages with modified metadata are in the queue, or they are being saved or analyzed")
+    Menu_Enable(Menu_File_Save_All, !Busy && (Saveable != 0 || Metadata->Editor_IsTyped()), Busy ? Running : (Modified ? tr("The packages with modified metadata are in the queue, or they are being saved or analyzed")
                                                                                        : tr("No modified metadata to save (values are edited in the Metadata view)")));
 
     // Actions
@@ -2396,6 +2396,7 @@ void GUI_Main::Edit_Finish(const operation& Operation, gui_package& Package, res
                     Field.First = Field.NewValue;
                     Field.Last = Field.NewValue;
                     Field.Kind = gui_field::Kind_Same;
+                    Field.IsBinary = false;
                     Field.IsModified = false;
                     Field.NewValue.clear();
                 }

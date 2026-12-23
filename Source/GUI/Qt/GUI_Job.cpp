@@ -1447,6 +1447,7 @@ static gui_field Field_From(const metadata::field& Source)
     Field.IsEditable = (Source.Info.Flags & metadata_field::Editable) != 0; // Flags of the field for this track: not editable if a file has no place for it
     Field.IsStructural = (Source.Info.Flags & metadata_field::Structural) != 0;
     Field.IsEscaped = (Source.Info.Flags & metadata_field::Escaped) != 0;
+    Field.IsBinary = (Source.Info.Flags & metadata_field::Described) != 0;
     Field.First = FromValue(Source.First);
     Field.Last = FromValue(Source.Last);
     Field.Kind = (gui_field::kind)Source.Kind;
@@ -1855,7 +1856,7 @@ static const quint32 Results_Magic = 0x52435231; // "RCR1"
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
 {
-    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped
+    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped << Field.IsBinary
            << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue << (quint32)Field.Rules.size();
     for (const gui_rule& Rule : Field.Rules)
         Stream << (qint32)Rule.RuleSet << Rule.Message << Rule.FileCount;
@@ -1865,7 +1866,7 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 {
     qint32 Type, Size, Kind;
     quint32 Count = 0;
-    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped
+    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped >> Field.IsBinary
            >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue >> Count;
     Field.Type = (gui_field::type)Type;
     Field.Size = Size;

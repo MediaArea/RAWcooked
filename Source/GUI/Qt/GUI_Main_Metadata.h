@@ -51,6 +51,7 @@ public:
     // Before an action: the value being typed is taken and its editor closed; false if it is not valid (the editor stays open)
     bool                        Editor_Close();
     bool                        Editor_IsOpen() const; // A value is being typed
+    bool                        Editor_IsTyped() const; // The text of the open editor was changed by the user: an action takes it
 
     // Hint over the values: how to edit them, or why a package which had a quick analysis is not read in full
     void                        Help_Update();
