@@ -129,6 +129,38 @@ static string Stats_Speed(size_t Frames, double Content_Seconds, double Seconds)
 }
 
 //---------------------------------------------------------------------------
+static string Stats_Size(uint64_t Size)
+{
+    static const char* const Units[] = { "KiB", "MiB", "GiB", "TiB", "PiB" };
+    ostringstream Result;
+    if (Size < 1024)
+    {
+        Result << Size << (Size == 1 ? " byte" : " bytes");
+        return Result.str();
+    }
+    auto Value = (double)Size / 1024;
+    size_t Unit = 0;
+    for (; Value >= 999.5 && Unit + 1 < sizeof(Units) / sizeof(*Units); Unit++) // 3 digits are enough
+        Value /= 1024;
+    Result.setf(ios::fixed, ios::floatfield);
+    Result << setprecision(Value < 9.995 ? 2 : (Value < 99.95 ? 1 : 0)) << Value << ' ' << Units[Unit];
+    return Result.str();
+}
+
+//---------------------------------------------------------------------------
+// Sizes and size of the compressed file compared to the size of the uncompressed files, empty if a size is not known
+static string Stats_Sizes(const char* Name1, uint64_t Size1, const char* Name2, uint64_t Size2, uint64_t Compressed, uint64_t Uncompressed)
+{
+    if (!Compressed || !Uncompressed)
+        return string();
+    ostringstream Result;
+    Result.setf(ios::fixed, ios::floatfield);
+    Result << "Info: " << Name1 << " size: " << Stats_Size(Size1) << ", " << Name2 << " size: " << Stats_Size(Size2)
+           << ", compression ratio: " << setprecision(1) << (double)Compressed / (double)Uncompressed * 100 << "%.\n";
+    return Result.str();
+}
+
+//---------------------------------------------------------------------------
 static string Stats_CPU()
 {
     return "\n      CPU: " + global::CPU_Name() + '.';
@@ -1407,6 +1439,8 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     size_t Decoding_Frames[decoders_stats::Max] = {};
     double Decoding_Seconds = 0;
     double Decoding_Content_Seconds = 0;
+    const uint64_t Compressed_Size = ParseInfo.FileMap.Size();
+    uint64_t Decoding_Size = 0; // Size of the decoded files, 0 if unknown
     string Range_Info; // Files decoded and not decoded with a range of files
     size_t Range_Count = 0; // Files in the range of files, 0 if all the files are decoded or checked
     auto Range_IsRefused = false;
@@ -1527,6 +1561,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         {
             ParseInfo.IsDetected = true;
             M->Shutdown(); // End of the checks (e.g. attachments), before the use of their results
+            Decoding_Size = M->Output_Size_Get();
 
             if (!HasCheckedReversibility && M->Hashes_FromRAWcooked)
                 HasCheckedReversibility = true;
@@ -1696,6 +1731,15 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             if (Decoding_Frames[decoders_stats::Ours] || Decoding_Frames[decoders_stats::FFmpeg])
                 Info += Stats_CPU();
             Info += '\n';
+        }
+
+        // Not for a part of the files (range of files, issues, --conch alone: end of the audio files not decoded), nor for the check after the encoding (same sizes as the ones of the encoding)
+        if ((Global.Actions[Action_Decode] || Global.Actions[Action_Check]) && ParseInfo.Name && !Range_Count && !ReturnValue && !Global.Errors.HasErrors() && !Global.Cancel && !Global.Stop_Requested)
+        {
+            const auto Sizes = Stats_Sizes("Compressed", Compressed_Size, "decoded", Decoding_Size, Compressed_Size, Decoding_Size);
+            if (!Sizes.empty() && (Info.empty() || Info.back() != '\n'))
+                Info += '\n';
+            Info += Sizes;
         }
     }
     if (!Info.empty() && Info.back() != '\n')
@@ -2232,6 +2276,7 @@ int core::Run(const char* argv[], int argc)
     // FFmpeg, for the encoding or for the framemd5 file only
     const auto FrameMd5Only = Global.FrameMd5Only();
     auto Stop_DuringEncoding = false;
+    string Encoding_Info; // Shown when the output file is complete
     if ((Global.Stop_Requested || Global.Cancel) && !Value)
         Value = 1;
     if (!Value && ((Global.Actions[Action_Encode] && !Global.AnalyzeOnly) || FrameMd5Only))
@@ -2270,7 +2315,8 @@ int core::Run(const char* argv[], int argc)
                     Duration = Stream.FrameCount / FrameRate;
                 Content_Seconds = max(Content_Seconds, Duration);
             }
-            string Info = "\nInfo: Encoding: " + Stats_Speed(Frames, Content_Seconds, Encoding_Seconds);
+            auto& Info = Encoding_Info;
+            Info = "\nInfo: Encoding: " + Stats_Speed(Frames, Content_Seconds, Encoding_Seconds);
             const auto c_v = Global.OutputOptions.find("c:v");
             Info += ", FFmpeg ";
             Info += c_v == Global.OutputOptions.end() ? string("ffv1") : c_v->second;
@@ -2293,9 +2339,6 @@ int core::Run(const char* argv[], int argc)
             else
                 Info += Stats_CPU();
             Info += '\n';
-            cout << Info << endl; // Empty line before the check
-            if (Global.Log)
-                *Global.Log += Info;
         }
     }
 
@@ -2326,6 +2369,29 @@ int core::Run(const char* argv[], int argc)
             ReversibilityFile.Close();
             RAWcooked.Delete();
         }
+    }
+
+    // Statistics of the encoding
+    if (!Encoding_Info.empty())
+    {
+        // Sizes of the input files are the ones of the analysis
+        uint64_t Input_Size = 0;
+        auto Input_Size_IsKnown = true;
+        for (const auto& Stream : Output.Streams)
+        {
+            Input_Size += Stream.FileSize;
+            if (!Stream.FileSize || Stream.FileSize_IsEstimated)
+                Input_Size_IsKnown = false;
+        }
+        for (const auto& Attachment : Output.Attachments)
+            Input_Size += Attachment.FileSize;
+        filemap OutputFile;
+        if (!Value && Input_Size_IsKnown && !OutputFile.Open_HeaderMode(Global.OutputFileName, 4))
+            Encoding_Info += Stats_Sizes("Input", Input_Size, "output", OutputFile.Size(), OutputFile.Size(), Input_Size);
+        OutputFile.Close();
+        cout << Encoding_Info << endl; // Empty line before the check
+        if (Global.Log)
+            *Global.Log += Encoding_Info;
     }
 
     // RAWcooked file

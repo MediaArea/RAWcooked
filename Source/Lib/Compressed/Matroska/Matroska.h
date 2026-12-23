@@ -95,6 +95,10 @@ public:
         Directory_,
     };
 
+    // Size of the files written or checked, for the statistics
+    atomic<uint64_t>            Output_Size{ 0 }; // Filled by the frame writers, except if there is one file for all the tracks
+    uint64_t                    Output_Size_Get(); // To be called after Shutdown(), 0 if unknown
+
     // Info
     string                      RAWcooked_LibraryNameVersion_Get() { if (RAWcooked_LibraryName.empty()) return string(); return RAWcooked_LibraryName + ' ' + RAWcooked_LibraryVersion; }
     uint64_t                    Timestamp_Get() { return ProgressIndicator_Timestamp.load(std::memory_order_relaxed); } // Timestamp of the last parsed block, in ms

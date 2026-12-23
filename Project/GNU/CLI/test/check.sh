@@ -6,6 +6,37 @@ script_path="${PWD}/test"
 test="check"
 
 # local helper functions
+# size as in the statistics
+size_text() {
+    awk -v size="${1}" 'BEGIN {
+        if (size < 1024) {
+            printf("%d %s", size, size == 1 ? "byte" : "bytes")
+            exit
+        }
+        split("KiB MiB GiB TiB PiB", units, " ")
+        value = size / 1024
+        for (unit = 1; value >= 999.5 && unit < 5; unit++)
+            value /= 1024
+        printf("%.*f %s", value < 9.995 ? 2 : (value < 99.95 ? 1 : 0), value, units[unit])
+    }'
+}
+
+# sizes in the statistics: first name, first size, second name, second size, size of the compressed file, size of the uncompressed files
+check_sizes() {
+    local expected="Info: ${1} size: $(size_text ${2}), ${3} size: $(size_text ${4}), compression ratio: $(awk -v a="${5}" -v b="${6}" 'BEGIN { printf("%.1f", a / b * 100) }')%."
+    if ! [[ "${cmd_stdout}" == *"${expected}"* ]] || [[ "${cmd_stdout#*compression ratio}" == *"compression ratio"* ]] ; then
+        echo "NOK: ${test}/${file}, sizes not as expected in the statistics (${expected}): ${cmd_stdout}" >&${fd}
+        status=1
+    fi
+}
+
+check_no_sizes() {
+    if [[ "${cmd_stdout}${cmd_stderr}" == *"compression ratio"* ]] ; then
+        echo "NOK: ${test}/${file}, unexpected sizes: ${cmd_stdout}${cmd_stderr}" >&${fd}
+        status=1
+    fi
+}
+
 find() {
     local old="${1}" len="$((${#1} / 2))" file="${2}" size="$(${fsize} ${2})" occurence="${3}" chunk_size=256 pos=0 found=0
     while ((pos < size)) ; do
@@ -156,6 +187,62 @@ pushd "${files_path}" >/dev/null 2>&1
             status=1
         fi
     fi
+
+    # sizes in the statistics
+    files_size="$(cat "${directory}"/* | wc -c)"
+    stats_file="${directory}.stats.mkv"
+    run_rawcooked --show-stats --check "${file}"
+    if check_success "test failed on valid mkv with sizes" "test succeeded on valid mkv with sizes" ; then
+        check_sizes "Compressed" "$(${fsize} "${file}")" "decoded" "${files_size}" "$(${fsize} "${file}")" "${files_size}"
+    fi
+    run_rawcooked --check "${file}"
+    check_no_sizes
+    for version in 1 2 ; do
+        rm -f "${stats_file}"
+        run_rawcooked -y --show-stats --output-version ${version} --check "${directory}" -o "${stats_file}"
+        if check_success "failed to generate mkv with statistics" "mkv generated with statistics" ; then
+            check_sizes "Input" "${files_size}" "output" "$(${fsize} "${stats_file}")" "$(${fsize} "${stats_file}")" "${files_size}"
+        fi
+        run_rawcooked -y --show-stats "${stats_file}" -o "${directory}.stats"
+        if check_success "failed to decode mkv with statistics" "mkv decoded with statistics" ; then
+            check_sizes "Compressed" "$(${fsize} "${stats_file}")" "decoded" "${files_size}" "$(${fsize} "${stats_file}")" "${files_size}"
+        fi
+        rm -fr "${directory}.stats"
+    done
+    run_rawcooked -y --show-stats "${stats_file}" -to 5 -o "${directory}.stats"
+    check_success "failed to decode a range with statistics" "range decoded with statistics"
+    check_no_sizes
+    rm -fr "${directory}.stats" "${stats_file}"
+    run_rawcooked -y --show-stats -d "${directory}" -o "${stats_file}"
+    check_no_sizes
+    run_rawcooked -y "${directory}" -o "${stats_file}"
+    check_success "failed to generate mkv without statistics" "mkv generated without statistics"
+    check_no_sizes
+    rm -f "${stats_file}"
+
+    # sizes in the statistics, WAV with a chunk after its audio data and AVI (one file for all the tracks)
+    ffmpeg -nostdin -f lavfi -i sine=duration=1 -write_peak on "${directory}.stats.wav" >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    cp "Formats/AVI/Flavors/v210_48000_16_1_S_LE/v210_48000_16_1_S_LE.avi" "${directory}.stats.avi" || fatal "internal" "cp command failed"
+    for source in "${directory}.stats.wav" "${directory}.stats.avi" ; do
+        source_size="$(${fsize} "${source}")"
+        run_rawcooked -y --show-stats "${source}" -o "${stats_file}"
+        if check_success "failed to generate mkv from ${source} with statistics" "mkv generated from ${source} with statistics" ; then
+            check_sizes "Input" "${source_size}" "output" "$(${fsize} "${stats_file}")" "$(${fsize} "${stats_file}")" "${source_size}"
+        fi
+        run_rawcooked --show-stats --check "${stats_file}"
+        if check_success "failed to check ${source} with statistics" "${source} checked with statistics" ; then
+            check_sizes "Compressed" "$(${fsize} "${stats_file}")" "decoded" "${source_size}" "$(${fsize} "${stats_file}")" "${source_size}"
+        fi
+        run_rawcooked -y --show-stats "${stats_file}" -o "${directory}.stats"
+        if check_success "failed to decode ${source} with statistics" "${source} decoded with statistics" ; then
+            check_sizes "Compressed" "$(${fsize} "${stats_file}")" "decoded" "$(${fsize} "${directory}.stats/${source}")" "$(${fsize} "${stats_file}")" "${source_size}"
+        fi
+        # not all the content is decoded by the conformance check alone
+        run_rawcooked --show-stats --conch "${stats_file}"
+        check_success "conformance check of ${source} failed" "conformance check of ${source} succeeded"
+        check_no_sizes
+        rm -fr "${directory}.stats" "${stats_file}" "${source}"
+    done
 
     # missing video frames
     cp -f "${file}.orig" "${file}" || fatal "internal" "mv command failed"
