@@ -1116,6 +1116,12 @@ void GUI_Main::History_Add(const gui_summary_item& Item)
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Main::History_Empty_Text() const
+{
+    return Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in %1 > %2").arg(GUI_Options::Preferences_Path(), GUI_Options::Where(QStringLiteral("History")));
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::OnMenu_Actions_History()
 {
     if (History_Window)
@@ -1135,10 +1141,11 @@ void GUI_Main::OnMenu_Actions_History()
     }
     if (Items.empty())
     {
-        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in Options > Preferences... > %1").arg(GUI_Options::Where(QStringLiteral("History"))));
+        Status_Set(History_Empty_Text());
         return;
     }
     History_Window = new GUI_Summary(Items, this, true);
+    connect(History_Window, &GUI_Summary::History_Cleared, this, &GUI_Main::Menu_Update);
     History_Window->setAttribute(Qt::WA_DeleteOnClose);
     History_Window->setWindowIcon(windowIcon());
     History_Window->show();

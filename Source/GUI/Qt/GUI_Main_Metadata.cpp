@@ -1151,7 +1151,7 @@ GUI_Main_Metadata::GUI_Main_Metadata(GUI_Main* Main_)
     });
     connect(Filter, &QLineEdit::returnPressed, this, [this]() { Tree->setFocus(); });
     Violations = new QCheckBox(tr("Violations only"), this);
-    Violations->setToolTip(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in Options > Preferences... > Rules)"));
+    Violations->setToolTip(tr("Only the fields violating a rule of the active rule sets are shown (the rule sets are chosen in %1 > Rules)").arg(GUI_Options::Preferences_Path()));
     connect(Violations, &QCheckBox::toggled, this, [this]()
     {
         Filter_Apply();

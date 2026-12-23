@@ -158,7 +158,7 @@ static const gui_option Options_List[] =
         "History", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "History of the operations"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the one of the preferences. "
-        "Actions > History... shows them."),
+        "Actions > History shows them."),
         gui_option::Type_Bool,
         "|",
         "1", 0, nullptr, // Not an option of the library
@@ -861,6 +861,16 @@ bool GUI_Options::Value_IsValid(const gui_option& Option, const QString& Value, 
             return QRegularExpression(QRegularExpression::anchoredPattern(Pattern)).match(Text).hasMatch();
         }
     }
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Preferences_Path()
+{
+    #ifdef Q_OS_MACOS
+        return tr("Preferences (application menu)"); // The system chooses the place and the name of the item
+    #else
+        return tr("Options > Preferences...");
+    #endif
 }
 
 //---------------------------------------------------------------------------

@@ -102,6 +102,7 @@ Q_SIGNALS:
     void                        Package_Show(quint64 Id);
     void                        Log_Show(int Mark);
     void                        Queue_Again(const std::vector<quint64>& Numbers); // gui_summary_item::Number
+    void                        History_Cleared();
 
 private:
     std::vector<gui_summary_item> Items;

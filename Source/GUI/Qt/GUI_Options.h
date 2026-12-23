@@ -76,6 +76,7 @@ public:
     static QStringList          Values_Parts(const gui_option& Option); // Parts of gui_option::Values
     static QString              Values_Pattern(const gui_option& Option); // Regular expression of a text (of the name of a file, without its directory), empty if any text is fine
     static bool                 Value_IsValid(const gui_option& Option, const QString& Value, QString* Why = nullptr); // False for a value the option can not have, Why then gets the reason if there is one to tell
+    static QString              Preferences_Path(); // Item of the menu which opens the preferences, for a message which sends the user to it
     static QString              Where(const QString& Name); // Tab and label of an option in the preferences, for a message which sends the user to it
     static QString              Label(const QString& Name); // Label of an option in the preferences
     static QString              Group_Help(const char* Group); // Text at the top of a tab of the preferences (Group as in gui_option), empty if it has none

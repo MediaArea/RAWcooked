@@ -530,6 +530,7 @@ private:
     gui_summary_item            Summary_Item(const encoding& Encoding, const gui_package& Package); // What does not depend on the results
     void                        Summary_Add(const encoding& Encoding, const gui_package& Package, bool IsCanceled); // Operation which has just ended, with its results in Done and in the package
     void                        History_Add(const gui_summary_item& Item);
+    QString                     History_Empty_Text() const; // Why there is nothing to show
     static QString              Encoding_Options(const encoding& Encoding, const gui_package& Package); // Its arguments without the files nor the license key
 
     typedef QHash<QString, QString> path_cache; // Directories already asked to the system

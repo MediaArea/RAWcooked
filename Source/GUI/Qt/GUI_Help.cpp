@@ -8,6 +8,7 @@
 #include "GUI/Qt/GUI_Help.h"
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
+#include "GUI/Qt/GUI_Options.h"
 #include <QDialogButtonBox>
 #include <QFontMetrics>
 #include <QGuiApplication>
@@ -71,11 +72,15 @@ GUI_Help::GUI_Help(QWidget* Parent)
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - Help"));
 
-    // The key starting the edition of a value, as the keyboards of the platform name it
+    // The keys starting the edition of a value, as the keyboards of the platform name it, and an analysis, as in the menu
     #ifdef Q_OS_MACOS
         const QString EditKey = Key(Qt::Key_Return);
+        const QString AnalyzeKey = Key(QKeySequence(QKeySequence::Refresh));
+        const QString PreferencesNote;
     #else
         const QString EditKey = tr("Enter");
+        const QString AnalyzeKey = Key(Qt::Key_F5);
+        const QString PreferencesNote = tr("; in the application menu on macOS");
     #endif
 
     Central = new QTabWidget(this);
@@ -106,7 +111,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "The save runs in the background: the line of the package in <i>Files</i> shows its progress, with a button for canceling it (the file being written is finished first), "
         "the window stays usable and the other packages can be opened, edited and encoded meanwhile; the package being saved can not be changed, analyzed, encoded or closed. "
         "If a file is used by another program, a question lets you retry when the file is free, ignore this file or abort the save.</p>"
-        "<p><b>Rules</b> about the metadata of DPX files (requirements of the format, FADGI guidelines; they are listed in the tab <i>Rules</i>) are chosen in <i>Options &gt; Preferences... &gt; Rules</i>, "
+        "<p><b>Rules</b> about the metadata of DPX files (requirements of the format, FADGI guidelines; they are listed in the tab <i>Rules</i>) are chosen in <i>%9 &gt; Rules</i>, "
         "or in <i>Options &gt; Temporary preferences (for this session only) &gt; Rules</i>. "
         "In the <i>Metadata</i> view a mark is shown before a field violating an active rule set (its tool tip says the rule and the count of files), "
         "each track has the count of files in violation per rule set, <i>Violations only</i> shows only these fields, and a value violating an active rule set is refused when a field is edited.</p>"
@@ -135,11 +140,11 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "and, with <i>When the queue has finished</i>, quits, puts the computer to sleep or shuts it down at their end. If the window is closed before, what is not finished can be proposed at the next start. "
         "A question is asked before the start if a disk may not have enough free space; the queue is paused if a disk is nearly full, and goes on when there is space again. "
         "When another program is used, a notification of the system says that the queue, the saves of metadata or the analyses have finished, that an operation failed, that the queue is paused or that an answer is needed (it can be disabled in the preferences).</p>"
-        "<p><b>Options</b> of the command line program are in the preferences (<i>Options &gt; Preferences...</i>; in the application menu on macOS), "
+        "<p><b>Options</b> of the command line program are in the preferences (<i>%9</i>%10), "
         "with a field for the options without a control of their own; they are described in the tab <i>Options</i>. "
         "The license key has its own dialog (<i>Options &gt; License...</i>).</p>"
-        ).arg(Key(Qt::CTRL | Qt::Key_D), Key(Qt::CTRL | Qt::Key_O), Key(Qt::Key_F5), EditKey, Key(Qt::CTRL | Qt::Key_S), Key(Qt::CTRL | Qt::Key_E),
-            Key(QKeySequence(QKeySequence::Find)), Key(Qt::CTRL | Qt::Key_W)));
+        ).arg(Key(Qt::CTRL | Qt::Key_D), Key(Qt::CTRL | Qt::Key_O), AnalyzeKey, EditKey, Key(Qt::CTRL | Qt::Key_S), Key(Qt::CTRL | Qt::Key_E),
+            Key(QKeySequence(QKeySequence::Find)), Key(Qt::CTRL | Qt::Key_W), GUI_Options::Preferences_Path().toHtmlEscaped(), PreferencesNote));
     Central->addTab(HowTo, tr("How to"));
     // Lines as long as the ones of the text of the library
     Central->addTab(Text_Create(tr(

@@ -404,6 +404,7 @@ void GUI_Summary::History_Clear()
         Table->clear();
         Total_Set();
         Current_Changed();
+        Q_EMIT History_Cleared();
     }
     Asking = false;
 }

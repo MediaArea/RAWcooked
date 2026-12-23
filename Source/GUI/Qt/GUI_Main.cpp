@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Main.h"
+#include "GUI/Qt/GUI_History.h"
 #include "GUI/Qt/GUI_Job.h"
 #include "GUI/Qt/GUI_Worker.h"
 #include "GUI/Qt/GUI_Main_Files.h"
@@ -1072,10 +1073,14 @@ void GUI_Main::Menu_Update()
     const bool IsTaken = !Concerned.empty() && !CanAnalyze;
     const QString Taken = Concerned.size() == 1 ? tr("The package is in the queue, or it is being saved or analyzed") : tr("The packages are in the queue, or they are being saved or analyzed");
     const QString Hidden = tr("The filter hides all the packages");
+    const bool IsUnknown = !Concerned.empty() && std::all_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return Packages[Pos].Kind == gui_package::Kind_Unknown; });
+    const QString Unknown = Concerned.size() == 1 ? tr("The package is not analyzed: use Actions > Analyze again") : tr("The packages are not analyzed: use Actions > Analyze again");
+    const bool IsRefused = Concerned.size() == 1 && Packages[Concerned.front()].Kind == gui_package::Kind_Uncompressed && !IsEncodable(Packages[Concerned.front()]);
+    const bool IsAllShown = Concerned.size() == Packages.size();
     const bool IsEncodeQueued = Uncompressed.empty() && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return IsEncodable(Packages[Pos]) && IsBusy(Pos); });
     const bool IsQueued = !HasCompressed && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return IsDecodable(Packages[Pos]) && IsBusy(Pos); });
-    const QString NoEncode = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsEncodeQueued ? tr("The package to encode is in the queue, or it is being saved or analyzed") : (List.empty() ? tr("No package to encode") : tr("No package to encode in the selection"));
-    const QString NoMatroska = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsQueued ? tr("The Matroska file is in the queue, or it is being saved or analyzed") : (List.empty() ? (Concerned.size() == Packages.size() ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked is shown")) : tr("No Matroska file created by RAWcooked in the selection"));
+    const QString NoEncode = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsUnknown ? Unknown : IsRefused ? tr("The package can not be encoded: its status in the Files view says why") : IsEncodeQueued ? tr("The package to encode is in the queue, or it is being saved or analyzed") : (List.empty() ? (IsAllShown ? tr("No package to encode") : tr("No package to encode is shown")) : tr("No package to encode in the selection"));
+    const QString NoMatroska = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsUnknown ? Unknown : IsQueued ? tr("The Matroska file is in the queue, or it is being saved or analyzed") : (List.empty() ? (IsAllShown ? tr("No Matroska file created by RAWcooked is open") : tr("No Matroska file created by RAWcooked is shown")) : tr("No Matroska file created by RAWcooked in the selection"));
     Menu_Enable(Menu_Actions_Encode, !Busy && !Uncompressed.empty(), NoEncode);
     Menu_Enable(Menu_Actions_Decode, !Busy && HasCompressed, NoMatroska);
     Menu_Enable(Menu_Actions_Decode_To, !Busy && HasCompressed, NoMatroska);
@@ -1091,8 +1096,12 @@ void GUI_Main::Menu_Update()
     Menu_Enable(Menu_Actions_Queue_Pause, CanQueue, NoQueue);
     Menu_Enable(Menu_Actions_Queue_Cancel, CanQueue, NoQueue);
     for (size_t i = 0; i < Menu_Actions_Queue_After_List.size(); i++)
+    {
         Menu_Actions_Queue_After_List[i]->setChecked(i == (size_t)After);
+        Menu_Enable(Menu_Actions_Queue_After_List[i], !Close_Requested, Running); // It would be forgotten
+    }
     Menu_Enable(Menu_Actions_Summary, !Summary.empty() || !Summary_Last.empty(), tr("No encoding, decoding, check or report has ended"));
+    Menu_Enable(Menu_Actions_History, QFileInfo::exists(GUI_History::FileName()), History_Empty_Text());
 
     // View
     Menu_Enable(Menu_View_Filter, !Packages.empty(), Nothing);
@@ -1100,7 +1109,7 @@ void GUI_Main::Menu_Update()
     // Reports: a file about the files of a package
     const std::vector<size_t> Analyzable = Selection(gui_package::Kind_Uncompressed);
     const bool IsReportQueued = Analyzable.empty() && std::any_of(Concerned.begin(), Concerned.end(), [this](size_t Pos) { return Packages[Pos].Kind == gui_package::Kind_Uncompressed && IsBusy(Pos); });
-    const QString NoReport = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsReportQueued ? tr("The package with files to analyze is in the queue, or it is being saved or analyzed") : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? tr("No package with files to analyze") : tr("No package with files to analyze in the selection")));
+    const QString NoReport = Busy || Packages.empty() ? Nothing : Concerned.empty() ? Hidden : IsTaken ? Taken : IsUnknown ? Unknown : IsReportQueued ? tr("The package with files to analyze is in the queue, or it is being saved or analyzed") : (Analyzable.size() > 1 ? tr("Select one package: a report is about the files of a package") : (List.empty() ? (IsAllShown ? tr("No package with files to analyze") : tr("No package with files to analyze is shown")) : tr("No package with files to analyze in the selection")));
     for (size_t i = 0; i < Menu_Reports_List.size(); i++)
     {
         if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && Uncompressed.empty())
@@ -1108,7 +1117,7 @@ void GUI_Main::Menu_Update()
         else if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && !IsFrameMd5Possible(Packages[Analyzable.front()]))
             Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("The checksums are computed by FFmpeg: not available for DPX files whose offsets to the image data are not the same"));
         else if (i == operation::Report_Rules && Analyzable.size() == 1 && !Options.RuleSets())
-            Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("No rule set is active (Options > Preferences... > Rules)")); // The library would take all of them
+            Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("No rule set is active (%1 > Rules)").arg(GUI_Options::Preferences_Path())); // The library would take all of them
         else
             Menu_Enable(Menu_Reports_List[i], !Busy && Analyzable.size() == 1, NoReport); // For the frame checksums, a package which can not be encoded is above
     }
@@ -2052,9 +2061,9 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     // Messages of the library are the ones of the command line: what to do in this window
     QStringList Hints;
     if (Done->IsEncoderMissing)
-        Hints += tr("FFmpeg can not be run: choose the FFmpeg program in Options > Preferences... > %1, or put FFmpeg in a directory named ffmpeg next to this program.").arg(GUI_Options::Where(QStringLiteral("BinName")));
+        Hints += tr("FFmpeg can not be run: choose the FFmpeg program in %1 > %2, or put FFmpeg in a directory named ffmpeg next to this program.").arg(GUI_Options::Preferences_Path(), GUI_Options::Where(QStringLiteral("BinName")));
     if (Done->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
-        Hints += tr("A file has the maximum size of attachments or more: set a value bigger than the size of this file in Options > Preferences... > %1, then use Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
+        Hints += tr("A file has the maximum size of attachments or more: set a value bigger than the size of this file in %1 > %2, then use Actions > Analyze again.").arg(GUI_Options::Preferences_Path(), GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
     if (Operation.Kind == operation::Encode || Operation.Kind == operation::Command || Operation.Kind == operation::Decode || Operation.Kind == operation::Check)
     {
         // An option typed by the user: only these operations have them
@@ -2067,7 +2076,7 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
                 return std::any_of(Arguments.begin(), Arguments.end(), [&Errors](const QString& Argument) { return Argument.startsWith(QLatin1Char('-')) && (Errors.contains(QLatin1Char(' ') + Argument + QLatin1Char(' ')) || Errors.contains(QLatin1Char(' ') + Argument + QLatin1Char('.'))); });
             };
             const bool IsAfter = Operation.Kind != operation::Decode && Operation.Kind != operation::Check && !HasOption("More") && HasOption("MoreOutputOptions");
-            Hints += tr("An option is not accepted: change it in Options > Preferences... > %1. The tab Options of the help lists the options.").arg(GUI_Options::Where(IsAfter ? QStringLiteral("MoreOutputOptions") : QStringLiteral("More")));
+            Hints += tr("An option is not accepted: change it in %1 > %2. The tab Options of the help lists the options.").arg(GUI_Options::Preferences_Path(), GUI_Options::Where(IsAfter ? QStringLiteral("MoreOutputOptions") : QStringLiteral("More")));
         }
     }
     if (Operation.Kind == operation::Decode)

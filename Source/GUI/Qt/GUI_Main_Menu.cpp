@@ -254,28 +254,32 @@ void GUI_Main::Menu_Create()
     //Menu Actions
     Menu_Actions_Encode = new QAction(Menu_Icon("Action_Encode.svg"), tr("&Encode..."), this);
     Menu_Actions_Encode->setShortcut(QKeySequence(tr("Ctrl+E")));
-    Menu_Actions_Encode->setStatusTip(tr("Encode the selected packages to Matroska files (FFV1, FLAC)"));
+    Menu_Actions_Encode->setStatusTip(tr("Encode the selected packages (all the ones shown if none is selected) to Matroska files (FFV1, FLAC)"));
     connect(Menu_Actions_Encode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Encode);
 
     Menu_Actions_Decode = new QAction(Menu_Icon("Action_Decode.svg"), tr("&Decode"), this);
-    Menu_Actions_Decode->setStatusTip(tr("Restore the original files of the selected packages, next to each Matroska file"));
+    Menu_Actions_Decode->setStatusTip(tr("Restore the original files of the selected packages (all the ones shown if none is selected), next to each Matroska file"));
     connect(Menu_Actions_Decode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode);
 
     Menu_Actions_Decode_To = new QAction(tr("Decode &to..."), this);
-    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files of the selected packages in another directory"));
+    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files of the selected packages (all the ones shown if none is selected) in another directory"));
     connect(Menu_Actions_Decode_To, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode_To);
 
     Menu_Actions_Check = new QAction(Menu_Icon("Action_Check.svg"), tr("&Check"), this);
-    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska files of the selected packages can be decoded to the original files"));
+    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska files of the selected packages (all the ones shown if none is selected) can be decoded to the original files"));
     connect(Menu_Actions_Check, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check);
 
     Menu_Actions_Check_Originals = new QAction(tr("Check against the &original files..."), this);
-    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska files of the selected packages decode to the original files: choose the directory which holds their directory"));
+    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska files of the selected packages (all the ones shown if none is selected) decode to the original files: choose the directory which holds their directory"));
     connect(Menu_Actions_Check_Originals, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check_Originals);
 
     Menu_Actions_Analyze = new QAction(tr("&Analyze again"), this);
-    Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5")));
-    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages (when a package is opened, only the first and the last files of a sequence are read)"));
+    #ifdef Q_OS_MACOS
+        Menu_Actions_Analyze->setShortcut(QKeySequence(QKeySequence::Refresh)); // F5 needs another key there
+    #else
+        Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5"))); // Not the standard key, which is not F5 on all the desktops
+    #endif
+    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages, all the ones shown if none is selected (when a package is opened, only the first and the last files of a sequence are read)"));
     connect(Menu_Actions_Analyze, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Analyze);
 
     Menu_Actions_Command = new QAction(tr("&Show the FFmpeg command..."), this);
@@ -303,6 +307,7 @@ void GUI_Main::Menu_Create()
         { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the queue has finished, with a delay for refusing it. For this time only") },
     };
     Menu_Actions_Queue_After = new QMenu(tr("&When the queue has finished"), this);
+    Menu_Actions_Queue_After->menuAction()->setStatusTip(tr("What is done when all the operations of the queue have ended: nothing, quit, sleep or shut down"));
     QActionGroup* After_Group = new QActionGroup(this);
     for (int i = 0; i < After_Max; i++)
     {
@@ -316,15 +321,16 @@ void GUI_Main::Menu_Create()
         Menu_Actions_Queue_After_List.push_back(Action);
     }
 
-    Menu_Actions_Summary = new QAction(tr("S&ummary of the queue..."), this);
-    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports of the last queue"));
+    Menu_Actions_Summary = new QAction(tr("S&ummary of the queue"), this);
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports which have ended in the queue, or in the last one if it is empty"));
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
 
-    Menu_Actions_History = new QAction(tr("&History..."), this);
+    Menu_Actions_History = new QAction(tr("&History"), this);
     Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of the encodings, decodings, checks, reports and saves of metadata, also the ones of the previous sessions"));
     connect(Menu_Actions_History, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_History);
 
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
+    connect(Menu_Actions, &QMenu::aboutToShow, this, &GUI_Main::Menu_Update); // Another window may have written or cleared the history
     Menu_Actions->addAction(Menu_Actions_Encode);
     Menu_Actions->addAction(Menu_Actions_Decode);
     Menu_Actions->addAction(Menu_Actions_Decode_To);
@@ -414,7 +420,9 @@ void GUI_Main::Menu_Create()
 
     // Options of the preferences which are often changed for a package: here they are for this session only, nothing is saved
     Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this session only)"), this);
+    Menu_Options_Temporary->menuAction()->setStatusTip(tr("Options changed until the program is closed or the preferences are saved"));
     Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
+    Menu_Options_Temporary_Rules->menuAction()->setStatusTip(tr("Rule sets about the metadata, and their exceptions, for this session only"));
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
     const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
     Menu_Options_Temporary_Rules_Exceptions.assign((size_t)RuleExceptions.size(), nullptr);
@@ -1652,4 +1660,11 @@ void GUI_Main::ToolBar_Create()
     #else //__APPLE__
         addToolBar(ToolBar);
     #endif //__APPLE__
+
+    // Its context menu hides it: it can be shown again from the menu
+    QAction* Toggle = ToolBar->toggleViewAction();
+    Toggle->setText(tr("&Tool bar"));
+    Toggle->setStatusTip(tr("Show or hide the tool bar"));
+    Menu_View->addSeparator();
+    Menu_View->addAction(Toggle);
 }
