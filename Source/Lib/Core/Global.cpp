@@ -1176,10 +1176,18 @@ static int Error_Unknown(const char* Option, const string& BinName)
 //---------------------------------------------------------------------------
 int global::Range_Refuse(const char* Reason)
 {
-    if (Range_Option.size() > 1 && Range_Option[1] != '-')
-        return Error_Unknown(Range_Option.c_str(), BinName); // As without a range of files: an FFmpeg option not yet tested
     cerr << "Error: option " << Range_Option << ' ' << Reason << '.' << endl;
     return 1;
+}
+
+//---------------------------------------------------------------------------
+// Input which may be decoded with a range of files: a Matroska file, or a file which can not be read (its parsing reports the error)
+static bool Range_MayBeDecoded(const string& Name)
+{
+    filemap FileMap; // Closed at the end, the file is not held
+    if (FileMap.Open_HeaderMode(Name, 4))
+        return true;
+    return FileMap.Readable_End() >= 4 && !memcmp(FileMap.Data(), "\x1A\x45\xDF\xA3", 4);
 }
 
 //---------------------------------------------------------------------------
@@ -2054,7 +2062,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     }
     if (Edits_Enabled && Range.IsSet()) {
         // Range of files of the image sequence to edit: frame numbers or count of files, the frame rate of the files is not known
-        const auto& Time_Option = Range.Start_Unit == file_range::Unit_Time ? Range.Start_Option : (Range.End_Unit == file_range::Unit_Time || Range.End_Unit == file_range::Unit_Duration) ? Range.End_Option : string();
+        const auto Time_Option = Range.Time_Option();
         if (!Time_Option.empty()) {
             cerr << "Error: option " << Time_Option << " can not be used with --edit, the frame rate of the files is not known, use " << (Time_Option == "-ss" ? "--start" : Time_Option == "-t" ? "--count" : "--end or --count") << " instead." << endl;
             return 1;
@@ -2076,9 +2084,31 @@ int global::ManageCommandLine(const char* argv[], int argc)
     if (BinName.empty())
         BinName = FFmpeg_BinName();
 
-    // Range of files: only for the decoding or the check of a package, or for an edit (inputs are checked before their parsing)
-    if (Range.IsSet() && !Edits_Enabled && ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch]))
-        return Range_Refuse("is only for the decoding or the check of a RAWcooked file");
+    // Range of files: only for the encoding of an image sequence, for the decoding or the check of a package, or for an edit, with one input;
+    // refused before the listing of a directory
+    if (Range.IsSet() && !Inputs.empty()) {
+        if (Inputs.size() > 1)
+            return Range_Refuse("can be used with only one input");
+        if (!Edits_Enabled) {
+            const auto IsDirectory = IsDir(Inputs[0].c_str());
+            if (IsDirectory || !Range_MayBeDecoded(Inputs[0])) {
+                if (!Actions[Action_Encode])
+                    return Range_Refuse("can be used only for the encoding, the decoding, the check or the edit of files");
+                if (!IsDirectory)
+                    return Range_Refuse("can not be used with a file to encode, the input must be the directory of the image sequence");
+                Range_IsForEncoding = true;
+                License.Feature(feature::GeneralOptions);
+            }
+            else if ((!Actions[Action_Decode] && !Actions[Action_Check]) || Actions[Action_Info] || Actions[Action_Conch])
+                return Range_Refuse("is only for the decoding or the check of a RAWcooked file");
+        }
+
+        // Range of files which applies: its invalid value, or its second option for the same side
+        if (!Range_Error.empty()) {
+            cerr << "Error: " << Range_Error << '.' << endl;
+            return 1;
+        }
+    }
 
     // Vulkan is wanted if the video encoder is ffv1_vulkan, so the decoder for checking is auto if no decoder is provided (Vulkan also if it is a CPU implementation)
     if (Actions[Action_VulkanEncoder] && !Decoder_IsProvided)

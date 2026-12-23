@@ -84,9 +84,10 @@ public:
     string                      SequenceReport_FileName;
     string                      ChecksumReport_FileName; // Default name with the local time, as embARC
     vector<size_t>              VulkanDecoders; // Index of the Vulkan device of each vulkan decoder
-    file_range                  Range; // Files of the image sequence which are decoded or edited (--start, --end, --count and the FFmpeg options having the same meaning), the other tracks are not decoded
+    file_range                  Range; // Files of the image sequence which are encoded, decoded or edited (--start, --end, --count and the FFmpeg options having the same meaning), the other tracks are not decoded
+    bool                        Range_IsForEncoding = false; // Range is for the encoding of the input, not for the check of the output after it
     string                      Range_Option; // First option of the range on the command line (own name or FFmpeg name), for the messages
-    string                      Range_Error; // First invalid value or second option for the same side of the range, shown only where a range of files applies (else the FFmpeg options are refused as without a range)
+    string                      Range_Error; // First invalid value or second option for the same side of the range, shown only where a range of files applies
 
     // Options not from the command line
     bool                        AnalyzeOnly = false; // Inputs are analyzed as for an encoding but nothing of the encoding is written or run (no reversibility data, no encoder, no check), and the choices needed for a real encoding are not requested. Other actions of the command line (decoding of a compressed input, edits, log file) are not changed: an analysis is requested with --info --encode
