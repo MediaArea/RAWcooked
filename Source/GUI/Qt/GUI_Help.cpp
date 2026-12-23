@@ -45,6 +45,15 @@ static const QString& Edits_Text()
 }
 
 //---------------------------------------------------------------------------
+static const QString& Rules_Text()
+{
+    static QString Text;
+    if (Text.isEmpty())
+        Text = GUI_Job::Help_Rules();
+    return Text;
+}
+
+//---------------------------------------------------------------------------
 // Shortcut as the menus of this platform show it
 static QString Key(const QKeySequence& Sequence)
 {
@@ -81,9 +90,10 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<p>A <b>track</b> is a sequence of image files, shown as one line (template of the file names, first and last numbers), or a single file (audio, video, or an image alone). "
         "The other files of the package are attachments.</p>"
         "<p>The <b>views</b> (menu <i>View</i> or tool bar): <i>Files</i> lists the packages with their tracks, their attachments and the status of the last operation; "
-        "<i>Metadata</i> shows the fields of each track (a double click on a track in <i>Files</i> goes to it); <i>Log</i> keeps the commands and the messages of all the operations. "
-        "A click on the header of a column of <i>Files</i> sorts the packages (again: the other order, then the order of their opening). With several packages, the filter over the list shows only some of them: "
-        "an action without selection is then for the packages which are shown (<i>Save modified metadata</i> and <i>Close all</i> are always for all of them).</p>"
+        "<i>Metadata</i> shows the fields of each track (a double click on a track in <i>Files</i>, or %4, goes to it); <i>Log</i> keeps the commands and the messages of all the operations. "
+        "A click on the header of a column of <i>Files</i> sorts the packages (again: the other order, then the order of their opening). With several packages, the filter over the list (<i>View &gt; Filter</i>, %7) shows only some of them: "
+        "an action without selection is then for the packages which are shown (<i>Save modified metadata</i> and <i>Close all</i> are always for all of them). "
+        "<i>File &gt; Close</i> (%8) or the Delete key closes the selected packages: their files are not changed.</p>"
         "<p style=\"margin-bottom:4px;\"><b>Metadata</b> is shown once for all the files of a track. A field shows:</p>"
         "<ul style=\"margin-top:0px;\">"
         "<li>its value, if it is the same in all the files;</li>"
@@ -96,7 +106,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "The save runs in the background: the line of the package in <i>Files</i> shows its progress, with a button for canceling it (the file being written is finished first), "
         "the window stays usable and the other packages can be opened, edited and encoded meanwhile; the package being saved can not be changed, analyzed, encoded or closed. "
         "If a file is used by another program, a question lets you retry when the file is free, ignore this file or abort the save.</p>"
-        "<p><b>Rules</b> about the metadata of DPX files (requirements of the format, FADGI guidelines) are chosen in <i>Options &gt; Preferences... &gt; Rules</i>, "
+        "<p><b>Rules</b> about the metadata of DPX files (requirements of the format, FADGI guidelines; they are listed in the tab <i>Rules</i>) are chosen in <i>Options &gt; Preferences... &gt; Rules</i>, "
         "or in <i>Options &gt; Temporary preferences (for this session only) &gt; Rules</i>. "
         "In the <i>Metadata</i> view a mark is shown before a field violating an active rule set (its tool tip says the rule and the count of files), "
         "each track has the count of files in violation per rule set, <i>Violations only</i> shows only these fields, and a value violating an active rule set is refused when a field is edited.</p>"
@@ -119,7 +129,7 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<p><b>Decode</b>: <i>Actions &gt; Decode</i> restores the original files, with their times and their permissions, next to the Matroska file, <i>Actions &gt; Decode to...</i> in another directory. "
         "<i>Actions &gt; Check</i> checks that the Matroska file can be decoded to the original files: the decoded files are compared with the hashes of the original files if the Matroska file has them, else only the decoding is checked. "
         "<i>Actions &gt; Check against the original files...</i> compares the decoded files with the original files, in the directory which is chosen.</p>"
-        "<p><b>Queue</b>: the encodings, the decodings, the checks and the reports run in the background, several at the same time if the preferences allow it: the line of the package in <i>Files</i> shows what is being done and the progress of the whole operation, with buttons for pausing and canceling, and for changing the order of the waiting ones. Each one keeps the preferences as they were when it was put in the queue. "
+        "<p><b>Queue</b>: the encodings, the decodings, the checks and the reports run in the background: the encodings, the decodings and the checks one after the other, or several at the same time if the preferences allow it, the reports one at a time beside them. The line of the package in <i>Files</i> shows what is being done and the progress of the whole operation, with buttons for pausing and canceling, and for changing the order of the waiting ones. Each one keeps the preferences as they were when it was put in the queue. "
         "The progress of all of them is in the status bar and in the title of the window; the menu <i>Actions</i> pauses or cancels all of them, shows their summary (results, sizes, durations) and the history of all the operations, also the ones of the previous sessions, "
         "the failed and canceled ones can be put again in the queue from the summary, "
         "and, with <i>When the queue has finished</i>, quits, puts the computer to sleep or shuts it down at their end. If the window is closed before, what is not finished can be proposed at the next start. "
@@ -128,10 +138,16 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "<p><b>Options</b> of the command line program are in the preferences (<i>Options &gt; Preferences...</i>; in the application menu on macOS), "
         "with a field for the options without a control of their own; they are described in the tab <i>Options</i>. "
         "The license key has its own dialog (<i>Options &gt; License...</i>).</p>"
-        ).arg(Key(Qt::CTRL | Qt::Key_D), Key(Qt::CTRL | Qt::Key_O), Key(Qt::Key_F5), EditKey, Key(Qt::CTRL | Qt::Key_S), Key(Qt::CTRL | Qt::Key_E)));
+        ).arg(Key(Qt::CTRL | Qt::Key_D), Key(Qt::CTRL | Qt::Key_O), Key(Qt::Key_F5), EditKey, Key(Qt::CTRL | Qt::Key_S), Key(Qt::CTRL | Qt::Key_E),
+            Key(QKeySequence(QKeySequence::Find)), Key(Qt::CTRL | Qt::Key_W)));
     Central->addTab(HowTo, tr("How to"));
-    Central->addTab(Text_Create(Options_Text()), tr("Options"));
+    // Lines as long as the ones of the text of the library
+    Central->addTab(Text_Create(tr(
+        "This is the help of the command line program. In the preferences, the label of a\n"
+        "control has the name of its option; the actions and the reports of the menus give\n"
+        "the options they need themselves (e.g. --check, --edit, --rules-report).") + QStringLiteral("\n\n") + Options_Text()), tr("Options"));
     Central->addTab(Text_Create(Edits_Text()), tr("Metadata fields"));
+    Central->addTab(Text_Create(Rules_Text()), tr("Rules"));
 
     QDialogButtonBox* Buttons = new QDialogButtonBox(this);
     Close = Buttons->addButton(tr("&Close"), QDialogButtonBox::RejectRole);

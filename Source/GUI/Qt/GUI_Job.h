@@ -129,6 +129,7 @@ public:
     static QString              Library_Version();
     static QString              Help_Options();         // Help of the command line options, as rawcooked --help
     static QString              Help_Edits();           // List of the fields which can be edited, as rawcooked --help-edit
+    static QString              Help_Rules();           // Rules of the rule sets, as rawcooked --help-rules
 
     // Rule sets about the metadata, in the order of the library; several of them are a bit per rule set (1 << position)
     static int                  RuleSets_Count();

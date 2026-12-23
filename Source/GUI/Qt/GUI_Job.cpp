@@ -2067,6 +2067,12 @@ QString GUI_Job::Help_Edits()
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Job::Help_Rules()
+{
+    return Console_Capture([] { ::Help_Rules(); });
+}
+
+//---------------------------------------------------------------------------
 int GUI_Job::RuleSets_Count()
 {
     return RuleSet_Max;
