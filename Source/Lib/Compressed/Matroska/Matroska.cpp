@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <thread>
 #include <vector>
 extern "C"
@@ -2272,20 +2273,20 @@ void matroska::Segment_Tracks_TrackEntry_Video_PixelHeight()
 // Utils
 //***************************************************************************
 
-static void ShowByteRate(float ByteRate)
+static void ShowByteRate(ostream& Line, float ByteRate)
 {
     if (ByteRate < 1024)
-        cerr << ByteRate << " B/s";
+        Line << ByteRate << " B/s";
     else if (ByteRate < 1024 * 1024)
-        cerr << setprecision(ByteRate > 10 * 1024 ? 1 : 0) << ByteRate / 1024 << " KiB/s";
+        Line << setprecision(ByteRate > 10 * 1024 ? 1 : 0) << ByteRate / 1024 << " KiB/s";
     else if (ByteRate < 1024 * 1024 * 1024)
-        cerr << setprecision(ByteRate < 10LL * 1024 * 1024 ? 1 : 0) << ByteRate / 1024 / 1024 << " MiB/s";
+        Line << setprecision(ByteRate < 10LL * 1024 * 1024 ? 1 : 0) << ByteRate / 1024 / 1024 << " MiB/s";
     else
-        cerr << setprecision(ByteRate < 10LL * 1024 * 1024 * 1024 ? 1 : 0) << ByteRate / 1024 / 1024 / 1024 << " GiB/s";
+        Line << setprecision(ByteRate < 10LL * 1024 * 1024 * 1024 ? 1 : 0) << ByteRate / 1024 / 1024 / 1024 << " GiB/s";
 }
-static void ShowRealTime(float RealTime)
+static void ShowRealTime(ostream& Line, float RealTime)
 {
-    cerr << setprecision(RealTime < 0.1 ? 3 : 2) << RealTime << "x realtime";
+    Line << setprecision(RealTime < 0.1 ? 3 : 2) << RealTime << "x realtime";
 }
 
 //---------------------------------------------------------------------------
@@ -2296,7 +2297,8 @@ void matroska::ProgressIndicator_Show()
     size_t ProgressIndicator_Value = (size_t)-1;
     size_t ProgressIndicator_Frequency = 100;
     streamsize Precision = 0;
-    cerr.setf(ios::fixed, ios::floatfield);
+    ostringstream Line; // Format flags of cerr are shared with other threads, e.g. another progress indicator
+    Line.setf(ios::fixed, ios::floatfield);
     
     // Configure benches
     using namespace chrono;
@@ -2350,18 +2352,18 @@ void matroska::ProgressIndicator_Show()
                 Timestamp_Previous = Timestamp;
             }
             Timestamp /= 1000;
-            cerr << '\r';
-            cerr << "Time=" << (Timestamp / 36000) % 6 << (Timestamp / 3600) % 10 << ':' << (Timestamp / 600) % 6 << (Timestamp / 60) % 10 << ':' << (Timestamp / 10) % 6 << Timestamp % 10;
-            cerr << " (" << setprecision(Precision) << ((float)ProgressIndicator_New) * 100 / ProgressIndicator_Frequency << "%)";
+            Line << '\r';
+            Line << "Time=" << (Timestamp / 36000) % 6 << (Timestamp / 3600) % 10 << ':' << (Timestamp / 600) % 6 << (Timestamp / 60) % 10 << ':' << (Timestamp / 10) % 6 << Timestamp % 10;
+            Line << " (" << setprecision(Precision) << ((float)ProgressIndicator_New) * 100 / ProgressIndicator_Frequency << "%)";
             if (ByteRate)
             {
-                cerr << ", ";
-                ShowByteRate(ByteRate);
+                Line << ", ";
+                ShowByteRate(Line, ByteRate);
             }
             if (RealTime)
             {
-                cerr << ", ";
-                ShowRealTime(RealTime);
+                Line << ", ";
+                ShowRealTime(Line, RealTime);
             }
             if (ProgressIndicator_Shares)
             {
@@ -2370,9 +2372,11 @@ void matroska::ProgressIndicator_Show()
                     Frames[i] = DecodersStats.Frames[i] - Frames_Init[i];
                 auto Shares = DecodersStats.Shares(Frames);
                 if (!Shares.empty())
-                    cerr << " (" << Shares << ')';
+                    Line << " (" << Shares << ')';
             }
-            cerr << "    "; // Clean up in case there is less content outputted than the previous time
+            Line << "    "; // Clean up in case there is less content outputted than the previous time
+            cerr << Line.str();
+            Line.str(string());
 
             ProgressIndicator_Value = ProgressIndicator_New;
         }
@@ -2391,18 +2395,19 @@ void matroska::ProgressIndicator_Show()
     float ByteRate = Duration ? (float)(ProgressIndicator_Total) * 1000 / Duration : 0; // No rate if the duration is too short for being measured
     uint64_t Timestamp = ProgressIndicator_Timestamp.load(std::memory_order_relaxed);
     float RealTime = Duration ? (float)(Timestamp) / Duration : 0;
-    cerr << '\r';
+    Line << '\r';
     if (ByteRate)
     {
-        ShowByteRate(ByteRate);
+        ShowByteRate(Line, ByteRate);
     }
     if (ByteRate && RealTime)
-        cerr << ", ";
+        Line << ", ";
     if (RealTime)
     {
-        ShowRealTime(RealTime);
+        ShowRealTime(Line, RealTime);
     }
-    cerr << "                              \n"; // Clean up in case there is less content outputted than the previous time
+    Line << "                              \n"; // Clean up in case there is less content outputted than the previous time
+    cerr << Line.str();
 }
 
 //---------------------------------------------------------------------------
