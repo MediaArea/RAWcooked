@@ -143,7 +143,7 @@ Do not show information related to RAWcooked.
 .br
 FFmpeg only shows its warnings and errors.
 .TP
-.B -loglevel \fIvalue\fR | -v \fIvalue\fR
+.B -loglevel \fIvalue\fR | \fB-v \fIvalue
 Set the messages that FFmpeg shows to \fIvalue\fR: \fIwarning\fR (warnings and errors) or \fIerror\fR (errors only).
 .br
 Information related to RAWcooked is not shown, as with --quiet.
@@ -520,6 +520,8 @@ The default value is \fI1\fR. Ensure you leave the setting at \fI1\fR for archiv
 The video encoding format \fIffv1\fR can have Version set to \fIvalue\fR: \fI0\fR, \fI1\fR, \fI3\fR.
 .br
 The default value is \fI3\fR, or \fI1\fR if -slices is \fI1\fR.
+.br
+If the video encoder is ffv1_vulkan, the default value is the FFmpeg default value.
 .TP
 .B -slicecrc \fIvalue
 If video encoding format is \fIffv1\fR, you can set the CRC checksum to \fIvalue\fR: \fI0\fR (CRC checksums off), \fI1\fR (CRC checksum on).

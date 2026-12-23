@@ -684,6 +684,8 @@ ReturnValue Help(const char* /*Name*/)
         "              The video encoding format ffv1 can have Version set to value: 0,\n"
         "              1, 3.\n"
         "              The default value is 3, or 1 if -slices is 1.\n"
+        "              If the video encoder is ffv1_vulkan, the default value is the\n"
+        "              FFmpeg default value.\n"
         "\n"
         "       -slicecrc value\n"
         "              If video encoding format is ffv1, you can set the CRC checksum\n"
