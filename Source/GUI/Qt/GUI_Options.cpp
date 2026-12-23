@@ -93,7 +93,7 @@ static const gui_option Options_List[] =
         "Decoder", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "FFV1 decoder (--decoder)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "FFV1 decoder used by a decoding, a check and the check after an encoding: internal (RAWcooked decoder), ffmpeg (FFmpeg libavcodec decoder), "
-        "vulkan (FFmpeg libavcodec decoder with Vulkan hardware decoding on the default Vulkan device, vulkanN on the Vulkan device N), "
+        "vulkan (FFmpeg libavcodec decoder with Vulkan hardware decoding on the default Vulkan device, vulkanN on the Vulkan device N, e.g. vulkan1 on the second device), "
         "a combination of them with + (decoders in parallel, each frame is decoded by the first available decoder; "
         "a device twice, e.g. internal+vulkan+vulkan, is faster with big GPUs), "
         "or auto (internal and vulkan on each discrete GPU, else on the first GPU, if FFmpeg libraries and a Vulkan GPU are available, else internal). "
@@ -119,7 +119,7 @@ static const gui_option Options_List[] =
     {
         "Threads", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Threads (-threads)"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "Count of threads of the FFmpeg encoder and of the decoding. "
+        "Count of threads for FFmpeg encoding and decoding. "
         "By default FFmpeg decides for the encoding and the decoding uses all the threads of the processor."),
         gui_option::Type_Number,
         "-threads %1",
@@ -129,7 +129,7 @@ static const gui_option Options_List[] =
         "IoThreads", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Threads reading files (--io-threads)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "Count of threads which read the files. "
-        "By default it comes from the count of threads of the processor."),
+        "By default twice the count of threads of the processor (4 times for a save of metadata)."),
         gui_option::Type_Number,
         "--io-threads %1",
         "", A | M | E | D | C, Empty_Default,
@@ -157,8 +157,8 @@ static const gui_option Options_List[] =
     {
         "History", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "History of the operations"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the settings. "
-        "Actions > History... shows them."),
+        "The date, the options, the result and the sizes of each encoding, decoding, check, report and save of metadata are kept in a file next to the one of the preferences. "
+        "Actions > History shows them."),
         gui_option::Type_Bool,
         "|",
         "1", 0, nullptr, // Not an option of the library
@@ -185,6 +185,7 @@ static const gui_option Options_List[] =
         "LogName", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Log file (--log-name)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "File written by RAWcooked at the end of an encoding, a decoding or a check, with the versions, the options and the messages of the operation. "
+        "With Less information or an FFmpeg log level, the versions, the options and the tracks are not in it. "
         "The same file is used by all the operations: each one replaces it. "
         "If the questions are answered Always no, a log file which exists is not replaced and the operation ends with an error."),
         gui_option::Type_FileSave,
@@ -269,7 +270,7 @@ static const gui_option Options_List[] =
         "Hash", Group_Checks, QT_TRANSLATE_NOOP("GUI_Options", "Compute the hashes of the files (--hash)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "During an encoding the hashes of the files of the package are computed and stored in the Matroska file, and the full check uses them. "
-        "During a decoding or a check of a Matroska file which has such hashes, the decoded files are compared with them: "
+        "A decoding or a check of a Matroska file which has such hashes always compares the decoded files with them, with or without this option: "
         "the reversibility is checked without the original files."),
         gui_option::Type_Bool,
         "--hash|",
@@ -292,8 +293,8 @@ static const gui_option Options_List[] =
     {
         "Info", Group_Checks, QT_TRANSLATE_NOOP("GUI_Options", "Show more information about a Matroska file (--info)"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "A decoding, a check and the check after an encoding also say in the Log view which version of RAWcooked made the Matroska file "
-        "and whether it has hashes of the original files."),
+        "A decoding, a check and the check after an encoding also say in the Log view which version of RAWcooked made the Matroska file, "
+        "whether it has hashes of the original files and the names of the files that a decoding writes."),
         gui_option::Type_Bool,
         "--info|",
         "0", E | D | C, nullptr,
@@ -364,13 +365,14 @@ static const gui_option Options_List[] =
         "VideoCodec", Group_Encoding, QT_TRANSLATE_NOOP("GUI_Options", "Video format (-c:v)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "Format of the video in the Matroska file: FFV1, made by the FFV1 encoder of FFmpeg (the default one) "
-        "or by its Vulkan encoder (hardware acceleration) on the default Vulkan device or on the Vulkan device of the given index."),
+        "or by its Vulkan encoder (hardware acceleration) on the first Vulkan device or on another one. "
+        "With the Vulkan encoder, RAWcooked does not set the FFV1 options below which keep their default value: FFmpeg decides them."),
         gui_option::Type_Choice,
         QT_TRANSLATE_NOOP("GUI_Options", "Default (FFV1)") "=|"
         QT_TRANSLATE_NOOP("GUI_Options", "FFV1 (-c:v ffv1)") "=-c:v ffv1|"
         QT_TRANSLATE_NOOP("GUI_Options", "FFV1 with the Vulkan encoder (-c:v ffv1_vulkan)") "=-c:v ffv1_vulkan|"
-        QT_TRANSLATE_NOOP("GUI_Options", "FFV1 with the Vulkan encoder on device 1 (-c:v ffv1_vulkan:1)") "=-c:v ffv1_vulkan:1|"
-        QT_TRANSLATE_NOOP("GUI_Options", "FFV1 with the Vulkan encoder on device 2 (-c:v ffv1_vulkan:2)") "=-c:v ffv1_vulkan:2",
+        QT_TRANSLATE_NOOP("GUI_Options", "FFV1 with the Vulkan encoder on the second device (-c:v ffv1_vulkan:1)") "=-c:v ffv1_vulkan:1|"
+        QT_TRANSLATE_NOOP("GUI_Options", "FFV1 with the Vulkan encoder on the third device (-c:v ffv1_vulkan:2)") "=-c:v ffv1_vulkan:2",
         "", A | E, nullptr,
     },
     {
@@ -465,8 +467,10 @@ static const gui_option Options_List[] =
         // Not an option of the library: the caller builds the command line of the encoding with it
         "MoreOutputOptions", Group_Encoding, QT_TRANSLATE_NOOP("GUI_Options", "FFmpeg options after the output file"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "Arguments given as they are to FFmpeg after the name of the Matroska file, e.g. for another output of FFmpeg. "
+        "Arguments given to FFmpeg after the name of the Matroska file, e.g. for another output of FFmpeg. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
+        "Some of them are not given to FFmpeg, RAWcooked uses them itself: its own options, "
+        "e.g. -r (reversibility data file), -s (maximum size of attachments), -y and -n (existing files), and -ss, -to, -t, -frames:v (range of files). "
         "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,
         "",
@@ -538,7 +542,8 @@ static const gui_option Options_List[] =
         "Io", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Reading method of Matroska files (--io)"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "How a Matroska file is read when it is opened, decoded or checked, also by the check after an encoding. "
-        "The default method is mmap (the file is mapped in memory)."),
+        "The default method is mmap (the file is mapped in memory). "
+        "Another method may be faster when reading is slow on some drives or network shares."),
         gui_option::Type_Choice,
         QT_TRANSLATE_NOOP("GUI_Options", "Default (mmap)") "=|"
         "mmap=--io mmap|fstream=--io fstream|fopen=--io fopen|open=--io open" IO_CREATEFILE,
@@ -570,7 +575,7 @@ static const gui_option Options_List[] =
         "More", Group_Advanced, QT_TRANSLATE_NOOP("GUI_Options", "Other command line options"),
         QT_TRANSLATE_NOOP("GUI_Options",
         "Other options of the command line of rawcooked (the tab Options of the help lists them), added as they are after the options of the preferences of an encoding, a decoding or a check: they have the priority. "
-        "The analyses, the reports and the saves of metadata do not get them. "
+        "The analyses, the reports and the saves of metadata do not get them, except the report of the frame checksums, which uses --bin-name and --framemd5-an. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
         "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,
@@ -682,6 +687,7 @@ struct options_requests
     bool                        FrameMd5_IsSet = false;
     QString                     FrameMd5_FileName;
     QString                     Log_FileName;
+    QString                     Program_FileName;
 
     explicit options_requests(const QStringList& Arguments)
     {
@@ -718,6 +724,8 @@ struct options_requests
                 CheckPadding_IsSet = false;
             else if (Argument == QLatin1String("--framemd5") || Argument == QLatin1String("--framemd5-an"))
                 FrameMd5_IsSet = true;
+            else if (Argument == QLatin1String("--no-framemd5"))
+                FrameMd5_IsSet = false;
             else if (Argument == QLatin1String("--framemd5-name") && HasValue)
             {
                 FrameMd5_IsSet = true;
@@ -725,6 +733,14 @@ struct options_requests
             }
             else if (Argument == QLatin1String("--log-name") && HasValue)
                 Log_FileName = Arguments[++i];
+            else if ((Argument == QLatin1String("--bin-name") || Argument == QLatin1String("-b")) && HasValue)
+            {
+                // Same option for the libavcodec library, known by its name
+                const QString& FileName = Arguments[++i];
+                static const QRegularExpression Library(QRegularExpression::anchoredPattern(QStringLiteral(LIBRARY_NAME)));
+                if (!Library.match(QDir::fromNativeSeparators(FileName).section(QLatin1Char('/'), -1)).hasMatch())
+                    Program_FileName = FileName;
+            }
         }
     }
 };
@@ -845,6 +861,16 @@ bool GUI_Options::Value_IsValid(const gui_option& Option, const QString& Value, 
             return QRegularExpression(QRegularExpression::anchoredPattern(Pattern)).match(Text).hasMatch();
         }
     }
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Preferences_Path()
+{
+    #ifdef Q_OS_MACOS
+        return tr("Preferences (application menu)"); // The system chooses the place and the name of the item
+    #else
+        return tr("Options > Preferences...");
+    #endif
 }
 
 //---------------------------------------------------------------------------
@@ -1176,9 +1202,15 @@ QString GUI_Options::FrameMd5_FileName(const QStringList& Arguments)
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Options::Log_FileName() const
+QString GUI_Options::Program_FileName() const
 {
-    return options_requests(Arguments(Operation_Encode)).Log_FileName;
+    return options_requests(Arguments(Operation_Encode)).Program_FileName;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Log_FileName(const QStringList& Arguments)
+{
+    return options_requests(Arguments).Log_FileName;
 }
 
 //***************************************************************************
@@ -1195,6 +1227,18 @@ QString GUI_Options::Directory_Get() const
 void GUI_Options::Directory_Set(const QString& Directory)
 {
     options_settings().setValue(QStringLiteral("Interface/Directory"), Directory);
+}
+
+//---------------------------------------------------------------------------
+QVariant GUI_Options::Interface_Get(const QString& Name)
+{
+    return options_settings().value(QStringLiteral("Interface/") + Name);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Options::Interface_Set(const QString& Name, const QVariant& Value)
+{
+    options_settings().setValue(QStringLiteral("Interface/") + Name, Value);
 }
 
 //---------------------------------------------------------------------------

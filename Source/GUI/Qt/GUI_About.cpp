@@ -33,14 +33,13 @@ GUI_About::GUI_About(QWidget* Parent)
     #else
         resize(840, 540);
     #endif
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - About"));
     setModal(true);
 
     // Left: the texts to choose from, and the logo
     QVBoxLayout* L00 = new QVBoxLayout();
     Button_Description = new QPushButton(tr("&Description"), this);
-    Button_AuthorLicense = new QPushButton(tr("&Author and License"), this);
+    Button_AuthorLicense = new QPushButton(tr("&Author and license"), this);
     Button_Contact = new QPushButton(tr("Co&ntact"), this);
     L00->addWidget(Button_Description);
     L00->addWidget(Button_AuthorLicense);

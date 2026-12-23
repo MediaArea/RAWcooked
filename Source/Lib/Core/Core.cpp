@@ -332,6 +332,7 @@ struct track_analysis
     metadata*                   Metadata = nullptr; // Summary of the metadata of the files
     metadata_rules*             Rules = nullptr; // Violations of the rules about the metadata
     reports*                    Reports = nullptr; // Reports about the files
+    atomic<bool>*               NeedsCheck = nullptr; // Set if a file is refused by an encoding without the check of reversibility
 };
 
 //---------------------------------------------------------------------------
@@ -339,13 +340,17 @@ struct track_analysis
 // FileName and FileSize: name and size on disk of the file, for the rules about them; FileMap: content of the file, for the reports needing it
 static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed& Parser, uint64_t Index, const string& FileName, filemap& FileMap)
 {
+    if (Analysis.NeedsCheck && Parser.ParserCode == Parser_DPX && ((dpx&)Parser).OffsetToData_IsIncoherent)
+        *Analysis.NeedsCheck = true;
+
     const uint64_t FileSize = FileMap.Size();
     if (!Analysis.Metadata && !Analysis.Rules && !Analysis.Reports)
         return; // Not requested
 
     vector<string> Values;
     vector<bool> Missing;
-    Parser.GetMetadata(Values, &Missing);
+    vector<bool> Described;
+    Parser.GetMetadata(Values, &Missing, &Described);
     vector<uint16_t> Violations;
     if (Analysis.Rules)
     {
@@ -377,7 +382,7 @@ static void Analysis_Add(const track_analysis& Analysis, input_base_uncompressed
         Analysis.Reports->Add(Index, FileName, FileSize, Values, Missing, Violations, Data, Data_Size);
     }
     if (Analysis.Metadata)
-        Analysis.Metadata->Add(Index, std::move(Values), Missing);
+        Analysis.Metadata->Add(Index, std::move(Values), Missing, Described);
 }
 
 //---------------------------------------------------------------------------
@@ -482,11 +487,11 @@ struct parse_info
     bool   IsContainer = false;
     bool   Problem = false;
     bool   MayHavePaddingBits = false; // DPX flavor with padding bits
-    bool   NeedsCheck = false; // Content refused by an encoding without the check of reversibility
+    atomic<bool> NeedsCheck{ false }; // Content refused by an encoding without the check of reversibility
     shared_ptr<metadata> Metadata; // Summary of the metadata of the files of the track, if requested
     shared_ptr<metadata_rules> Rules; // Violations of the rules about the metadata by the files of the track, if requested and if the format has rules
     bool Reports_IsStarted = false; // The files of the track are given to the reports
-    track_analysis Analysis() const { track_analysis Value; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); Value.Reports = Reports_IsStarted ? Core.Reports.get() : nullptr; return Value; }
+    track_analysis Analysis() { track_analysis Value; Value.NeedsCheck = &NeedsCheck; Value.Metadata = Metadata.get(); Value.Rules = Rules.get(); Value.Reports = Reports_IsStarted ? Core.Reports.get() : nullptr; return Value; }
 
     // Core and its parts used by ParseFile_Input_Uncompressed()
     core& Core;
@@ -503,7 +508,13 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
     // Init
     SingleFile.Actions = Global.Actions;
     if (Global.AnalyzeOnly && SingleFile.ParserCode == Parser_Matroska)
-        SingleFile.Actions.reset(Action_Conch); // Compressed content is only listed, its conformance check would decode it
+    {
+        // Compressed content is only listed, its conformance check and its check (set if another content needs it) would decode it
+        SingleFile.Actions.reset(Action_Conch);
+        SingleFile.Actions.reset(Action_Check);
+    }
+    if (Global.AnalyzeOnly && SingleFile.ParserCode == Parser_DPX)
+        SingleFile.Actions.set(Action_Check); // Content accepted only with the check is listed, see NeedsCheck
     if (OverrideCheckPadding)
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
@@ -933,7 +944,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     Width = SingleFile.FrameWidth;
     Height = SingleFile.FrameHeight;
     MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
-    NeedsCheck = SingleFile.ParserCode == Parser_EXR; // As tested by ParseFile_Input()
+    NeedsCheck = SingleFile.ParserCode == Parser_EXR; // As tested by ParseFile_Input(), other cases are known with the analysis of each file
 
     // License, before the analysis of the other files of a sequence
     if (IsFlavorKnown && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && !Global.IgnoreLicenseKey && !Global.License.IsSupported(SingleFile.ParserCode, (uint8_t)SingleFile.Flavor))
@@ -1620,7 +1631,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         }
         if (!Range_Info.empty() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]) && (!Global.Quiet || Global.Log))
             Info += "\nInfo: " + Range_Info + '.';
-        if (Global.Actions[Action_Check] && !Global.Errors.HasErrors())
+        if (Global.Actions[Action_Check] && !Global.AnalyzeOnly && !Global.Errors.HasErrors())
         {
             if (Result)
                 Result->Checked = Range_Count ? compressed::checked::Range : HasCheckedReversibility ? compressed::checked::Reversibility : compressed::checked::Decoding;
@@ -1628,7 +1639,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                 Info += "\nInfo: " + Checked_Text + ", no issue detected.";
         }
     }
-    if (Global.Actions[Action_Check] && Global.Errors.HasErrors() && !Range_IsRefused)
+    if (Global.Actions[Action_Check] && !Global.AnalyzeOnly && Global.Errors.HasErrors() && !Range_IsRefused)
         Info += "\nInfo: " + Checked_Text + ", issues detected, see below.";
     if (!NotListed.empty() && !Global.Quiet)
     {

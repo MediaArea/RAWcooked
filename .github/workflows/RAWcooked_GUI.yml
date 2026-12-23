@@ -45,6 +45,7 @@ jobs:
             curl -fsSL -o ${Tool##*/}-${{ matrix.arch }}.AppImage https://github.com/${Tool%/*/*}/releases/download/$(echo ${Tool} | cut -d/ -f3)/${Tool##*/}-${{ matrix.arch }}.AppImage
             chmod +x ${Tool##*/}-${{ matrix.arch }}.AppImage
           done
+          install -D -m 644 ../../License.html AppDir/usr/share/doc/rawcooked-gui/License.html
           # Icons of the theme at each size, named as in the desktop file
           Icons=$(for File in ../../Source/Resource/Image/hicolor/*/apps/rawcooked.* ; do printf -- '-i %s ' ${File} ; done)
           ./linuxdeploy-${{ matrix.arch }}.AppImage --appdir AppDir -e rawcooked-gui -d rawcooked-gui.desktop ${Icons} --plugin qt --output appimage
@@ -146,6 +147,7 @@ jobs:
         run: |
           cd Project/Qt/x64
           windeployqt --release --no-translations --no-compiler-runtime RAWcooked-GUI.exe
+          cp ../../../License.html .
           # FFmpeg shared build in the ffmpeg directory next to the executables
           curl -fsSL -o FFmpeg.zip https://mediaarea.net/download/binary/ffmpeg/9.0.1/FFmpeg_Bin_9.0.1_Windows_Shared_x64.zip
           7z x -y -offmpeg FFmpeg.zip > /dev/null

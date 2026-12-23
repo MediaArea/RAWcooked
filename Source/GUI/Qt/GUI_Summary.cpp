@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStringList>
 #include <QTreeWidget>
@@ -167,6 +168,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
         connect(Filter, &QLineEdit::textChanged, this, [this]() { Filter_Set(); });
         Filter->installEventFilter(this);
         Layout->addWidget(Filter);
+        connect(new QShortcut(QKeySequence(QKeySequence::Find), this), &QShortcut::activated, this, [this]() { Filter->setFocus(); Filter->selectAll(); }); // As in the main window
     }
 
     // An operation per line, what is said about the selected one is under them
@@ -204,8 +206,7 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     const auto Button = [this, Buttons](const QString& Text, const QString& ToolTip)
     {
         QPushButton* Result = new QPushButton(Text, this);
-        Result->setToolTip(ToolTip);
-        Result->setAutoDefault(false);
+        Result->setToolTip(GUI_Main_Files::ToolTip_Text(ToolTip));
         Buttons->addWidget(Result);
         return Result;
     };
@@ -225,16 +226,21 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
     Button_Again->setMenu(Again);
     Buttons->addStretch(1);
     if (IsHistory)
-        connect(Button(tr("C&lear the history..."), tr("Remove all the operations from the history")), &QPushButton::clicked, this, &GUI_Summary::History_Clear);
-    connect(Button(tr("Cop&y"), IsHistory ? tr("Copy the lines which are shown, for a spreadsheet") : tr("Copy the summary, for a spreadsheet")), &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(Text()); });
-    connect(Button(tr("&Save as CSV..."), IsHistory ? tr("Save the lines which are shown in a file") : tr("Save the summary in a file")), &QPushButton::clicked, this, &GUI_Summary::Csv_Save);
+    {
+        Button_Clear = Button(tr("C&lear the history..."), tr("Remove all the operations from the history"));
+        connect(Button_Clear, &QPushButton::clicked, this, &GUI_Summary::History_Clear);
+    }
+    Button_Copy = Button(tr("Cop&y"), IsHistory ? tr("Copy the lines which are shown, for a spreadsheet") : tr("Copy the summary, for a spreadsheet"));
+    connect(Button_Copy, &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(Text()); });
+    Button_Csv = Button(tr("&Save as CSV..."), IsHistory ? tr("Save the lines which are shown in a file") : tr("Save the summary in a file"));
+    connect(Button_Csv, &QPushButton::clicked, this, &GUI_Summary::Csv_Save);
     QPushButton* Button_Close = Button(tr("&Close"), QString());
     Button_Close->setDefault(true);
     connect(Button_Close, &QPushButton::clicked, this, &QWidget::close);
     Layout->addLayout(Buttons);
 
     connect(Table, &QTreeWidget::currentItemChanged, this, [this]() { Current_Changed(); });
-    connect(Table, &QTreeWidget::itemDoubleClicked, this, [this]() { if (!IsHistory && Button_Package->isEnabled()) Button_Package->click(); });
+    connect(Table, &QTreeWidget::itemDoubleClicked, this, [this]() { (IsHistory ? Button_Directory : Button_Package)->click(); }); // Nothing if it is disabled
     Table->installEventFilter(this); // Enter on a line, as a double click
 
     // Size: the content, limited by the screen
@@ -270,10 +276,10 @@ GUI_Summary::GUI_Summary(const std::vector<gui_summary_item>& Items_, QWidget* P
 void GUI_Summary::Line_Set(QTreeWidgetItem* Line, const gui_summary_item& Item) const
 {
     Line->setText(Column_Name, Item.Name);
-    Line->setToolTip(Column_Name, QDir::toNativeSeparators(Item.Input));
+    Line->setToolTip(Column_Name, GUI_Main_Files::ToolTip_Text(QDir::toNativeSeparators(Item.Input)));
     Line->setText(Column_Kind, Kind_Text(Item.Kind));
     Line->setText(Column_Result, Result_Text(Item));
-    Line->setToolTip(Column_Result, QStringLiteral("<span>") + Item.Status.toHtmlEscaped() + QStringLiteral("</span>"));
+    Line->setToolTip(Column_Result, GUI_Main_Files::ToolTip_Text(Item.Status));
     if (Item.Original_Size)
         Line->setText(Column_Original, Size_Text(Item.Original_Size));
     if (Item.Encoded_Size)
@@ -302,6 +308,17 @@ void GUI_Summary::Item_Add(const gui_summary_item& Item)
 }
 
 //---------------------------------------------------------------------------
+void GUI_Summary::changeEvent(QEvent* Event)
+{
+    QDialog::changeEvent(Event);
+
+    // The colors of the results are chosen for the background: again for the one of a new theme
+    if (Event->type() == QEvent::PaletteChange && Table)
+        for (int i = 0; i < Table->topLevelItemCount(); i++)
+            Line_Set(Table->topLevelItem(i), Items[(size_t)i]);
+}
+
+//---------------------------------------------------------------------------
 bool GUI_Summary::eventFilter(QObject* Object, QEvent* Event)
 {
     // Escape in the text of the filter: back to all the lines, as in the Files view; without text it closes the window
@@ -319,10 +336,9 @@ bool GUI_Summary::eventFilter(QObject* Object, QEvent* Event)
         return true;
     }
     // Enter on a line: as a double click, as in the Files view; not the default button, which closes the window
-    if (Object == Table && !IsHistory && Event->type() == QEvent::KeyPress && (static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Enter))
+    if (Object == Table && Event->type() == QEvent::KeyPress && (static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Enter))
     {
-        if (Button_Package->isEnabled())
-            Button_Package->click();
+        (IsHistory ? Button_Directory : Button_Package)->click();
         return true;
     }
     return QDialog::eventFilter(Object, Event);
@@ -361,6 +377,10 @@ void GUI_Summary::Total_Set()
         Total->setText(tr("The history is empty"));
     else
         Total->setText(List.empty() ? tr("No operation matches the filter") : Total_Text(List));
+    if (Button_Clear)
+        Button_Clear->setEnabled(!Items.empty());
+    Button_Copy->setEnabled(!List.empty()); // Only the lines which are shown
+    Button_Csv->setEnabled(!List.empty());
 }
 
 //---------------------------------------------------------------------------
@@ -368,7 +388,8 @@ void GUI_Summary::History_Clear()
 {
     if (Items.empty())
         return;
-    QMessageBox Box(QMessageBox::Warning, windowTitle(), tr("Remove all the operations from the history, also the ones which the filter hides?"), QMessageBox::Yes | QMessageBox::Cancel, this);
+    const QString Text = Shown().size() == Items.size() ? tr("Remove all the operations from the history?") : tr("Remove all the operations from the history, also the ones which the filter hides?");
+    QMessageBox Box(QMessageBox::Warning, windowTitle(), Text, QMessageBox::Yes | QMessageBox::Cancel, this);
     Box.setInformativeText(tr("They can not be restored. The files of the packages are not changed."));
     Box.button(QMessageBox::Yes)->setText(tr("&Remove all"));
     Box.setDefaultButton(QMessageBox::Cancel);
@@ -383,6 +404,7 @@ void GUI_Summary::History_Clear()
         Table->clear();
         Total_Set();
         Current_Changed();
+        Q_EMIT History_Cleared();
     }
     Asking = false;
 }

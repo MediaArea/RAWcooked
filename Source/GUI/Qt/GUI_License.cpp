@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_License.h"
 #include "GUI/Qt/GUI_Job.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Main_Output_Log.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QCheckBox>
@@ -92,11 +93,11 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
     connect(Key_Show, &QCheckBox::toggled, this, &GUI_License::OnKey_Show);
     Key_Use = new QPushButton(tr("&Use for this session"));
     Key_Use->setObjectName(QStringLiteral("Key_Use"));
-    Key_Use->setToolTip(tr("The key is used until the program is closed, it is not stored. With an empty field, the stored key is used again."));
+    Key_Use->setToolTip(GUI_Main_Files::ToolTip_Text(tr("The key is used until the program is closed, it is not stored. With an empty field, the stored key is used again.")));
     connect(Key_Use, &QPushButton::clicked, this, &GUI_License::OnKey_Use);
     Key_Store = new QPushButton(tr("&Store"));
     Key_Store->setObjectName(QStringLiteral("Key_Store"));
-    Key_Store->setToolTip(tr("The key is stored in the configuration file of RAWcooked and used from now on."));
+    Key_Store->setToolTip(GUI_Main_Files::ToolTip_Text(tr("The key is stored in the configuration file of RAWcooked and used from now on.")));
     connect(Key_Store, &QPushButton::clicked, this, &GUI_License::OnKey_Store);
     QLabel* Key_Help = new QLabel(tr("A key used for this session is not stored anywhere: it is used until the program is closed. "
                                      "A stored key is in the configuration file of RAWcooked (%1), the same as the command line program uses.").arg(QLatin1String(Config_FileName)));
@@ -119,12 +120,12 @@ GUI_License::GUI_License(GUI_Options* Options_, QWidget* Parent)
     SubLicense_Id = new QSpinBox();
     SubLicense_Id->setObjectName(QStringLiteral("SubLicense_Id"));
     SubLicense_Id->setRange(1, SubLicense_Id_Max);
-    SubLicense_Id->setToolTip(tr("ID of the sub-licensee the key is created for, from 1 to %1.").arg(SubLicense_Id_Max));
+    SubLicense_Id->setToolTip(GUI_Main_Files::ToolTip_Text(tr("ID of the sub-licensee the key is created for, from 1 to %1.").arg(SubLicense_Id_Max)));
     SubLicense_Dur = new QSpinBox();
     SubLicense_Dur->setObjectName(QStringLiteral("SubLicense_Dur"));
     SubLicense_Dur->setRange(0, SubLicense_Dur_Max);
     SubLicense_Dur->setValue(1);
-    SubLicense_Dur->setToolTip(tr("Duration of the sub-license, in months. The end date is the last day of the month."));
+    SubLicense_Dur->setToolTip(GUI_Main_Files::ToolTip_Text(tr("Duration of the sub-license, in months. The end date is the last day of the month.")));
     SubLicense_Create = new QPushButton(tr("C&reate sub-license key"));
     SubLicense_Create->setObjectName(QStringLiteral("SubLicense_Create"));
     connect(SubLicense_Create, &QPushButton::clicked, this, &GUI_License::OnSubLicense_Create);

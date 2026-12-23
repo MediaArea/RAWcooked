@@ -83,6 +83,7 @@ public:
     // Results also known inside Ask_Overwrite and Ask_Question, as they are so far
     bool                        IsEncoderStarted = false; // The program of the encoding was started (not its version request): its output file may exist and be incomplete
     bool                        IsEncoded = false;      // The encoder ended with the exit status 0: its output file is complete (the check after it may still fail or be canceled)
+    bool                        IsCheckFull = false;    // The full check of reversibility follows the encoder (known when the encoder starts), also when the library decides it from the content
     bool                        IsEncoderMissing = false; // The program of the encoder could not be run (not found, not executable)
     // Messages: lines, a message is its first line and the lines indented under it (e.g. file names), in the order they were written;
     // a message written on both streams, or before a question and again at the end, is there once
@@ -106,13 +107,14 @@ public:
     bool                        IsCanceled() const;
     void                        Progress(quint64& Current, quint64& Total, QString& Text) const; // Total is 0 if unknown; Text: progress line of the library or of the encoder, may be empty
     QString                     Log_Take();             // Text written by the library and the encoder since the previous call (whole lines), for the log
-    void                        Encoder_State(bool& IsStarted, bool& IsDone) const; // As IsEncoderStarted and IsEncoded, as they are now
+    void                        Encoder_State(bool& IsStarted, bool& IsDone, bool& IsCheckFull_) const; // As IsEncoderStarted, IsEncoded and IsCheckFull, as they are now
 
     // Command line equivalent to the job, for the log (license keys are hidden)
     QString                     CommandLine() const;
+    static QString              Arguments_Text(const QStringList& Arguments); // Arguments as on a command line, license keys hidden
 
     //-----------------------------------------------------------------------
-    // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run
+    // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run. Without Out and Err, which are in its log
     QByteArray                  Results_Save() const;
     bool                        Results_Load(const QByteArray& Bytes); // False if the bytes are not results
     void                        Results_Failure(const QString& Message, bool Canceled, const QString& Messages = QString()); // A failure without results (e.g. the process ended unexpectedly); Messages: what the library said anyway (text), its errors and warnings are added
@@ -127,6 +129,7 @@ public:
     static QString              Library_Version();
     static QString              Help_Options();         // Help of the command line options, as rawcooked --help
     static QString              Help_Edits();           // List of the fields which can be edited, as rawcooked --help-edit
+    static QString              Help_Rules();           // Rules of the rule sets, as rawcooked --help-rules
 
     // Rule sets about the metadata, in the order of the library; several of them are a bit per rule set (1 << position)
     static int                  RuleSets_Count();

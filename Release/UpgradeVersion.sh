@@ -44,7 +44,6 @@ files_dot=(
     "${release_directory}/../Project/Mac/Info.plist"
     "${release_directory}/../Project/Qt/rawcooked-gui.metainfo.xml"
     "${release_directory}/../Source/CLI/rawcooked.1"
-    "${release_directory}/../Source/GUI/Qt/GUI_Package.h"
     "${release_directory}/../Source/Install/RAWcooked_GUI_Windows_x64.nsi"
     "${release_directory}/../Source/Lib/Compressed/RAWcooked/RAWcooked.cpp"
 )

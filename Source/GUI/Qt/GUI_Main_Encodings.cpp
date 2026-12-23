@@ -90,10 +90,10 @@ void GUI_Main::Workers_Timer()
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-bool GUI_Main::Overwrite_IsLog(const QString& FileName) const
+bool GUI_Main::Overwrite_IsLog(const QString& FileName, const QStringList& Arguments)
 {
-    // The log file of the preferences is replaced by each operation: the user chose it for this
-    const QString Log_FileName = Options.Log_FileName();
+    // The log file of the preferences is replaced by each operation: the user chose it for this. The preferences may have changed since the operation was queued
+    const QString Log_FileName = GUI_Options::Log_FileName(Arguments);
     return !Log_FileName.isEmpty() && Path_Key(FileName, false) == Path_Key(Log_FileName, false);
 }
 
@@ -114,10 +114,10 @@ QMessageBox* GUI_Main::Worker_Overwrite_Box(const QString& About, const QString&
 }
 
 //---------------------------------------------------------------------------
-bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text)
+bool GUI_Main::Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, const QStringList& Arguments, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text)
 {
     ApplyToAll = false;
-    if (Overwrite_IsLog(FileName))
+    if (Overwrite_IsLog(FileName, Arguments))
     {
         Log_Text = tr("File '%1' already exists. Replace it? Replace (log file of the preferences)").arg(FileName);
         return true;
@@ -222,6 +222,9 @@ void GUI_Main::Encoding_Files_Set(encoding& Encoding, const QStringList& Files)
 //---------------------------------------------------------------------------
 void GUI_Main::Encodings_Add(const std::vector<encoding>& List)
 {
+    if (Close_Requested)
+        return; // The window was closed under a question about these operations: nothing would start them
+
     // A new series
     if (Encodings.empty())
     {
@@ -304,8 +307,14 @@ void GUI_Main::Encodings_Start()
         Queue_Clock.start();
     for (encoding& Encoding : Encodings)
     {
-        if (Encoding.Worker || Running[Encoding.IsReport()] >= Max[Encoding.IsReport()] || Encoding_IsBlocked(Encoding))
+        Encoding.IsBlocked = false;
+        if (Encoding.Worker || Running[Encoding.IsReport()] >= Max[Encoding.IsReport()])
             continue;
+        if (Encoding_IsBlocked(Encoding))
+        {
+            Encoding.IsBlocked = true;
+            continue;
+        }
         Encoding_Start(Encoding);
         if (Encoding.Worker)
             Running[Encoding.IsReport()]++;
@@ -319,7 +328,7 @@ void GUI_Main::Encodings_Start()
 
 //---------------------------------------------------------------------------
 // Reversibility data file chosen by the user, empty if it is the default one, whose name is different for each process
-static QString Reversibility_FileName(const QStringList& Arguments)
+QString GUI_Main::Reversibility_FileName(const QStringList& Arguments)
 {
     // What follows --encode is the files and the options of the encoder, which has a -r too
     for (auto i = Arguments.lastIndexOf(QStringLiteral("--encode")) - 2; i >= 0; i--)
@@ -361,8 +370,6 @@ void GUI_Main::Encoding_Start(encoding& Encoding)
     operation& Operation = Encoding.Operation;
     Operation.Package = Pos;
     QStringList Arguments = Encoding.Arguments;
-    if (Encoding.IsReport() && Operation.Output_IsReplaced)
-        QFile::remove(Operation.Output); // If it can not be, the operation asks
     if (Encoding.IsFromFiles())
     {
         // What the run changes in a file which has the name of the output
@@ -417,10 +424,18 @@ void GUI_Main::Encoding_Start(encoding& Encoding)
                     Item.Log += Item.Worker->Log_Take() + Log_Text + QLatin1Char('\n');
             }
     };
-    Worker->Ask_Overwrite = [this, About, Answered](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
+    const QString Replaced = Encoding.IsReport() && Operation.Output_IsReplaced ? Operation.Output : QString(); // The previous report stays until the new one is written
+    Worker->Ask_Overwrite = [this, About, Answered, Arguments, Replaced](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
     {
         QString Log_Text;
-        const bool IsYes = Worker_Ask_Overwrite(About(true), FileName, ExtraText, CanApplyToAll, ApplyToAll, Log_Text);
+        bool IsYes = true;
+        if (!Replaced.isEmpty() && Path_Key(FileName, false) == Path_Key(Replaced, false))
+        {
+            ApplyToAll = false;
+            Log_Text = tr("File '%1' already exists. Replace it? Replace (accepted when the file was chosen)").arg(FileName);
+        }
+        else
+            IsYes = Worker_Ask_Overwrite(About(true), FileName, ExtraText, Arguments, CanApplyToAll, ApplyToAll, Log_Text);
         Answered(IsYes, Log_Text);
         return IsYes;
     };
@@ -479,11 +494,23 @@ void GUI_Main::Encoding_Removed(const encoding& Encoding)
     Item.Result = gui_summary_item::Result_Canceled;
     Item.Status = Operation_Canceled(Encoding.Operation.Kind);
     if (!Encoding.Operation.Part)
-        Item.Start = QDateTime(); // Else a check of several files which waits between 2 files: its first files were checked
+        Item.Start = QDateTime();
+    else
+    {
+        // A check of several files which waits between 2 files: its first files were checked
+        Check_Canceled(Packages[Pos], Encoding.Checks);
+        Item.Status = Packages[Pos].Status;
+        if (!Encoding.ErrorText.isEmpty())
+        {
+            Item.Result = gui_summary_item::Result_Failed;
+            Item.Details = Encoding.ErrorText;
+            Item.Hints = Encoding.Hints;
+        }
+    }
     Summary.push_back(Item);
     if (Item.Start.isValid())
         History_Add(Item);
-    if (Encoding.IsReport())
+    if (Encoding.IsReport() || Encoding.Operation.Part)
         return; // A report does not change what the package shows
     Packages[Pos].Status = Item.Status;
     Packages[Pos].IsError = false;
@@ -536,7 +563,9 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
         {
             // A part of the files may already have the new values. The save goes on while the question is shown
             const size_t Pos = Package_Find(Id);
-            if (Message_Ask(QMessageBox::Question, tr("Cancel the save of the metadata of %1?").arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()), tr("The file being written is finished first, the files already saved keep the new values."),
+            if (Message_Ask(QMessageBox::Question, tr("Cancel the save of the metadata of %1?").arg(Pos < Packages.size() ? Packages[Pos].Name() : QString()),
+                            Save->Operation.Kind == operation::Analyze && Save->IsWritten() ? tr("All the files have the new values, only the analysis which reads them back is canceled.")
+                                                                                            : tr("The file being written is finished first, the files already saved keep the new values."),
                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No,
                             { { QMessageBox::Yes, tr("&Cancel the save") }, { QMessageBox::No, tr("C&ontinue") } }) == QMessageBox::Yes)
                 Save_Cancel(Id); // Nothing if it ended meanwhile
@@ -549,10 +578,11 @@ void GUI_Main::Encoding_Cancel(quint64 Id)
     const operation::kind Kind = Encoding->Operation.Kind;
     if (!Encoding->Worker)
     {
+        const bool IsStarted = Encoding->Operation.Part; // A check which waits between 2 files
         Encoding_Removed(*Encoding);
         Encodings.erase(Encoding);
         if (Pos < Packages.size())
-            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), Operation_Canceled(Kind)));
+            Status_Set(tr("%1: %2").arg(Packages[Pos].Name(), IsStarted ? Packages[Pos].Status : tr("removed from the queue")));
         if (Encodings.empty())
             Queue_End(true);
         Queue_Save();
@@ -605,6 +635,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
 
         View = encoding_view();
         View.IsSave = true;
+        View.Cancel = tr("Cancel the save");
         if (!Save.Worker)
         {
             View.IsQueued = true;
@@ -653,10 +684,20 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
         if (!Encoding.Worker)
         {
             View.IsQueued = true;
+            View.Cancel = tr("Remove from the queue");
             View.CanUp = Queued_Pos > 1;
             View.CanDown = std::any_of(&Encoding + 1, Encodings.data() + Encodings.size(), [IsReport](const encoding& Next) { return !Next.Worker && Next.IsReport() == IsReport; });
-            View.Text = Queue_IsHeld ? tr("Paused (%1 in the queue)").arg(Queued_Pos) : tr("Waiting (%1 in the queue)").arg(Queued_Pos);
+            View.Text = Queue_IsHeld ? tr("Paused (number %1 in the queue)").arg(Queued_Pos) : tr("Waiting (number %1 in the queue)").arg(Queued_Pos);
+            if (Encoding.IsBlocked && !Queue_IsHeld)
+                View.Details = tr("It starts after the end of the operation which uses the same directory or the same reversibility data file");
             return true;
+        }
+        switch (Encoding.Operation.Kind)
+        {
+            case operation::Decode  : View.Cancel = tr("Cancel the decoding"); break;
+            case operation::Check   : View.Cancel = tr("Cancel the check"); break;
+            case operation::Report  : View.Cancel = tr("Cancel the report"); break;
+            default                 : View.Cancel = tr("Cancel the encoding");
         }
         const GUI_Worker* Worker = Encoding.Worker;
         quint64 Current, Total;
@@ -700,6 +741,7 @@ bool GUI_Main::Encoding_View(size_t Package, encoding_view& View) const
             return false; // Any other action comes first
         View = encoding_view();
         View.IsAnalysis = true;
+        View.Cancel = tr("Cancel the analysis");
         if (!Analysis.Worker)
         {
             View.IsQueued = true;
@@ -774,14 +816,14 @@ GUI_Main::save_waiting GUI_Main::Save_Waiting(const save& Save, QString* Text) c
     if (Silent >= Save_Silent_Delay)
     {
         if (Text)
-            *Text = tr("the process of the save of %1 does not answer since %2 seconds").arg(Name).arg(Silent / 1000)
+            *Text = tr("the process of the save of %1 has not answered for %2 seconds").arg(Name, QString::number(Silent / 1000))
                   + (Writing ? tr(", it was writing %1").arg(FileName) : QString());
         return Writing ? Save_Waiting_SilentFile : Save_Waiting_Silent;
     }
     if (Writing)
     {
         if (Text)
-            *Text = Writing == 1 ? tr("waiting for the end of the write of %1").arg(FileName) : (Writing == 2 ? tr("waiting for the end of the write of %1 and of 1 other file").arg(FileName) : tr("waiting for the end of the write of %1 and of %2 other files").arg(FileName).arg(Writing - 1));
+            *Text = Writing == 1 ? tr("waiting for the end of the write of %1").arg(FileName) : (Writing == 2 ? tr("waiting for the end of the write of %1 and of 1 other file").arg(FileName) : tr("waiting for the end of the write of %1 and of %2 other files").arg(FileName, QString::number(Writing - 1)));
         return Save_Waiting_File;
     }
     if (Text)
@@ -808,12 +850,14 @@ void GUI_Main::Save_Stop_Ask(quint64 Id, bool IsAuto)
     FileName = QDir::toNativeSeparators(FileName);
     const size_t Pos = Package_Find(Id);
     const QString Name = Pos < Packages.size() ? Packages[Pos].Name() : QString();
+    const int Left = (Save_Stop_Delay - Save->Canceling * Encodings_Period + 999) / 1000; // Seconds before it can be stopped, if IsEarly
     QString Text, Informative;
     switch (Kind)
     {
         case Save_Waiting_Job:
             Text = tr("The save of the metadata of %1 is canceled but it has not ended yet.").arg(Name);
-            Informative = IsEarly ? tr("No file is being written, it ends as soon as it can. If it does not end, it can be stopped from here in %1 seconds.").arg((Save_Stop_Delay - Save->Canceling * Encodings_Period + 999) / 1000)
+            Informative = IsEarly ? (Left == 1 ? tr("No file is being written, it ends as soon as it can. If it does not end, it can be stopped from here in 1 second.")
+                                               : tr("No file is being written, it ends as soon as it can. If it does not end, it can be stopped from here in %1 seconds.").arg(Left))
                                   : tr("No file is being written. Do you want to stop it now?\nA temporary file may be left in the package: it is shown as such, with what to do.");
             break;
         case Save_Waiting_File:
@@ -821,11 +865,11 @@ void GUI_Main::Save_Stop_Ask(quint64 Id, bool IsAuto)
             Informative = tr("It is %1.\nThe save is not stopped meanwhile: the file would be left incomplete.").arg(FileName);
             break;
         case Save_Waiting_Silent:
-            Text = tr("The process of the save of the metadata of %1 does not answer since %2 seconds.").arg(Name).arg(Save->Silent * Encodings_Period / 1000);
+            Text = tr("The process of the save of the metadata of %1 has not answered for %2 seconds.").arg(Name, QString::number(Save->Silent * Encodings_Period / 1000));
             Informative = tr("No file was being written when it answered for the last time. If it writes a file anyway, stopping it leaves this file incomplete: the previous content of the file is then in a file with the same name and .rawcooked.bak or .rawcooked.orig at the end.\nDo you want to stop it by force?");
             break;
         case Save_Waiting_SilentFile:
-            Text = tr("The process of the save of the metadata of %1 does not answer since %2 seconds.").arg(Name).arg(Save->Silent * Encodings_Period / 1000);
+            Text = tr("The process of the save of the metadata of %1 has not answered for %2 seconds.").arg(Name, QString::number(Save->Silent * Encodings_Period / 1000));
             Informative = tr("It was writing %1 when it answered for the last time.\nIt is not stopped from here: the file would be left incomplete.").arg(FileName);
             break;
     }
@@ -888,10 +932,7 @@ void GUI_Main::Encoding_Finished(GUI_Worker* Worker)
         Operation_Finish(Encoding.Operation);
         Done_Checks = nullptr;
         if (IsCanceled && !Worker->IsCanceled())
-        {
-            Packages[Pos].Status = Operation_Canceled(Kind); // Not the result of the first files
-            Packages[Pos].IsError = false;
-        }
+            Check_Canceled(Packages[Pos], Encoding.Checks); // Only a check has several files. Not the result of the first ones alone
         if (!IsLast)
         {
             // Next file, also if this one has errors
@@ -1107,7 +1148,7 @@ void GUI_Main::Save_Finished(GUI_Worker* Worker)
     if (!Stopped.isEmpty())
     {
         const size_t Stopped_Pos = Package_Find(Saves.front().Id);
-        Text_Show(tr("RAWcooked - Errors"), tr("The save of the metadata of %1 was stopped, with the following message(s) about its files:").arg(Stopped_Pos < Packages.size() ? Packages[Stopped_Pos].Name() : QString()), Stopped, {}, QString(), QString());
+        Text_Show(tr("RAWcooked - Errors"), tr("The save of the metadata of %1 was stopped. What it said about its files:").arg(Stopped_Pos < Packages.size() ? Packages[Stopped_Pos].Name() : QString()), Stopped, {}, QString(), QString());
         if (Saves.empty() || Saves.front().Worker != Worker)
             return;
     }
@@ -1135,8 +1176,8 @@ void GUI_Main::Save_Finished(GUI_Worker* Worker)
         Done_Canceled = Worker->IsCanceled();
         Done_Save = &Save;
         Operation_Finish(Save.Operation);
-        if (Done->ExitCode && Save.Next.size() <= Next_Before)
-            Save.IsFailed = true; // Not an analysis which is done again
+        if (Done->ExitCode && Save.Next.size() <= Next_Before && !(Done_Canceled && Save.Operation.Kind == operation::Analyze))
+            Save.IsFailed = true; // Neither an analysis which is done again nor a canceled one
         else if (Save.Next.size() > Next_Before && Save.Steps_Done)
             Save.Steps_Done--; // The same step, for the progress
         if (Save.Operation.Kind == operation::Edit)
@@ -1183,8 +1224,9 @@ void GUI_Main::Save_End()
             Package.Messages = Save.Warnings.join(QLatin1Char('\n')) + (Package.Messages.isEmpty() ? QString() : QLatin1Char('\n') + Package.Messages);
             Package.HasWarnings = true;
         }
+        const bool IsCanceled = (Save.IsCanceled && !Save.IsWritten()) || (Save.Edits_Canceled && !Save.Edits_Failed); // Else only the analysis was canceled
         QString Result;
-        if (Save.IsFailed || Save.IsCanceled)
+        if (Save.IsFailed || IsCanceled || Package.Kind == gui_package::Kind_Unknown)
             Result = Package.Status;
         else if (Save.Files_InUse)
         {
@@ -1206,7 +1248,7 @@ void GUI_Main::Save_End()
         Item.Kind = gui_summary_item::Kind_Save;
         Item.Name = Package.Name();
         Item.Input = Package.Inputs.value(0);
-        Item.Result = Save.IsCanceled || (Save.Edits_Canceled && !Save.Edits_Failed) ? gui_summary_item::Result_Canceled : (Save.IsFailed ? gui_summary_item::Result_Failed : gui_summary_item::Result_Ok);
+        Item.Result = IsCanceled ? gui_summary_item::Result_Canceled : (Save.IsFailed ? gui_summary_item::Result_Failed : gui_summary_item::Result_Ok);
         Item.Status = Result;
         Item.Details = (Save.Changes + (Save.Error.isEmpty() ? QString() : Save.Error + QLatin1Char('\n')) + Save.Warnings.join(QLatin1Char('\n'))).trimmed();
         Item.Original_Size = Package.FileSize();

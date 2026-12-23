@@ -133,9 +133,17 @@ static bool Template_Match(const QString& Template, const QString& Name)
 
 //---------------------------------------------------------------------------
 // Options of the analysis as one text, for knowing if they change
+// Without the ones about how the files are read: they do not change the result
 static QString Analysis_Options(const GUI_Options& Options)
 {
-    return Options.Arguments(Operation_Analyze).join(QLatin1Char('\n'));
+    QStringList Arguments = Options.Arguments(Operation_Analyze);
+    for (const QString& Name : { QStringLiteral("--io"), QStringLiteral("--io-threads") })
+    {
+        const int Pos = (int)Arguments.indexOf(Name);
+        if (Pos >= 0)
+            Arguments.erase(Arguments.begin() + Pos, Arguments.begin() + qMin(Pos + 2, (int)Arguments.size())); // With its value
+    }
+    return Arguments.join(QLatin1Char('\n'));
 }
 
 //***************************************************************************
@@ -211,7 +219,7 @@ void GUI_Main::Menu_Create()
     Menu_File_Open_Directory->setStatusTip(tr("Open a directory: the whole directory is one package"));
     connect(Menu_File_Open_Directory, &QAction::triggered, this, &GUI_Main::OnMenu_File_Open_Directory);
 
-    Menu_File_Close_Files = new QAction(tr("&Close"), this);
+    Menu_File_Close_Files = new QAction(tr("C&lose"), this); // Not the letter of Check, both are in the context menu of the Files view
     Menu_File_Close_Files->setShortcut(QKeySequence(tr("Ctrl+W")));
     Menu_File_Close_Files->setStatusTip(tr("Close the selected packages"));
     connect(Menu_File_Close_Files, &QAction::triggered, this, &GUI_Main::OnMenu_File_Close_Files);
@@ -246,28 +254,32 @@ void GUI_Main::Menu_Create()
     //Menu Actions
     Menu_Actions_Encode = new QAction(Menu_Icon("Action_Encode.svg"), tr("&Encode..."), this);
     Menu_Actions_Encode->setShortcut(QKeySequence(tr("Ctrl+E")));
-    Menu_Actions_Encode->setStatusTip(tr("Encode the selected packages to Matroska files (FFV1, FLAC)"));
+    Menu_Actions_Encode->setStatusTip(tr("Encode the selected packages (all the ones shown if none is selected) to Matroska files (FFV1, FLAC)"));
     connect(Menu_Actions_Encode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Encode);
 
     Menu_Actions_Decode = new QAction(Menu_Icon("Action_Decode.svg"), tr("&Decode"), this);
-    Menu_Actions_Decode->setStatusTip(tr("Restore the original files of the selected packages, next to each Matroska file"));
+    Menu_Actions_Decode->setStatusTip(tr("Restore the original files of the selected packages (all the ones shown if none is selected), next to each Matroska file"));
     connect(Menu_Actions_Decode, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode);
 
     Menu_Actions_Decode_To = new QAction(tr("Decode &to..."), this);
-    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files of the selected packages in another directory"));
+    Menu_Actions_Decode_To->setStatusTip(tr("Restore the original files of the selected packages (all the ones shown if none is selected) in another directory"));
     connect(Menu_Actions_Decode_To, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Decode_To);
 
     Menu_Actions_Check = new QAction(Menu_Icon("Action_Check.svg"), tr("&Check"), this);
-    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska files of the selected packages can be decoded to the original files"));
+    Menu_Actions_Check->setStatusTip(tr("Check that the Matroska files of the selected packages (all the ones shown if none is selected) can be decoded to the original files"));
     connect(Menu_Actions_Check, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check);
 
     Menu_Actions_Check_Originals = new QAction(tr("Check against the &original files..."), this);
-    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska files of the selected packages decode to the original files: choose the directory which holds their directory"));
+    Menu_Actions_Check_Originals->setStatusTip(tr("Check that the Matroska files of the selected packages (all the ones shown if none is selected) decode to the original files: choose the directory which holds their directory"));
     connect(Menu_Actions_Check_Originals, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Check_Originals);
 
     Menu_Actions_Analyze = new QAction(tr("&Analyze again"), this);
-    Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5")));
-    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages (when a package is opened, only the first and the last files of a sequence are read)"));
+    #ifdef Q_OS_MACOS
+        Menu_Actions_Analyze->setShortcut(QKeySequence(QKeySequence::Refresh)); // F5 needs another key there
+    #else
+        Menu_Actions_Analyze->setShortcut(QKeySequence(tr("F5"))); // Not the standard key, which is not F5 on all the desktops
+    #endif
+    Menu_Actions_Analyze->setStatusTip(tr("Read all the files of the selected packages, all the ones shown if none is selected (when a package is opened, only the first and the last files of a sequence are read)"));
     connect(Menu_Actions_Analyze, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Analyze);
 
     Menu_Actions_Command = new QAction(tr("&Show the FFmpeg command..."), this);
@@ -295,6 +307,7 @@ void GUI_Main::Menu_Create()
         { QT_TR_NOOP("S&hut down"), QT_TR_NOOP("Shut the computer down when the queue has finished, with a delay for refusing it. For this time only") },
     };
     Menu_Actions_Queue_After = new QMenu(tr("&When the queue has finished"), this);
+    Menu_Actions_Queue_After->menuAction()->setStatusTip(tr("What is done when all the operations of the queue have ended: nothing, quit, sleep or shut down"));
     QActionGroup* After_Group = new QActionGroup(this);
     for (int i = 0; i < After_Max; i++)
     {
@@ -308,15 +321,16 @@ void GUI_Main::Menu_Create()
         Menu_Actions_Queue_After_List.push_back(Action);
     }
 
-    Menu_Actions_Summary = new QAction(tr("S&ummary of the queue..."), this);
-    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports of the last queue"));
+    Menu_Actions_Summary = new QAction(tr("S&ummary of the queue"), this);
+    Menu_Actions_Summary->setStatusTip(tr("Results, sizes and durations of the encodings, decodings, checks and reports which have ended in the queue, or in the last one if it is empty"));
     connect(Menu_Actions_Summary, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_Summary);
 
-    Menu_Actions_History = new QAction(tr("&History..."), this);
+    Menu_Actions_History = new QAction(tr("&History"), this);
     Menu_Actions_History->setStatusTip(tr("Date, options, result and sizes of the encodings, decodings, checks, reports and saves of metadata, also the ones of the previous sessions"));
     connect(Menu_Actions_History, &QAction::triggered, this, &GUI_Main::OnMenu_Actions_History);
 
     Menu_Actions = menuBar()->addMenu(tr("&Actions"));
+    connect(Menu_Actions, &QMenu::aboutToShow, this, &GUI_Main::Menu_Update); // Another window may have written or cleared the history
     Menu_Actions->addAction(Menu_Actions_Encode);
     Menu_Actions->addAction(Menu_Actions_Decode);
     Menu_Actions->addAction(Menu_Actions_Decode_To);
@@ -406,7 +420,9 @@ void GUI_Main::Menu_Create()
 
     // Options of the preferences which are often changed for a package: here they are for this session only, nothing is saved
     Menu_Options_Temporary = new QMenu(tr("&Temporary preferences (for this session only)"), this);
+    Menu_Options_Temporary->menuAction()->setStatusTip(tr("Options changed until the program is closed or the preferences are saved"));
     Menu_Options_Temporary_Rules = Menu_Options_Temporary->addMenu(tr("&Rules"));
+    Menu_Options_Temporary_Rules->menuAction()->setStatusTip(tr("Rule sets about the metadata, and their exceptions, for this session only"));
     const QStringList RuleSets = GUI_Options::RuleSets_Names();
     const QStringList RuleExceptions = GUI_Options::RuleExceptions_Names();
     Menu_Options_Temporary_Rules_Exceptions.assign((size_t)RuleExceptions.size(), nullptr);
@@ -444,7 +460,7 @@ void GUI_Main::Menu_Create()
     //Menu Help
     Menu_Help_Help = new QAction(Menu_Icon("Help.svg"), tr("&Help"), this);
     Menu_Help_Help->setShortcut(QKeySequence(QKeySequence::HelpContents)); // F1, Cmd+? on macOS
-    Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields"));
+    Menu_Help_Help->setStatusTip(tr("How to use this program, options, metadata fields, rules"));
     connect(Menu_Help_Help, &QAction::triggered, this, &GUI_Main::OnMenu_Help_Help);
 
     Menu_Help_About = new QAction(Menu_Icon("About.svg"), tr("&About"), this);
@@ -463,9 +479,33 @@ void GUI_Main::Menu_Create()
     Menu_Help->addAction(Menu_Help_Website);
 
     //Status tips of the disabled items
-    QObject* Tips = new menu_tips(this);
+    Menu_Tips = new menu_tips(this);
     for (QMenu* Menu : { Menu_File, Menu_Actions, Menu_Actions_Queue_After, Menu_Reports, Menu_View, Menu_Options, Menu_Options_Temporary_Rules, Menu_Help })
-        Menu->installEventFilter(Tips);
+        Menu->installEventFilter(Menu_Tips);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Menu_Package_Fill(QMenu* Menu)
+{
+    Menu->addAction(Menu_Actions_Encode);
+    Menu->addAction(Menu_Actions_Decode);
+    Menu->addAction(Menu_Actions_Decode_To);
+    Menu->addAction(Menu_Actions_Check);
+    Menu->addAction(Menu_Actions_Check_Originals);
+    Menu->addSeparator();
+    Menu->addAction(Menu_Actions_Analyze);
+    QMenu* Reports = Menu->addMenu(Menu_Reports->title()); // Not the menu of the menu bar, which the system may own
+    for (QAction* Action : Menu_Reports_List)
+        Reports->addAction(Action);
+    connect(Reports->menuAction(), &QAction::hovered, this, [this]()
+    {
+        QStatusTipEvent Tip((QString())); // Not the one of the previous item
+        QCoreApplication::sendEvent(this, &Tip);
+    });
+    Menu->addSeparator();
+    Menu->addAction(Menu_File_Close_Files);
+    Menu->installEventFilter(Menu_Tips);
+    Reports->installEventFilter(Menu_Tips);
 }
 
 //---------------------------------------------------------------------------
@@ -737,7 +777,7 @@ void GUI_Main::OnMenu_Reports(int Report)
     const std::vector<size_t> List = Selection(gui_package::Kind_Uncompressed);
     if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
         return; // A report is about the files of a package
-    if (Report == operation::Report_FrameMd5 && !IsEncodable(Packages[List.front()]))
+    if (Report == operation::Report_FrameMd5 && !IsFrameMd5Possible(Packages[List.front()]))
         return; // FFmpeg computes the checksums: it must be able to read the package
     if (Report == operation::Report_Rules && !Options.RuleSets())
         return; // The library would take all the rule sets
@@ -754,6 +794,7 @@ void GUI_Main::OnMenu_Reports(int Report)
         case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums report by FFmpeg (framemd5)"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
         case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
         case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
+        case operation::Report_Metadata      :
         default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
     }
     if (Filter.isEmpty())
@@ -1425,9 +1466,9 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
         const gui_package& Package = Packages[Operation.Package];
         QTreeWidgetItem* Item = new QTreeWidgetItem(Outputs);
         Item->setText(Column_Package, Package.Name());
-        Item->setToolTip(Column_Package, Package.Inputs.value(0));
+        Item->setToolTip(Column_Package, GUI_Main_Files::ToolTip_Text(Package.Inputs.value(0)));
         Item->setText(Column_Output, Operation.Output);
-        Item->setToolTip(Column_Output, Operation.Output);
+        Item->setToolTip(Column_Output, GUI_Main_Files::ToolTip_Text(Operation.Output));
 
         // A package whose output file can not have the usual name needs the choice of a name
         QString Why, Why_ToolTip;
@@ -1446,7 +1487,7 @@ bool GUI_Main::Encode_Ask(std::vector<operation>& List, bool AlwaysYes, bool Alw
             }
         }
         Item->setText(Column_State, Why);
-        Item->setToolTip(Column_State, Why_ToolTip.isEmpty() ? Why : Why_ToolTip);
+        Item->setToolTip(Column_State, GUI_Main_Files::ToolTip_Text(Why_ToolTip.isEmpty() ? Why : Why_ToolTip));
         Refused.push_back(!Why.isEmpty());
         Exists.push_back(Why.isEmpty() && QFileInfo::exists(Operation.Output));
         if (Exists.back())
@@ -1614,6 +1655,7 @@ bool GUI_Main::Remember(const QString& Option, const QString& Value)
 void GUI_Main::ToolBar_Create()
 {
     ToolBar = new QToolBar(tr("Tool bar"));
+    ToolBar->setObjectName(QStringLiteral("ToolBar")); // Its place is stored with this name
     ToolBar->setIconSize(QSize(32, 32));
 
     ToolBar->addAction(Menu_File_Open_Files);
@@ -1644,4 +1686,11 @@ void GUI_Main::ToolBar_Create()
     #else //__APPLE__
         addToolBar(ToolBar);
     #endif //__APPLE__
+
+    // Its context menu hides it: it can be shown again from the menu
+    QAction* Toggle = ToolBar->toggleViewAction();
+    Toggle->setText(tr("&Tool bar"));
+    Toggle->setStatusTip(tr("Show or hide the tool bar"));
+    Menu_View->addSeparator();
+    Menu_View->addAction(Toggle);
 }

@@ -132,7 +132,7 @@ double GUI_Main::Encoding_Part(const encoding& Encoding) const
     }
 
     // The progress is the one of each phase, the analysis is short and the check is nearly as long as the encoding
-    const double Encoder_Part = GUI_Options::Check_IsFull(Encoding.Arguments) ? 0.6 : 1; // The preferences may be other ones now
+    const double Encoder_Part = Encoding.Worker->IsCheckFull() ? 0.6 : 1; // As told by the run: the library may decide the check from the content
     switch (Encoding_Phase(Encoding))
     {
         case GUI_Job::Phase_Files   : return Part * Files_Part;
@@ -250,6 +250,8 @@ void GUI_Main::Queue_Update()
                 Speed.Working++;
         }
     }
+
+    GUI_System::Awake_Set(Running > Paused);
 
     // Nothing to show when nothing runs or waits
     if (Encodings.empty())
@@ -853,12 +855,12 @@ void GUI_Main::After_Ask()
     }
 
     // Time for refusing it
-    QString Text, Accept;
+    QString Text, Text_Last, Accept;
     switch (Action)
     {
-        case After_Quit     : Text = tr("The queue has finished. RAWcooked quits in %1 seconds."); Accept = tr("&Quit now"); break;
-        case After_Sleep    : Text = tr("The queue has finished. The computer goes to sleep in %1 seconds."); Accept = tr("&Sleep now"); break;
-        default             : Text = tr("The queue has finished. The computer shuts down in %1 seconds."); Accept = tr("&Shut down now"); break;
+        case After_Quit     : Text = tr("The queue has finished. RAWcooked quits in %1 seconds."); Text_Last = tr("The queue has finished. RAWcooked quits in 1 second."); Accept = tr("&Quit now"); break;
+        case After_Sleep    : Text = tr("The queue has finished. The computer goes to sleep in %1 seconds."); Text_Last = tr("The queue has finished. The computer goes to sleep in 1 second."); Accept = tr("&Sleep now"); break;
+        default             : Text = tr("The queue has finished. The computer shuts down in %1 seconds."); Text_Last = tr("The queue has finished. The computer shuts down in 1 second."); Accept = tr("&Shut down now"); break;
     }
     QMessageBox* Box = Message_Create(this, QMessageBox::Information, Text.arg(After_Delay), QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel,
                                       { { QMessageBox::Yes, Accept }, { QMessageBox::Cancel, tr("&Cancel") } });
@@ -867,15 +869,14 @@ void GUI_Main::After_Ask()
     #endif
     Box->setAttribute(Qt::WA_DeleteOnClose);
     Box->setWindowModality(Qt::WindowModal);
-    After_Box = Box;
     QTimer* Countdown = new QTimer(Box);
     Box->setProperty("Left", After_Delay);
-    connect(Countdown, &QTimer::timeout, Box, [Box, Text]()
+    connect(Countdown, &QTimer::timeout, Box, [Box, Text, Text_Last]()
     {
         const int Left = Box->property("Left").toInt() - 1;
         Box->setProperty("Left", Left);
         if (Left > 0)
-            Box->setText(Text.arg(Left));
+            Box->setText(Left == 1 ? Text_Last : Text.arg(Left));
         else
             Box->button(QMessageBox::Yes)->click();
     });
@@ -884,7 +885,6 @@ void GUI_Main::After_Ask()
     {
         // Once, also if it is refused
         After = After_Nothing;
-        After_Box = nullptr;
         Menu_Update();
         if (Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes))
             QMetaObject::invokeMethod(this, [this, Action]() { After_Run(Action); }, Qt::QueuedConnection); // After the end of the dialog
@@ -1079,9 +1079,9 @@ QString GUI_Main::Encoding_Options(const encoding& Encoding, const gui_package& 
     {
         if (Argument == QLatin1String("--file") || Argument == QLatin1String("-o") || Argument == QLatin1String("-i") || Names.contains(Argument))
             continue;
-        Result << (Argument.isEmpty() || Argument.contains(QLatin1Char(' ')) ? QLatin1Char('"') + Argument + QLatin1Char('"') : Argument);
+        Result << Argument;
     }
-    return Result.join(QLatin1Char(' '));
+    return GUI_Job::Arguments_Text(Result);
 }
 
 //---------------------------------------------------------------------------
@@ -1114,6 +1114,12 @@ void GUI_Main::History_Add(const gui_summary_item& Item)
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Main::History_Empty_Text() const
+{
+    return Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in %1 > %2").arg(GUI_Options::Preferences_Path(), GUI_Options::Where(QStringLiteral("History")));
+}
+
+//---------------------------------------------------------------------------
 void GUI_Main::OnMenu_Actions_History()
 {
     if (History_Window)
@@ -1133,10 +1139,11 @@ void GUI_Main::OnMenu_Actions_History()
     }
     if (Items.empty())
     {
-        Status_Set(Options.Value(QStringLiteral("History")) == QLatin1String("1") ? tr("The history is empty: no operation has ended") : tr("The history is empty, it is disabled in Options > Preferences... > %1").arg(GUI_Options::Where(QStringLiteral("History"))));
+        Status_Set(History_Empty_Text());
         return;
     }
     History_Window = new GUI_Summary(Items, this, true);
+    connect(History_Window, &GUI_Summary::History_Cleared, this, &GUI_Main::Menu_Update);
     History_Window->setAttribute(Qt::WA_DeleteOnClose);
     History_Window->setWindowIcon(windowIcon());
     History_Window->show();
@@ -1169,6 +1176,7 @@ QString GUI_Main::Queue_Kind(const operation& Operation)
         case operation::Report_FrameMd5         : return QStringLiteral("Report_FrameMd5");
         case operation::Report_Sequence         : return QStringLiteral("Report_Sequence");
         case operation::Report_Sequence_Full    : return QStringLiteral("Report_Sequence_Full");
+        case operation::Report_Metadata         :
         default                                 : return QStringLiteral("Report_Metadata");
     }
 }
@@ -1608,12 +1616,27 @@ void GUI_Main::Queue_Restore()
     }
 
     if (!Summary_Last.empty())
+    {
+        Menu_Update(); // The summary can be shown again after its close
         OnMenu_Actions_Summary();
+    }
 }
 
 //---------------------------------------------------------------------------
 void GUI_Main::Queue_Restored(bool IsCanceled)
 {
+    const auto Again_Forget = [this]() { Queue_Kept.erase(std::remove_if(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; }), Queue_Kept.end()); }; // The summary still has them
+    if (Close_Requested)
+    {
+        // Nothing new while the window waits for the end of what runs. The operations of the previous queue are proposed again at the next start
+        for (queue_item& Item : Queue_Kept)
+            Item.IsRestoring = false;
+        Queue_NotRestored.clear();
+        Again_Forget();
+        Queue_Save();
+        return;
+    }
+
     // The packages are analyzed
     path_cache Cache;
     QSet<QString> Outputs;
@@ -1635,8 +1658,10 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
         const operation::kind Kind = Operation.Kind;
         const QStringList Files_Json = Json_Texts(Item.Json, QStringLiteral("Files"));
         bool IsPossible;
-        if (Kind == operation::Encode || (Kind == operation::Report && Operation.Which == operation::Report_FrameMd5))
+        if (Kind == operation::Encode)
             IsPossible = IsEncodable(Packages[Pos]);
+        else if (Kind == operation::Report && Operation.Which == operation::Report_FrameMd5)
+            IsPossible = IsFrameMd5Possible(Packages[Pos]);
         else if (Kind == operation::Report)
             IsPossible = Packages[Pos].Kind == gui_package::Kind_Uncompressed;
         else
@@ -1693,7 +1718,6 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
         Space_Set(Encoding, Volumes);
         List.push_back(Encoding);
     }
-    const auto Again_Forget = [this]() { Queue_Kept.erase(std::remove_if(Queue_Kept.begin(), Queue_Kept.end(), [](const queue_item& Item) { return Item.IsAgain; }), Queue_Kept.end()); }; // The summary still has them
     if (!List.empty())
     {
         if (!Space_Ask(List, Volumes))

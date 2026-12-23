@@ -49,9 +49,6 @@ static_assert((int)gui_field::Type_Text == (int)metadata_field::Text
 static_assert((int)gui_field::Kind_Same == (int)metadata::kind::Same
            && (int)gui_field::Kind_Sequence == (int)metadata::kind::Sequence
            && (int)gui_field::Kind_Mixed == (int)metadata::kind::Mixed, "gui_field::kind is not metadata::kind");
-static_assert((int)gui_compressed::Checked_No == (int)compressed::checked::No
-           && (int)gui_compressed::Checked_Decoding == (int)compressed::checked::Decoding
-           && (int)gui_compressed::Checked_Reversibility == (int)compressed::checked::Reversibility, "gui_compressed::checked is not compressed::checked");
 
 //---------------------------------------------------------------------------
 // The external program is given up after this time (ms) when only its output is wanted
@@ -941,6 +938,7 @@ struct job_results
     bool                        Messages_IsOutput = false; // The errors are the last lines of the output
     bool                        IsEncoderStarted = false;
     bool                        IsEncoded = false;
+    bool                        IsCheckFull = false;
     bool                        IsEncoderMissing = false;
 
     void                        Set(GUI_Job* Job) const;
@@ -955,6 +953,7 @@ void job_results::Set(GUI_Job* Job) const
     Job->Messages_Info = Messages[Message_Info];
     Job->IsEncoderStarted = IsEncoderStarted;
     Job->IsEncoded = IsEncoded;
+    Job->IsCheckFull = IsCheckFull;
     Job->IsEncoderMissing = IsEncoderMissing;
 }
 
@@ -991,6 +990,7 @@ struct GUI_Job::private_data
     // Encoder
     std::atomic<bool>           IsEncoderStarted{ false };
     std::atomic<bool>           IsEncoded{ false };
+    std::atomic<bool>           IsCheckFull{ false };
     std::atomic<bool>           IsEncoderMissing{ false };
 
     // Question waiting for its answer
@@ -1025,6 +1025,7 @@ void GUI_Job::private_data::Results_Get(job_results& Results, const std::vector<
     Messages_Lines(Written, Recorded, Results.Messages);
     Results.IsEncoderStarted = IsEncoderStarted;
     Results.IsEncoded = IsEncoded;
+    Results.IsCheckFull = IsCheckFull;
     Results.IsEncoderMissing = IsEncoderMissing;
 }
 
@@ -1164,15 +1165,13 @@ bool GUI_Job::private_data::Question_Callback(const std::string& Question)
     if (!Job)
         return false;
 
-    // The log file of --log-name is a file to overwrite as the other ones, its name is known
-    std::string LogFileName;
-    {
-        std::lock_guard<std::mutex> Lock(Job->Data->Core_Mutex);
-        if (Job->Data->Core)
-            LogFileName = Job->Data->Core->Global.LogFileName;
-    }
-    if (!LogFileName.empty() && Question == "File '" + LogFileName + "' already exists. Overwrite?")
-        return Ask_Callback(nullptr, LogFileName, std::string(), false, nullptr, nullptr) == AlwaysYes;
+    // The log file of --log-name and the file of a report are files to overwrite as the other ones
+    static const std::string Overwrite_Begin("File '");
+    static const std::string Overwrite_End("' already exists. Overwrite?");
+    if (Question.size() > Overwrite_Begin.size() + Overwrite_End.size()
+     && !Question.compare(0, Overwrite_Begin.size(), Overwrite_Begin)
+     && !Question.compare(Question.size() - Overwrite_End.size(), Overwrite_End.size(), Overwrite_End))
+        return Ask_Callback(nullptr, Question.substr(Overwrite_Begin.size(), Question.size() - Overwrite_Begin.size() - Overwrite_End.size()), std::string(), false, nullptr, nullptr) == AlwaysYes;
 
     if (!Job->Ask_Question)
     {
@@ -1292,6 +1291,7 @@ int GUI_Job::private_data::Run_Callback(const std::string& Command, std::string*
     {
         std::lock_guard<std::mutex> Lock(Data->Core_Mutex);
         if (Data->Core)
+        {
             for (const stream& Stream : Data->Core->Output.Streams)
             {
                 if (FrameCount < Stream.FrameCount)
@@ -1299,6 +1299,8 @@ int GUI_Job::private_data::Run_Callback(const std::string& Command, std::string*
                 if (Duration < Stream.Duration)
                     Duration = Stream.Duration;
             }
+            Data->IsCheckFull = Data->Core->Global.Actions[Action_Check]; // The library may have set it from the content
+        }
     }
     console_state* Console = Console_Get();
     {
@@ -1447,6 +1449,7 @@ static gui_field Field_From(const metadata::field& Source)
     Field.IsEditable = (Source.Info.Flags & metadata_field::Editable) != 0; // Flags of the field for this track: not editable if a file has no place for it
     Field.IsStructural = (Source.Info.Flags & metadata_field::Structural) != 0;
     Field.IsEscaped = (Source.Info.Flags & metadata_field::Escaped) != 0;
+    Field.IsBinary = (Source.Info.Flags & metadata_field::Described) != 0;
     Field.First = FromValue(Source.First);
     Field.Last = FromValue(Source.Last);
     Field.Kind = (gui_field::kind)Source.Kind;
@@ -1526,7 +1529,13 @@ static gui_compressed Compressed_From(const compressed& Source)
     Compressed.HasHashes = Source.HasHashes;
     Compressed.HashFiles_Count = Source.HashFiles_Count;
     Compressed.DecodedSize = Source.DecodedSize;
-    Compressed.Checked = Source.Checked == compressed::checked::Range ? gui_compressed::Checked_No : (gui_compressed::checked)Source.Checked; // A check of a range of files is not a check of the file
+    switch (Source.Checked)
+    {
+        case compressed::checked::Range         : Compressed.Checked = gui_compressed::Checked_Range; break;
+        case compressed::checked::Decoding      : Compressed.Checked = gui_compressed::Checked_Decoding; break;
+        case compressed::checked::Reversibility : Compressed.Checked = gui_compressed::Checked_Reversibility; break;
+        default                                 : Compressed.Checked = gui_compressed::Checked_No;
+    }
     Compressed.OutputDirectory = FromLocal(Source.OutputDirectory);
     return Compressed;
 }
@@ -1818,30 +1827,30 @@ QString GUI_Job::Log_Take()
 }
 
 //---------------------------------------------------------------------------
-void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone) const
+void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone, bool& IsCheckFull_) const
 {
     IsStarted = Data->IsEncoderStarted;
     IsDone = Data->IsEncoded;
+    IsCheckFull_ = Data->IsCheckFull;
 }
 
 //---------------------------------------------------------------------------
 QString GUI_Job::CommandLine() const
 {
-    QString Result = QStringLiteral("rawcooked");
+    return QStringLiteral("rawcooked") + (Arguments.isEmpty() ? QString() : QLatin1Char(' ') + Arguments_Text(Arguments));
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Arguments_Text(const QStringList& Arguments)
+{
+    QStringList Result;
     bool IsKey = false;
     for (const QString& Argument : Arguments)
     {
-        Result += QLatin1Char(' ');
-        if (IsKey)
-        {
-            Result += QLatin1String("***"); // A license key is never shown
-            IsKey = false;
-            continue;
-        }
-        Result += Argument_Quoted(Argument);
-        IsKey = Argument_IsKeyOption(Argument);
+        Result += IsKey ? QStringLiteral("***") : Argument_Quoted(Argument); // A license key is never shown
+        IsKey = !IsKey && Argument_IsKeyOption(Argument);
     }
-    return Result;
+    return Result.join(QLatin1Char(' '));
 }
 
 //***************************************************************************
@@ -1850,12 +1859,12 @@ QString GUI_Job::CommandLine() const
 
 //---------------------------------------------------------------------------
 // Same program on both sides: the format only needs to be the same in a build
-static const quint32 Results_Magic = 0x52435231; // "RCR1"
+static const quint32 Results_Magic = 0x52435232; // "RCR2"
 
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
 {
-    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped
+    Stream << Field.Group << Field.Name << Field.Description << (qint32)Field.Type << (qint32)Field.Size << Field.IsEditable << Field.IsStructural << Field.IsEscaped << Field.IsBinary
            << Field.First << Field.Last << (qint32)Field.Kind << Field.IsModified << Field.NewValue << (quint32)Field.Rules.size();
     for (const gui_rule& Rule : Field.Rules)
         Stream << (qint32)Rule.RuleSet << Rule.Message << Rule.FileCount;
@@ -1865,7 +1874,7 @@ static QDataStream& operator>>(QDataStream& Stream, gui_field& Field)
 {
     qint32 Type, Size, Kind;
     quint32 Count = 0;
-    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped
+    Stream >> Field.Group >> Field.Name >> Field.Description >> Type >> Size >> Field.IsEditable >> Field.IsStructural >> Field.IsEscaped >> Field.IsBinary
            >> Field.First >> Field.Last >> Kind >> Field.IsModified >> Field.NewValue >> Count;
     Field.Type = (gui_field::type)Type;
     Field.Size = Size;
@@ -1944,9 +1953,9 @@ QByteArray GUI_Job::Results_Save() const
     Stream << Attachments << Attachments_FileSize << IsCompressed << (quint32)Compressed.size();
     for (const gui_compressed& Item : Compressed)
         Stream << Item;
-    Stream << Out << Err << IsEncoderStarted << IsEncoded << IsEncoderMissing
+    Stream << IsEncoderStarted << IsEncoded << IsCheckFull << IsEncoderMissing
            << Messages_Error << Messages_Error_IsOutput << Messages_Warning << Messages_Info
-           << (bool)Data->IsCanceled << (bool)Data->IsRefused;
+           << (bool)Data->IsCanceled;
     return Bytes;
 }
 
@@ -1976,15 +1985,14 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
         Stream >> Item;
         Compressed.push_back(Item);
     }
-    bool Canceled = false, Refused = false;
-    Stream >> Out >> Err >> IsEncoderStarted >> IsEncoded >> IsEncoderMissing
+    bool Canceled = false;
+    Stream >> IsEncoderStarted >> IsEncoded >> IsCheckFull >> IsEncoderMissing
            >> Messages_Error >> Messages_Error_IsOutput >> Messages_Warning >> Messages_Info
-           >> Canceled >> Refused;
+           >> Canceled;
     if (Stream.status() != QDataStream::Ok)
         return false;
     ExitCode = Code;
     Data->IsCanceled = Canceled;
-    Data->IsRefused = Refused;
     return true;
 }
 
@@ -1992,7 +2000,6 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
 void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QString& Messages)
 {
     ExitCode = 1;
-    Err += Message + QLatin1Char('\n');
     Messages_Error = QStringList(Message);
     Messages_Error_IsOutput = false;
     Data->IsCanceled = Canceled;
@@ -2000,7 +2007,6 @@ void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QStri
         return;
 
     // Errors and warnings of the text, as the ones of the output of a job
-    Err += Messages;
     std::vector<message> List;
     message_reader Reader;
     const QStringList Lines = Messages.split(QLatin1Char('\n'));
@@ -2058,6 +2064,12 @@ QString GUI_Job::Help_Edits()
 }
 
 //---------------------------------------------------------------------------
+QString GUI_Job::Help_Rules()
+{
+    return Console_Capture([] { ::Help_Rules(); });
+}
+
+//---------------------------------------------------------------------------
 int GUI_Job::RuleSets_Count()
 {
     return RuleSet_Max;
@@ -2099,7 +2111,7 @@ quint32 GUI_Job::Files_Writing(QString& FileName)
 {
     string Name;
     const size_t Count = File_Critical_Files(&Name);
-    FileName = Count ? QString::fromUtf8(Name.data(), (int)Name.size()) : QString();
+    FileName = Count ? FromLocal(Name) : QString();
     return (quint32)Count;
 }
 

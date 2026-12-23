@@ -6,6 +6,7 @@
 
 //---------------------------------------------------------------------------
 #include "GUI/Qt/GUI_Templates.h"
+#include "GUI/Qt/GUI_Main_Files.h"
 #include "GUI/Qt/GUI_Options.h"
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -21,6 +22,8 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QShortcut>
 #include <QTableWidget>
 #include <QVBoxLayout>
 //---------------------------------------------------------------------------
@@ -35,6 +38,7 @@ static const char* const Extension = ".txt";
 //---------------------------------------------------------------------------
 // Longest name of a template: its file has a name every file system accepts
 static const int Name_Size_Max = 100;
+static const int Name_Bytes_Max = 200; // Same in UTF-8, the limit of many file systems is in bytes
 
 //---------------------------------------------------------------------------
 enum
@@ -81,11 +85,17 @@ QString GUI_Templates::Name_Problem(const QString& Name)
         return tr("A template needs a name.");
     if (Name.size() > Name_Size_Max)
         return tr("The name is too long: %1 characters at most.").arg(Name_Size_Max);
+    if (Name.toUtf8().size() > Name_Bytes_Max)
+        return tr("The name is too long: %1 bytes in UTF-8 at most.").arg(Name_Bytes_Max);
     if (Name != Name.trimmed() || Name.startsWith(QLatin1Char('.')) || Name.endsWith(QLatin1Char('.')))
         return tr("The name can not begin or end with a space or a point.");
     for (const QChar Char : Name)
         if (Char.unicode() < 0x20 || Char.unicode() == 0x7F || QStringLiteral("\\/:*?\"<>|").contains(Char))
             return tr("The name can not have one of the characters \\ / : * ? \" < > |");
+    const QString Device = Name.section(QLatin1Char('.'), 0, 0).trimmed().toUpper(); // Whatever the extension
+    if (Device == QLatin1String("CON") || Device == QLatin1String("PRN") || Device == QLatin1String("AUX") || Device == QLatin1String("NUL") || Device == QLatin1String("CONIN$") || Device == QLatin1String("CONOUT$")
+     || (Device.size() == 4 && (Device.startsWith(QLatin1String("COM")) || Device.startsWith(QLatin1String("LPT"))) && QStringLiteral("123456789\u00B9\u00B2\u00B3").contains(Device.at(3)))) // The superscript digits are reserved too
+        return tr("The name '%1' is reserved by Windows.").arg(Device);
     return QString();
 }
 
@@ -103,7 +113,25 @@ bool GUI_Templates::Save(const QString& Name, const GUI_Job::edits& Edits, QStri
         Error = tr("the directory %1 can not be created").arg(GUI_Options::Templates_Directory());
         return false;
     }
-    return GUI_Job::Edits_Save(FileName(Name), Edits, Error);
+
+    // The library writes another file, which then replaces the template at once: a write which fails does not lose the values that the template has
+    const QString Target = FileName(Name);
+    const QString Temp = Target + QLatin1String(".tmp"); // Not in the list of the templates
+    bool IsSaved = GUI_Job::Edits_Save(Temp, Edits, Error);
+    if (IsSaved)
+    {
+        QFile Source(Temp);
+        QSaveFile File(Target);
+        IsSaved = Source.open(QIODevice::ReadOnly);
+        const QByteArray Content = Source.readAll();
+        IsSaved = IsSaved && Source.error() == QFileDevice::NoError && File.open(QIODevice::WriteOnly) && File.write(Content) == Content.size() && File.commit();
+        if (!IsSaved)
+            Error = tr("file '%1' can not be written").arg(Target);
+    }
+    else
+        Error.replace(Temp, Target);
+    QFile::remove(Temp);
+    return IsSaved;
 }
 
 //---------------------------------------------------------------------------
@@ -152,7 +180,6 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     , Fields(Fields_)
     , Check(Check_)
 {
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - Templates"));
 
     // Templates
@@ -161,7 +188,7 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     New = new QPushButton(tr("&New..."), this);
     Delete = new QPushButton(tr("&Delete..."), this);
     Import = new QPushButton(tr("&Import..."), this);
-    Import->setToolTip(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file"));
+    Import->setToolTip(GUI_Main_Files::ToolTip_Text(tr("New template from a file of edits: a JSON file of changes of embARC, or a key=value text file")));
     connect(Import, &QPushButton::clicked, this, &GUI_Templates::OnImport);
     connect(Names, &QListWidget::currentRowChanged, this, [this]()
     {
@@ -191,16 +218,31 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     connect(Rows, &QTableWidget::itemSelectionChanged, this, &GUI_Templates::Buttons_Update);
     Field = new QComboBox(this);
     Field->addItems(Fields);
-    Field->setToolTip(Fields.isEmpty() ? tr("The fields which can be added are the ones of the track shown in the Metadata view: open files first")
-                                       : tr("Field to add: the fields which can be edited in the track shown in the Metadata view"));
+    Field->setToolTip(GUI_Main_Files::ToolTip_Text(Fields.isEmpty() ? tr("The fields which can be added are the ones of the track shown in the Metadata view: open files first")
+                                                                    : tr("Field to add: the fields which can be edited in the track shown in the Metadata view")));
     Add = new QPushButton(tr("&Add field"), this);
+    Add->setToolTip(Field->toolTip()); // Also why it is disabled
     Remove = new QPushButton(tr("Re&move field"), this);
     connect(Add, &QPushButton::clicked, this, &GUI_Templates::OnAdd);
     connect(Remove, &QPushButton::clicked, this, &GUI_Templates::OnRemove);
 
+    // The Delete key does in each list what its button does
+    const auto Key_Add = [this](QWidget* List, int Key, void (GUI_Templates::*Slot)())
+    {
+        QShortcut* Shortcut = new QShortcut(QKeySequence(Key), List);
+        Shortcut->setContext(Qt::WidgetShortcut); // Not while a value is typed
+        connect(Shortcut, &QShortcut::activated, this, Slot);
+    };
+    Key_Add(Names, Qt::Key_Delete, &GUI_Templates::OnDelete);
+    Key_Add(Rows, Qt::Key_Delete, &GUI_Templates::OnRemove);
+    #if defined(Q_OS_MACOS)
+    Key_Add(Names, Qt::Key_Backspace, &GUI_Templates::OnDelete); // The delete key of the keyboards of this platform
+    Key_Add(Rows, Qt::Key_Backspace, &GUI_Templates::OnRemove);
+    #endif
+
     // Where the templates are, and what a value can have
     QLabel* Hint = new QLabel(tr("A value may have the variables %FileName%, %FramePosition% and %FrameCount%, replaced for each file when the metadata is saved. "
-                                 "An empty value means that the field is not set. Each change is saved at once.\n"
+                                 "An empty value means that the field is not set. Each change of the fields and of their values is saved at once, a new name is used after Rename.\n"
                                  "The templates are the files of %1, they can be given to the command line program (--edit-file).").arg(GUI_Options::Templates_Directory()), this);
     Hint->setWordWrap(true);
     Hint->setTextFormat(Qt::PlainText);

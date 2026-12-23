@@ -48,6 +48,10 @@ public:
     void                        Package_Show(quint64 Id); // The package alone is selected (gui_package::Id), without the filter if it hides it
     std::vector<size_t>         Selection() const; // Indexes of the selected packages, in order (an item of a package selects its package)
 
+    // Sort and widths set by the user, for the next start
+    QStringList                 Columns_Save() const;
+    void                        Columns_Restore(const QStringList& Stored); // Nothing if it is not what Columns_Save() gives
+
     // Look which the views share
     static constexpr int        Column_Margin = 8; // Pixels after the longest text of a column: texts do not touch the next column
     static QString              Track_Files(const gui_track& Track); // Count of files of a track and, for a sequence, the numbers of the first and last ones
@@ -55,6 +59,8 @@ public:
     static QString              Leftover_Details(const QString& FileName); // What this file left by an edit is and what to do with it, empty if it is not such a file
     static QColor               Color_Error(const QPalette& Palette); // For the text of an error, readable on the background of a view
     static QColor               Color_Warning(const QPalette& Palette); // For the text of a warning
+    static QString              ToolTip_Limit(const QString& Text); // Text for a tool tip: only the start of a long one
+    static QString              ToolTip_Text(const QString& Text); // Tool tip showing a text as it is (no markup, line ends kept), on several lines if it is long; same limit
     static void                 Hint_Paint(QAbstractScrollArea* View, const QString& Text); // Text in the middle of a view which has no content
     static void                 FocusFrame_Hide(QStyleOptionViewItem* Option); // Whole lines are selected: the frame of the current cell is only for the keyboard
 
@@ -84,6 +90,7 @@ private:
 
     // Events
     void                        changeEvent(QEvent* Event) override;
+    void                        contextMenuEvent(QContextMenuEvent* Event) override;
     bool                        eventFilter(QObject* Object, QEvent* Event) override;
     void                        keyPressEvent(QKeyEvent* Event) override;
     void                        paintEvent(QPaintEvent* Event) override;
@@ -95,6 +102,7 @@ private:
     bool                        Filter_Match(size_t Pos) const; // The package is not hidden
     void                        Filter_Changed();
     void                        Sort_Clicked(int Column); // Increasing order, then decreasing, then the one of the opening
+    void                        Sort_Show();    // Mark of the order in the header
     void                        Sort(std::vector<size_t>& List) const;
     QTreeWidgetItem*            Package_Add(size_t Pos); // Items of a package and of its content, at the end of the list
     void                        Encoding_Set(QTreeWidgetItem* Item, size_t Pos); // Progress of the encoding of the package, with its buttons, in the place of its status

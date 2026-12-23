@@ -162,10 +162,10 @@ void GUI_Main::Analysis_Start(analysis& Analysis, size_t Pos)
                 Item.Log += Worker->Log_Take() + Log_Text + QLatin1Char('\n');
             }
     };
-    Worker->Ask_Overwrite = [this, About, Answered](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
+    Worker->Ask_Overwrite = [this, Worker, About, Answered](const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll)
     {
         QString Log_Text;
-        const bool IsYes = Worker_Ask_Overwrite(About(), FileName, ExtraText, CanApplyToAll, ApplyToAll, Log_Text);
+        const bool IsYes = Worker_Ask_Overwrite(About(), FileName, ExtraText, Worker->Arguments, CanApplyToAll, ApplyToAll, Log_Text);
         Answered(IsYes, Log_Text);
         return IsYes;
     };

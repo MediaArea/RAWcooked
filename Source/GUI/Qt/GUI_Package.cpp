@@ -178,6 +178,17 @@ size_t gui_package::Modified_Count() const
 }
 
 //---------------------------------------------------------------------------
+bool gui_package::IsLicenseRefused() const
+{
+    if (IsLicenseIgnored)
+        return false;
+    for (const gui_track& Track : Tracks)
+        if (Track.IsNotLicensed)
+            return true;
+    return false;
+}
+
+//---------------------------------------------------------------------------
 quint64 gui_package::FileSize(bool* IsEstimated) const
 {
     if (IsEstimated)

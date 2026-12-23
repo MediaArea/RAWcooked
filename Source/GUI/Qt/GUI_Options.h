@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QMap>
 #include <cstddef>
 //---------------------------------------------------------------------------
@@ -76,6 +77,7 @@ public:
     static QStringList          Values_Parts(const gui_option& Option); // Parts of gui_option::Values
     static QString              Values_Pattern(const gui_option& Option); // Regular expression of a text (of the name of a file, without its directory), empty if any text is fine
     static bool                 Value_IsValid(const gui_option& Option, const QString& Value, QString* Why = nullptr); // False for a value the option can not have, Why then gets the reason if there is one to tell
+    static QString              Preferences_Path(); // Item of the menu which opens the preferences, for a message which sends the user to it
     static QString              Where(const QString& Name); // Tab and label of an option in the preferences, for a message which sends the user to it
     static QString              Label(const QString& Name); // Label of an option in the preferences
     static QString              Group_Help(const char* Group); // Text at the top of a tab of the preferences (Group as in gui_option), empty if it has none
@@ -112,7 +114,8 @@ public:
     bool                        CheckPadding_IsSet() const;     // Padding bits checked in all the files or not checked, else the library decides from the first file
     static bool                 FrameMd5_IsSet(const QStringList& Arguments); // Same for a framemd5 file which is written
     static QString              FrameMd5_FileName(const QStringList& Arguments); // Empty: name of the first input followed by .framemd5
-    QString                     Log_FileName() const;           // Also the one of a decoding and of a check; empty: no log file
+    QString                     Program_FileName() const;       // FFmpeg program of the encodings; empty: the default one
+    static QString              Log_FileName(const QStringList& Arguments); // Log file of an operation, empty: no log file
 
     // Not stored in the settings
     QString                     LicenseKey;     // License key for this session (--license), if any
@@ -120,6 +123,8 @@ public:
     // Other settings of the user interface
     QString                     Directory_Get() const; // Last directory used for opening
     void                        Directory_Set(const QString& Directory);
+    static QVariant             Interface_Get(const QString& Name); // Look of the window (size, columns...) as it was left, not valid if not known
+    static void                 Interface_Set(const QString& Name, const QVariant& Value);
     static QString              Settings_Directory(); // Where the files of the user interface are
 
 private:

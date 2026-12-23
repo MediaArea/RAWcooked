@@ -823,7 +823,7 @@ int input_base_uncompressed::ListRules_Help()
 }
 
 //---------------------------------------------------------------------------
-void input_base_uncompressed::GetMetadata(vector<string>& Values, vector<bool>* Missing)
+void input_base_uncompressed::GetMetadata(vector<string>& Values, vector<bool>* Missing, vector<bool>* Described)
 {
     // Common to all formats, a value per field of ListMetadata() whatever is known about the file
     Values.clear();
@@ -833,10 +833,14 @@ void input_base_uncompressed::GetMetadata(vector<string>& Values, vector<bool>* 
     Values.push_back(FrameBitDepth ? to_string(FrameBitDepth) : string());
     if (Missing)
         Missing->assign(Values.size(), false);
+    if (Described)
+        Described->assign(Values.size(), false);
 
-    GetMetadataParser(Values, Missing);
+    GetMetadataParser(Values, Missing, Described);
     if (Missing)
         Missing->resize(Values.size()); // A flag per value, also if the parser gives none
+    if (Described)
+        Described->resize(Values.size());
 }
 
 //---------------------------------------------------------------------------

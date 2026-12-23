@@ -102,18 +102,22 @@ Q_SIGNALS:
     void                        Package_Show(quint64 Id);
     void                        Log_Show(int Mark);
     void                        Queue_Again(const std::vector<quint64>& Numbers); // gui_summary_item::Number
+    void                        History_Cleared();
 
 private:
     std::vector<gui_summary_item> Items;
     bool                        IsHistory;
     QLabel*                     Total;
     QLineEdit*                  Filter = nullptr;   // Of the history
-    QTreeWidget*                Table;
+    QTreeWidget*                Table = nullptr;
     QPlainTextEdit*             Details;
     QPushButton*                Button_Package;
     QPushButton*                Button_Log;
     QPushButton*                Button_Directory;
     QPushButton*                Button_Again;
+    QPushButton*                Button_Clear = nullptr; // Of the history
+    QPushButton*                Button_Copy;
+    QPushButton*                Button_Csv;
     QAction*                    Again_Selected;
     QAction*                    Again_Failed;
     QAction*                    Again_All;
@@ -134,6 +138,7 @@ private:
     QString                     Csv() const;
     void                        Csv_Save();
     void                        Directory_Open();
+    void                        changeEvent(QEvent* Event) override;
     bool                        eventFilter(QObject* Object, QEvent* Event) override;
 };
 

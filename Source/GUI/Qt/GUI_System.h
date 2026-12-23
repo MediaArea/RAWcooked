@@ -37,6 +37,9 @@ public:
     // Notification of the system, nothing if the program is the active one: the user sees it. A click on it shows the window
     static void                 Notify(QWidget* Window, const QString& Title, const QString& Text, bool IsProblem);
 
+    // The computer does not go to sleep by itself while this is on (the screen may be turned off); the user can still ask for it. Nothing is said if the system can not do it
+    static void                 Awake_Set(bool IsAwake);
+
     // False if the system refuses, Error then says why
     static bool                 Sleep(QString& Error);
     static bool                 ShutDown(QString& Error);   // The system then closes the programs, this one included

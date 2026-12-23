@@ -54,6 +54,7 @@ struct gui_field
     bool                        IsEditable = false;
     bool                        IsStructural = false; // The content can not be read with a wrong value
     bool                        IsEscaped = false;  // A new value has escape sequences (backslash + n, r, t or backslash), the values which are read have not
+    bool                        IsBinary = false;   // At least one file has data which is not a text: its value is only a description of it (e.g. its size), never a text to edit
     QString                     First;              // Value in the first file, empty if not set
     QString                     Last;               // Value in the last file
     kind                        Kind = Kind_Same;
@@ -103,9 +104,10 @@ struct gui_track
 // Compressed file (Matroska)
 struct gui_compressed
 {
-    enum checked // Same values as compressed::checked in the library
+    enum checked // From the weakest one
     {
         Checked_No,
+        Checked_Range,          // Only a range of its files was checked (--start, --end, --count)
         Checked_Decoding,       // The decoding was checked
         Checked_Reversibility,  // The decoded content was compared with the hashes or the original files
     };
@@ -159,6 +161,7 @@ struct gui_package
     void                        Encoded_Clear();    // No more Matroska file made from this content
     bool                        IsModified() const; // At least a field of a track is modified
     size_t                      Modified_Count() const;
+    bool                        IsLicenseRefused() const; // A track is not in the license, as the last analysis saw it: an encoding is refused
     quint64                     FileSize(bool* IsEstimated = nullptr) const; // Of the content (to encode, or the Matroska files to decode), in bytes, 0 if unknown
 
     static Qt::CaseSensitivity  Path_Sensitivity(); // Of the names of files on this system
