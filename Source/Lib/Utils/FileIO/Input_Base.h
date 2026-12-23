@@ -217,6 +217,7 @@ public:
     bool                        HasErrors() { return Info[Info_HasErrors]; }
     void                        ClearErrorState() { Info.reset(Info_HasErrors); Info.reset(Info_BufferOverflow); } // Before the parsing of another file by this parser, else the errors of the previous file stop the parsing of this file
     input_info*                 InputInfo = nullptr;
+    bool                        IsQuickCheck() const { return Actions[Action_QuickCheckAfterEncode] && !Actions[Action_Decode] && !Actions[Action_Info]; } // Quick check after an encoding, the content is not decoded
 
     // Common info
     parser                      ParserCode;

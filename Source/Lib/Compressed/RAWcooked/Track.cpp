@@ -17,6 +17,7 @@
 #include "Lib/Uncompressed/WAV/WAV.h"
 #include "Lib/Uncompressed/AIFF/AIFF.h"
 #include "Lib/Uncompressed/PSD/PSD.h"
+#include "Lib/Transform/Transform.h"
 #include "ThreadPool.h"
 #include "Lib/Utils/MD5/MD5_Lanes.h"
 #include "Lib/Utils/Trace/Trace.h"
@@ -571,6 +572,11 @@ bool track_info::OutOfBand(const uint8_t* Data, size_t Size)
         Size -= 0x28;
     }
 
+    if (Format == ::format::FFV1)
+        ConfigurationRecord.Create(Data, Size);
+    if (IsQuickCheck())
+        return false; // Not decoded
+
     // Parse
     if (!Wrapper)
     {
@@ -582,6 +588,72 @@ bool track_info::OutOfBand(const uint8_t* Data, size_t Size)
     Wrapper->OutOfBand(Data, Size);
 
     return false;
+}
+
+//---------------------------------------------------------------------------
+void track_info::Flavor_Init(const uint8_t* BaseData)
+{
+    if (RawFrame)
+        return; // Already done
+    RawFrame = new raw_frame;
+    if (!ReversibilityData || FormatKind(Format) != format_kind::video)
+        return;
+    ReversibilityData->StartParsing(BaseData);
+    RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData));
+    RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData));
+
+    auto Errors_Saved = Errors;
+    Errors = nullptr; // The errors are for the decoding
+    delete InitOutput_Find();
+    Errors = Errors_Saved;
+}
+
+//---------------------------------------------------------------------------
+bool track_info::Format_IsPending() const
+{
+    coded_format Expected;
+    return !Format_IsChecked && Format == ::format::FFV1 && !ConfigurationRecord.Size() && RawFrame && Transform_Format(RawFrame, Expected);
+}
+
+//---------------------------------------------------------------------------
+bool track_info::Format_Check(const reversibility* ContainerReversibility, const uint8_t* Data, size_t Size)
+{
+    if (Format_IsChecked || Format != ::format::FFV1 || !RawFrame)
+        return false;
+    const auto IsConfigurationRecord = ConfigurationRecord.Size() != 0;
+    if (IsConfigurationRecord)
+    {
+        Data = ConfigurationRecord.Data();
+        Size = ConfigurationRecord.Size();
+    }
+    if (!Data)
+        return false; // Not yet known
+    Format_IsChecked = IsConfigurationRecord; // Else it may be readable from another frame
+    coded_format Expected, Coded;
+    if (!Transform_Format(RawFrame, Expected) || !ffv1_frame::Format(Coded, Data, Size, IsConfigurationRecord))
+        return false; // No source file, or issue in the stream, reported by the decoder
+    Format_IsChecked = true;
+    if (Transform_Format_IsAccepted(Expected, Coded))
+        return false;
+
+    // First and last files
+    string Info;
+    if (const auto Names = ReversibilityData && ReversibilityData->Count() ? ReversibilityData : ContainerReversibility)
+    {
+        Info = Names->Data(reversibility::element::FileName, 0);
+        FormatPath(Info);
+        const auto Count = Names->Count();
+        if (Count > 1)
+        {
+            string Last = Names->Data(reversibility::element::FileName, Count - 1);
+            FormatPath(Last);
+            Info += " to " + Last;
+        }
+    }
+    Info += (Info.empty() ? "(" : " (") + Transform_FormatName(Coded) + " in the compressed file instead of " + Transform_FormatName(Expected) + ')';
+    if (Errors)
+        Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Format_Compressed_Mismatch, Info);
+    return true;
 }
 
 //---------------------------------------------------------------------------

@@ -133,6 +133,11 @@ private:
     bool Element_IsTruncated = false; // Content of the current element not complete (truncated or corrupted file, the error is reported)
     bool Decoding_IsInit = false; // Init done at the first Cluster, else at the end of the parsing (no Cluster)
     bool Decoding_Init();
+    void QuickCheck();
+    bool Format_Check(size_t TrackPos); // Returns true if the source files can not be restored from the stream
+    void FirstBlock_Find(size_t TrackPos, const uint8_t*& Data, size_t& Size);
+    void NotRestorable(track_info* Track); // The source files of the track can not be restored from it (the error is already reported), they are not decoded
+    bool Compound_IsNotDecoded = false; // Same, file with the content of all the tracks
     void Decoded_Size_Compute();
     void Decoded_Files_Compute();
     string OutputDirectory_Parent; // Directory which holds the output directory (with a path separator at its end, empty for the current directory), if OutputDirectory_MayBeTop

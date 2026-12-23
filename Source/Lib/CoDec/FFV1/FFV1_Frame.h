@@ -22,6 +22,7 @@
 
 class ThreadPool;
 class raw_frame;
+struct coded_format;
 struct ffv1_frame_slot;
 
 class ffv1_frame
@@ -58,6 +59,9 @@ public:
 
     // Frame which can be decoded without the previous frames (first bit of the frame)
     static bool IsKeyFrame(const uint8_t* Buffer, size_t Buffer_Size);
+
+    // Coded format from the configuration record, or from a keyframe if the stream has no configuration record (versions 0 and 1), returns false if not readable
+    static bool Format(coded_format& Coded, const uint8_t* Buffer, size_t Buffer_Size, bool IsConfigurationRecord);
 
 private:
     // Parameters

@@ -557,6 +557,12 @@ void matroska::ParseBuffer()
                                                                                                     
     Buffer_Offset = 0;
     Level = 0;
+    if (IsQuickCheck())
+    {
+        // Nothing about the content of the files
+        Actions.set(Action_Conch, false);
+        Actions.set(Action_Coherency, false);
+    }
     if ((Actions[Action_Decode] || Actions[Action_Check]) && Actions[Action_ComputeOutputHash])
         OutputHash = new output_hash(FileMap);
 
@@ -792,10 +798,10 @@ void matroska::Segment()
     if (Segment_Offset == (size_t)-1)
         Segment_Offset = Buffer_Offset;
 
-    // In case of partial check, or if decoders are not available
+    // If decoders are not available
     if (Decoders_Check && !Decoders_Check())
         Decoders_AreMissing = true; // Before any decoding, Decoders_AreMissing_Progress is 0
-    if (Decoders_AreMissing || (!Actions[Action_Decode] && !Actions[Action_Info] && Actions[Action_QuickCheckAfterEncode])) // Quick check after encoding
+    if (Decoders_AreMissing)
     {
         Buffer_Offset = Buffer.Size();
         Shutdown();
@@ -921,6 +927,9 @@ void matroska::Segment_Attachments_AttachedFile_FileData()
         return;
     }
 
+    if (IsQuickCheck())
+        return; // Not needed
+
     // Test if it is hash file, not if its content is not complete (the error is reported, the available part is written), the hashes of a part
     // of a hash file would be used as valid ones
     if (!Element_IsTruncated)
@@ -950,6 +959,8 @@ void matroska::Segment_Attachments_AttachedFile_FileData()
 //---------------------------------------------------------------------------
 void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment()
 {
+    if (IsQuickCheck())
+        return; // Not needed
     IsList = true;
     AttachedFile_FileName.clear();
 }
@@ -1056,7 +1067,8 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Fil
             return;
         }
 
-        AttachedFile_Write(AttachedFile_FileName, buffer_view(), true);
+        if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch])
+            AttachedFile_Write(AttachedFile_FileName, buffer_view(), true);
     }
 }
 
@@ -1304,7 +1316,13 @@ void matroska::Segment_Cluster()
 // Returns true if no file parsing is requested
 bool matroska::Decoding_Init()
 {
+    const auto IsFirst = !Decoding_IsInit; // This function is called at each cluster
     Decoding_IsInit = true;
+    if (IsQuickCheck())
+    {
+        QuickCheck();
+        return true;
+    }
 
     // Attachments with a size of 0 and a name not in UTF-8, names of all attachments are known
     for (auto& Name : AttachedFile_FileNames_Empty)
@@ -1315,7 +1333,8 @@ bool matroska::Decoding_Init()
         auto AttachedFile = AttachedFiles.find(Name_Stored);
         if (AttachedFile != AttachedFiles.end() && Name != Name_Stored)
             AttachedFiles[Name].Metadata = AttachedFile->second.Metadata; // Metadata stored with the name before its conversion
-        AttachedFile_Write(Name, buffer_view(), true);
+        if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch])
+            AttachedFile_Write(Name, buffer_view(), true);
     }
     AttachedFile_FileNames_Empty.clear();
 
@@ -1355,6 +1374,8 @@ bool matroska::Decoding_Init()
     {
         if (Actions[Action_Info])
             Decoded_Size_Compute();
+        if (Actions[Action_QuickCheckAfterEncode])
+            QuickCheck();
         return true;
     }
 
@@ -1371,7 +1392,122 @@ bool matroska::Decoding_Init()
     if (ReversibilityData && !FrameWriter_Template->Compound)
         InitOutput_Find();
 
+    // Format of the streams
+    if (IsFirst)
+        for (size_t i = 0; i < TrackInfo.size(); i++)
+            if (!TrackInfo[i]->IsNotDecoded && Format_Check(i))
+                NotRestorable(TrackInfo[i]);
+
     return false;
+}
+
+//---------------------------------------------------------------------------
+// Quick check after an encoding: only the format of the streams, nothing is decoded, no other file is read
+void matroska::QuickCheck()
+{
+    // The errors are for the decoding
+    auto Errors_Saved = Errors;
+    Errors = nullptr;
+    for (const auto& TrackInfo_Current : TrackInfo)
+        TrackInfo_Current->Flavor_Init(Buffer.Data());
+    if (ReversibilityData)
+        InitOutput_Find();
+    Errors = Errors_Saved;
+
+    for (size_t i = 0; i < TrackInfo.size(); i++)
+        Format_Check(i);
+}
+
+//---------------------------------------------------------------------------
+// Format of the stream of a track, before the first block
+bool matroska::Format_Check(size_t TrackPos)
+{
+    const auto TrackInfo_Current = TrackInfo[TrackPos];
+    const uint8_t* Data = nullptr;
+    size_t Size = 0;
+    if (TrackInfo_Current->Format_IsPending())
+        FirstBlock_Find(TrackPos, Data, Size);
+    return TrackInfo_Current->Format_Check(ReversibilityData, Data, Size);
+}
+
+//---------------------------------------------------------------------------
+// Content of the first block of a track, from the current position (first Cluster), Data is not changed if there is none
+void matroska::FirstBlock_Find(size_t TrackPos, const uint8_t*& Data, size_t& Size)
+{
+    const auto End = min(Buffer.Size(), FileMap ? FileMap->Readable_End() : Buffer.Size());
+    auto Pos = Buffer_Offset;
+    auto Get = [&](uint64_t& Value) // EBML variable-size integer without its size marker
+    {
+        if (Pos >= End || !Buffer[Pos])
+            return false;
+        size_t Value_Size = 1;
+        while (!(Buffer[Pos] & (0x80 >> (Value_Size - 1))))
+            Value_Size++;
+        if (Value_Size > End - Pos)
+            return false;
+        Value = Buffer[Pos] & (0xFF >> Value_Size);
+        for (size_t i = 1; i < Value_Size; i++)
+            Value = (Value << 8) | Buffer[Pos + i];
+        Pos += Value_Size;
+        return true;
+    };
+    uint64_t Name, Element_Size;
+    while (Get(Name) && Get(Element_Size))
+    {
+        if (Name == 0xF43B675 || Name == 0x20) // Cluster, BlockGroup
+            continue; // Its content, the size may be unknown
+        if (Element_Size > End - Pos)
+            return;
+        const auto Element_End = Pos + (size_t)Element_Size;
+        uint64_t TrackNumber;
+        if ((Name == 0x21 || Name == 0x23) && Get(TrackNumber) && TrackNumber_Find(TrackNumber) == TrackPos && Element_End > Pos + 3) // Block, SimpleBlock
+        {
+            Pos += 3; // Timestamp, flags
+            Data = Buffer.Data() + Pos;
+            Size = Element_End - Pos;
+            return;
+        }
+        Pos = Element_End;
+    }
+}
+
+//---------------------------------------------------------------------------
+void matroska::NotRestorable(track_info* Track)
+{
+    // Not also missing files in the check of the hashes
+    auto NotSelected = [&](const reversibility* Data)
+    {
+        if (!Data || (!Hashes_FromRAWcooked && !Hashes_FromAttachments))
+            return;
+        const auto Count = Data->Unique() ? 1 : Data->Count();
+        for (size_t i = 0; i < Count; i++)
+        {
+            string Name = Data->Data(reversibility::element::FileName, i);
+            if (Hashes_FromRAWcooked)
+                Hashes_FromRAWcooked->NotSelected(Name);
+            FormatPath(Name);
+            if (Hashes_FromAttachments)
+                Hashes_FromAttachments->NotSelected(Name);
+        }
+    };
+
+    Track->IsNotDecoded = true;
+    NotSelected(Track->ReversibilityData);
+    if (FrameWriter_Template->Compound)
+    {
+        // The other tracks are in the same file
+        for (const auto& TrackInfo_Current : TrackInfo)
+            TrackInfo_Current->IsNotDecoded = true;
+        NotSelected(ReversibilityData);
+        Compound_IsNotDecoded = true;
+    }
+    if (Track == Range_Track)
+    {
+        // No file is decoded
+        Range_Info.clear();
+        Range_Count = 0;
+        Range_IsDone = Range_CanStop;
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -1928,6 +2064,8 @@ void matroska::ProcessBlock()
         // Timestamp
         int16_t Block_Timestamp = ((Buffer[Buffer_Offset + TrackID_Size] << 8) | Buffer[Buffer_Offset + TrackID_Size + 1]);
         ProgressIndicator_Timestamp.store(Cluster_Timestamp + Block_Timestamp, std::memory_order_relaxed);
+        if (TrackInfo_Current->IsNotDecoded)
+            return;
 
         // Parsing
         auto CurrentBufferOffset = Buffer_Offset + TrackID_Size + 3;
@@ -1988,6 +2126,14 @@ void matroska::ProcessBlock()
             if (Attachments_Wait)
                 Attachments_Write();
         }
+
+        // Format of the stream, if it is not yet known (first block not readable)
+        if (TrackInfo_Current->Format_Check(ReversibilityData, CurrentBufferData, CurrentBufferSize))
+        {
+            NotRestorable(TrackInfo_Current);
+            return;
+        }
+
         if (Output_Track && Output_Track != TrackInfo_Current && (Output_Track->Output_IsShared() || TrackInfo_Current->Output_IsShared()))
             Output_Wait(); // Outputs of different tracks may share data (e.g. compound file)
         Output_Track = TrackInfo_Current;
@@ -2282,7 +2428,7 @@ void matroska::ProgressIndicator_Show()
         return;
     }
     steady_clock::time_point Clock_Current = steady_clock::now();
-    auto Duration = duration_cast<milliseconds>(Clock_Current - Clock_Init).count();
+    auto Duration = IsQuickCheck() ? 0 : duration_cast<milliseconds>(Clock_Current - Clock_Init).count(); // The content is not read by the quick check
     float ByteRate = Duration ? (float)(ProgressIndicator_Total) * 1000 / Duration : 0; // No rate if the duration is too short for being measured
     uint64_t Timestamp = ProgressIndicator_Timestamp.load(std::memory_order_relaxed);
     float RealTime = Duration ? (float)(Timestamp) / Duration : 0;
@@ -2583,7 +2729,7 @@ void matroska::End()
         }
 
     // Write end of the file if the file is unique per track
-    if (ReversibilityData && ReversibilityData->Unique())
+    if (ReversibilityData && ReversibilityData->Unique() && !Compound_IsNotDecoded)
     {
         FrameWriter_Template->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, 0);
         FrameWriter_Template->Metadata = ReversibilityData->FileMetadata(0);

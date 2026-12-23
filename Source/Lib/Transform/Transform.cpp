@@ -2201,6 +2201,145 @@ transform_base* Transform_Init(raw_frame* RawFrame, pix_style PixStyle, size_t /
 }
 
 //***************************************************************************
+// Coded formats
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+// Same list as in Transform_Init(): a flavor added there must also be here
+// Bits: of the coded samples, 8 for the samples with less bits (scaled to 8 bits)
+bool Transform_Format(const raw_frame* RawFrame, coded_format& Format)
+{
+    Format = coded_format();
+    auto Set = [&](pix_style PixStyle, size_t Bits, bool HasAlpha = false)
+    {
+        Format.PixStyle = PixStyle;
+        Format.Bits = Bits;
+        Format.HasAlpha = HasAlpha;
+        return true;
+    };
+    switch (RawFrame->Flavor)
+    {
+    case raw_frame::flavor::DPX:
+        switch ((dpx::flavor)RawFrame->Flavor_Private)
+        {
+        case dpx::flavor::Raw_RGB_8:                return Set(pix_style::RGBA,  8);
+        case dpx::flavor::Raw_RGB_10_FilledA_LE:
+        case dpx::flavor::Raw_RGB_10_FilledA_BE:    return Set(pix_style::RGBA, 10);
+        case dpx::flavor::Raw_RGB_12_Packed_BE:
+        case dpx::flavor::Raw_RGB_12_FilledA_LE:
+        case dpx::flavor::Raw_RGB_12_FilledA_BE:    return Set(pix_style::RGBA, 12);
+        case dpx::flavor::Raw_RGB_16_LE:
+        case dpx::flavor::Raw_RGB_16_BE:            return Set(pix_style::RGBA, 16);
+        case dpx::flavor::Raw_RGBA_8:               return Set(pix_style::RGBA,  8, true);
+        case dpx::flavor::Raw_RGBA_10_FilledA_LE:
+        case dpx::flavor::Raw_RGBA_10_FilledA_BE:   return Set(pix_style::RGBA, 10, true);
+        case dpx::flavor::Raw_RGBA_12_Packed_BE:
+        case dpx::flavor::Raw_RGBA_12_FilledA_LE:
+        case dpx::flavor::Raw_RGBA_12_FilledA_BE:   return Set(pix_style::RGBA, 12, true);
+        case dpx::flavor::Raw_RGBA_16_LE:
+        case dpx::flavor::Raw_RGBA_16_BE:           return Set(pix_style::RGBA, 16, true);
+        case dpx::flavor::Raw_Y_8:                  return Set(pix_style::YUVA,  8);
+        case dpx::flavor::Raw_Y_10_FilledA_BE:
+        case dpx::flavor::Raw_Y_10_FilledB_BE:      return Set(pix_style::YUVA, 10);
+        case dpx::flavor::Raw_Y_12_Packed_BE:       return Set(pix_style::YUVA, 12);
+        case dpx::flavor::Raw_Y_16_LE:
+        case dpx::flavor::Raw_Y_16_BE:              return Set(pix_style::YUVA, 16);
+        default:                                    return false;
+        }
+    case raw_frame::flavor::TIFF:
+        switch ((tiff::flavor)RawFrame->Flavor_Private)
+        {
+        case tiff::flavor::Raw_Y_2_U: // Decoded as RGB by FFmpeg
+        case tiff::flavor::Raw_Y_4_U:
+        case tiff::flavor::Raw_RGB_2_U:
+        case tiff::flavor::Raw_RGB_2_U_Planar:
+        case tiff::flavor::Raw_RGB_4_U:
+        case tiff::flavor::Raw_RGB_4_U_Planar:
+        case tiff::flavor::Raw_RGB_6_U:
+        case tiff::flavor::Raw_RGB_6_U_Planar:
+        case tiff::flavor::Raw_RGB_8_U:
+        case tiff::flavor::Raw_RGB_8_U_Planar:      return Set(pix_style::RGBA,  8);
+        case tiff::flavor::Raw_RGB_10_U:
+        case tiff::flavor::Raw_RGB_10_U_Planar:     return Set(pix_style::RGBA, 10);
+        case tiff::flavor::Raw_RGB_12_U:
+        case tiff::flavor::Raw_RGB_12_U_Planar:     return Set(pix_style::RGBA, 12);
+        case tiff::flavor::Raw_RGB_14_U:
+        case tiff::flavor::Raw_RGB_14_U_Planar:     return Set(pix_style::RGBA, 14);
+        case tiff::flavor::Raw_RGB_16_U_LE:
+        case tiff::flavor::Raw_RGB_16_U_BE:
+        case tiff::flavor::Raw_RGB_16_U_LE_Planar:
+        case tiff::flavor::Raw_RGB_16_U_BE_Planar:  return Set(pix_style::RGBA, 16);
+        case tiff::flavor::Raw_RGBA_8_U:            return Set(pix_style::RGBA,  8, true);
+        case tiff::flavor::Raw_RGBA_16_U_LE:        return Set(pix_style::RGBA, 16, true);
+        case tiff::flavor::Raw_Y_6_U:
+        case tiff::flavor::Raw_Y_8_U:               return Set(pix_style::YUVA,  8);
+        case tiff::flavor::Raw_Y_10_U:              return Set(pix_style::YUVA, 10);
+        case tiff::flavor::Raw_Y_12_U:              return Set(pix_style::YUVA, 12);
+        case tiff::flavor::Raw_Y_14_U:              return Set(pix_style::YUVA, 14);
+        case tiff::flavor::Raw_Y_16_U_LE:
+        case tiff::flavor::Raw_Y_16_U_BE:           return Set(pix_style::YUVA, 16);
+        default:                                    return false;
+        }
+    case raw_frame::flavor::EXR:
+        switch ((exr::flavor)RawFrame->Flavor_Private)
+        {
+        case exr::flavor::Raw_RGB_16:               return Set(pix_style::RGBA, 16);
+        default:                                    return false;
+        }
+    case raw_frame::flavor::AVI:
+        switch ((avi::flavor)RawFrame->Flavor_Private)
+        {
+        case avi::flavor::v210:
+            Format.HasChroma = true;
+            Format.Chroma_Shift_h = 1;
+            return Set(pix_style::YUVA, 10);
+        default:                                    return false;
+        }
+    default:                                        return false;
+    }
+}
+
+//---------------------------------------------------------------------------
+bool Transform_Format_IsAccepted(const coded_format& Expected, const coded_format& Format)
+{
+    if (Format.PixStyle != Expected.PixStyle)
+        return false;
+    if (Format.Bits != Expected.Bits && !(Format.PixStyle == pix_style::YUVA && !Expected.HasChroma && Expected.Bits == 8 && Format.Bits == 16)) // 8-bit gray scaled to 16 bits by FFmpeg (x257): transforms keep the low byte, which is the source sample
+        return false;
+    if (Format.PixStyle == pix_style::RGBA)
+        return Format.HasAlpha == Expected.HasAlpha
+            || (Format.HasAlpha && (Format.Bits <= 8 || Format.Bits >= 16)); // The added alpha is ignored; g and b are not inverted in the stream if 9-15 bits with alpha, the transforms without alpha expect them inverted
+    return Format.HasAlpha == Expected.HasAlpha && Format.HasChroma == Expected.HasChroma // Transforms receive the lines of all the planes one after the other
+        && (!Format.HasChroma || (Format.Chroma_Shift_h == Expected.Chroma_Shift_h && Format.Chroma_Shift_v == Expected.Chroma_Shift_v));
+}
+
+//---------------------------------------------------------------------------
+string Transform_FormatName(const coded_format& Format)
+{
+    auto Name = to_string(Format.Bits) + "-bit ";
+    if (Format.PixStyle == pix_style::RGBA)
+        return Name + (Format.HasAlpha ? "RGBA" : "RGB");
+    if (!Format.HasChroma)
+        Name += "gray";
+    else
+    {
+        static const char* const Names[3][3] = // Horizontal, vertical
+        {
+            { "4:4:4", "4:4:0", nullptr },
+            { "4:2:2", "4:2:0", nullptr },
+            { "4:1:1", nullptr, "4:1:0" },
+        };
+        auto Subsampling = Format.Chroma_Shift_h < 3 && Format.Chroma_Shift_v < 3 ? Names[Format.Chroma_Shift_h][Format.Chroma_Shift_v] : nullptr;
+        Name += "YUV";
+        if (Subsampling)
+            Name += string(1, ' ') + Subsampling;
+    }
+    if (Format.HasAlpha)
+        Name += " with alpha";
+    return Name;
+}
+
+//***************************************************************************
 // Direct (planar R, G, B, A lines to interleaved line, no JPEG2000-RCT)
 //***************************************************************************
 
