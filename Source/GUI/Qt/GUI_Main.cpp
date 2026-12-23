@@ -1124,6 +1124,8 @@ void GUI_Main::Menu_Update()
     {
         if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && Uncompressed.empty())
             Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("The checksums are computed by FFmpeg: not available for a package which can not be encoded")); // FFmpeg may not read it
+        else if (i == operation::Report_FrameMd5 && Analyzable.size() == 1 && !IsFrameMd5Possible(Packages[Analyzable.front()]))
+            Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("The checksums are computed by FFmpeg: not available for DPX files whose offsets to the image data are not the same"));
         else if (i == operation::Report_Rules && Analyzable.size() == 1 && !Options.RuleSets())
             Menu_Enable(Menu_Reports_List[i], false, Busy ? Running : tr("No rule set is active (Options > Preferences... > Rules)")); // The library would take all of them
         else
@@ -1204,6 +1206,13 @@ bool GUI_Main::IsEncodable(const gui_package& Package)
 {
     // Content which the library refuses to encode, or nothing to encode
     return Package.Kind == gui_package::Kind_Uncompressed && !Package.IsNotEncodable && !Package.Tracks.empty();
+}
+
+//---------------------------------------------------------------------------
+bool GUI_Main::IsFrameMd5Possible(const gui_package& Package)
+{
+    // FFmpeg must be able to read the package. DPX content encoded only with the full check: the library refuses it for the checksums alone
+    return IsEncodable(Package) && std::none_of(Package.Tracks.begin(), Package.Tracks.end(), [](const gui_track& Track) { return Track.NeedsCheck && Track.Flavor.startsWith(QLatin1String("DPX/")); });
 }
 
 //---------------------------------------------------------------------------
@@ -1530,7 +1539,12 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
             Arguments = Options.Arguments(Operation_Encode);
             Arguments << Operation.MoreArguments;
             if (Operation.Kind == operation::Command)
+            {
+                // Nothing is done: the log file stays the one of the last operation
+                for (int Pos; (Pos = (int)Arguments.indexOf(QStringLiteral("--log-name"))) >= 0;)
+                    Arguments.erase(Arguments.begin() + Pos, Arguments.begin() + qMin(Pos + 2, (int)Arguments.size()));
                 Arguments << QStringLiteral("--display-command");
+            }
             Arguments << QStringLiteral("--no-decode") << QStringLiteral("--encode"); // The Matroska files of the package are not decoded
             const QStringList MoreOutputOptions = QProcess::splitCommand(Options.Value(QStringLiteral("MoreOutputOptions")));
             if (MoreOutputOptions.isEmpty())
@@ -1543,6 +1557,8 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
             else
             {
                 // Form of the command line of the encoder: what follows the output file is for the encoder
+                if (!Package.IsDirectory)
+                    Arguments << QStringLiteral("--file");
                 for (const QString& Input : Inputs)
                     Arguments << QStringLiteral("-i") << Input;
                 Arguments << Operation.Output;
@@ -1582,7 +1598,7 @@ QStringList GUI_Main::Operation_Arguments(const operation& Operation) const
                 // Not only an analysis: FFmpeg then reads the content for the checksums, without encoding
                 if (Options.Arguments(Operation_Encode).contains(QStringLiteral("--framemd5-an")))
                     Arguments << QStringLiteral("--framemd5-an"); // Same content as the file written during an encoding
-                const QString BinName = Options.Value(QStringLiteral("BinName"));
+                const QString BinName = Options.Program_FileName();
                 if (!BinName.isEmpty())
                     Arguments << QStringLiteral("--bin-name") << BinName; // The FFmpeg program of the encodings
                 Arguments << QStringLiteral("--framemd5-name") << Operation.Output;
@@ -2153,7 +2169,10 @@ void GUI_Main::Operation_Finish(const operation& Operation)
         case operation::Decode  : Decode_Finish(Operation, Package, Result); break;
         case operation::Check   : Check_Finish(Operation, Package, Result); break;
         case operation::Command : if (Result == Result_Ok)
+                                  {
                                       Operations_Command = Done->Out.trimmed();
+                                      Operations_Command_FileName = Reversibility_FileName(Done->Arguments);
+                                  }
                                   break;
         case operation::Report  : Report_Finish(Operation, Package, Result); break;
     }
@@ -2461,7 +2480,7 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
         {
             case Result_Ok          : Text = Checked == gui_compressed::Checked_Reversibility ? tr("Encoded, reversibility checked") : (Checked == gui_compressed::Checked_Decoding ? tr("Encoded, decoding checked") : tr("Encoded")); break;
             case Result_Canceled    : Text = tr("Encoded, the check was canceled"); break;
-            case Result_Failed      : Text = Checked == gui_compressed::Checked_No && Check_IsFull(Operation) ? tr("Encoded, the check failed") : tr("Encoded, with errors after the encoding"); break;
+            case Result_Failed      : Text = Checked == gui_compressed::Checked_No && Done->IsCheckFull ? tr("Encoded, the check failed") : tr("Encoded, with errors after the encoding"); break;
         }
         if (Result == Result_Ok)
             Text = Status_Warnings(Text, Package.HasWarnings);
@@ -2681,6 +2700,7 @@ void GUI_Main::Operations_End()
     const QString ErrorText = Operations_ErrorText;
     const QStringList Hints = Operations_Hints;
     const QString Command = Operations_Command;
+    const QString Command_FileName = Operations_Command_FileName;
     const QString Note = Operations_Note;
     QString Message = Operations_Message;
     quint64 Message_Package = 0;
@@ -2701,6 +2721,7 @@ void GUI_Main::Operations_End()
     Operations_ErrorText.clear();
     Operations_Hints.clear();
     Operations_Command.clear();
+    Operations_Command_FileName.clear();
 
     // Views
     View_Refresh();
@@ -2728,7 +2749,7 @@ void GUI_Main::Operations_End()
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
-        Command_Show(Command);
+        Command_Show(Command, Command_FileName);
     Saves_After(); // It was waiting for the end of this batch
 
     // The Metadata view, if shown, needs all the files of the packages which were just read quickly; not after a cancellation
@@ -3103,10 +3124,9 @@ void GUI_Main::Errors_Show(const QString& Name, const QString& Text, const QStri
 }
 
 //---------------------------------------------------------------------------
-void GUI_Main::Command_Show(const QString& Command)
+void GUI_Main::Command_Show(const QString& Command, const QString& FileName)
 {
     // The command does not work without the file written for it, and deletes it after its use
-    QString FileName = Options.Value(QStringLiteral("ReversibilityFileName"));
     QStringList Notes;
     if (FileName.isEmpty())
         Notes << tr("The reversibility data file was written in the temporary directory of the system, the command needs it and deletes it after its use.");

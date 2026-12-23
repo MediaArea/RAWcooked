@@ -132,7 +132,7 @@ double GUI_Main::Encoding_Part(const encoding& Encoding) const
     }
 
     // The progress is the one of each phase, the analysis is short and the check is nearly as long as the encoding
-    const double Encoder_Part = GUI_Options::Check_IsFull(Encoding.Arguments) ? 0.6 : 1; // The preferences may be other ones now
+    const double Encoder_Part = Encoding.Worker->IsCheckFull() ? 0.6 : 1; // As told by the run: the library may decide the check from the content
     switch (Encoding_Phase(Encoding))
     {
         case GUI_Job::Phase_Files   : return Part * Files_Part;
@@ -1635,8 +1635,10 @@ void GUI_Main::Queue_Restored(bool IsCanceled)
         const operation::kind Kind = Operation.Kind;
         const QStringList Files_Json = Json_Texts(Item.Json, QStringLiteral("Files"));
         bool IsPossible;
-        if (Kind == operation::Encode || (Kind == operation::Report && Operation.Which == operation::Report_FrameMd5))
+        if (Kind == operation::Encode)
             IsPossible = IsEncodable(Packages[Pos]);
+        else if (Kind == operation::Report && Operation.Which == operation::Report_FrameMd5)
+            IsPossible = IsFrameMd5Possible(Packages[Pos]);
         else if (Kind == operation::Report)
             IsPossible = Packages[Pos].Kind == gui_package::Kind_Uncompressed;
         else

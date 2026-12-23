@@ -45,7 +45,7 @@ enum message_kind : quint8
     Message_Request = 1,    // To the process: arguments and configuration of the job
     Message_Cancel,         // To the process
     Message_Answer,         // To the process: yes, apply to all
-    Message_Progress,       // From the process: phase, current, total, text, encoder started, encoded, count of writes which are never cut and file of one of them
+    Message_Progress,       // From the process: phase, current, total, text, encoder started, encoded, full check after the encoder, count of writes which are never cut and file of one of them
     Message_Log,            // From the process: text
     Message_Question,       // From the process: is overwrite, text (file name), extra text, can apply to all
     Message_Results,        // From the process: results of the job
@@ -137,6 +137,7 @@ struct GUI_Worker::private_data
     QString                     Text;
     bool                        IsEncoderStarted = false;
     bool                        IsEncoded = false;
+    bool                        IsCheckFull = false;
     QString                     Log;
     quint32                     Writing = 0;
     QString                     Writing_FileName;
@@ -407,6 +408,12 @@ QString GUI_Worker::Log_Take()
 }
 
 //---------------------------------------------------------------------------
+bool GUI_Worker::IsCheckFull() const
+{
+    return Data->IsCheckFull;
+}
+
+//---------------------------------------------------------------------------
 quint32 GUI_Worker::Writing(QString& FileName) const
 {
     FileName = Data->Writing_FileName;
@@ -481,7 +488,7 @@ void GUI_Worker::OnReadyRead()
             case Message_Progress:
             {
                 qint32 Phase = 0;
-                Stream >> Phase >> Data->Current >> Data->Total >> Data->Text >> Data->IsEncoderStarted >> Data->IsEncoded >> Data->Writing >> Data->Writing_FileName;
+                Stream >> Phase >> Data->Current >> Data->Total >> Data->Text >> Data->IsEncoderStarted >> Data->IsEncoded >> Data->IsCheckFull >> Data->Writing >> Data->Writing_FileName;
                 Data->Phase = Phase;
                 break;
             }
@@ -762,14 +769,14 @@ void worker_state::Progress_Send()
         Current = Current_Last;
         Total = Total_Last;
     }
-    bool IsEncoderStarted, IsEncoded;
-    Job->Encoder_State(IsEncoderStarted, IsEncoded);
+    bool IsEncoderStarted, IsEncoded, IsCheckFull;
+    Job->Encoder_State(IsEncoderStarted, IsEncoded, IsCheckFull);
     QByteArray Content;
     QDataStream Stream(&Content, QIODevice::WriteOnly);
     Stream_Init(Stream);
     QString Writing_FileName;
     const quint32 Writing = GUI_Job::Files_Writing(Writing_FileName);
-    Stream << (quint8)Message_Progress << (qint32)Job->Phase() << Current << Total << Text << IsEncoderStarted << IsEncoded << Writing << Writing_FileName;
+    Stream << (quint8)Message_Progress << (qint32)Job->Phase() << Current << Total << Text << IsEncoderStarted << IsEncoded << IsCheckFull << Writing << Writing_FileName;
     Write(Content);
 }
 

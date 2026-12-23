@@ -941,6 +941,7 @@ struct job_results
     bool                        Messages_IsOutput = false; // The errors are the last lines of the output
     bool                        IsEncoderStarted = false;
     bool                        IsEncoded = false;
+    bool                        IsCheckFull = false;
     bool                        IsEncoderMissing = false;
 
     void                        Set(GUI_Job* Job) const;
@@ -955,6 +956,7 @@ void job_results::Set(GUI_Job* Job) const
     Job->Messages_Info = Messages[Message_Info];
     Job->IsEncoderStarted = IsEncoderStarted;
     Job->IsEncoded = IsEncoded;
+    Job->IsCheckFull = IsCheckFull;
     Job->IsEncoderMissing = IsEncoderMissing;
 }
 
@@ -991,6 +993,7 @@ struct GUI_Job::private_data
     // Encoder
     std::atomic<bool>           IsEncoderStarted{ false };
     std::atomic<bool>           IsEncoded{ false };
+    std::atomic<bool>           IsCheckFull{ false };
     std::atomic<bool>           IsEncoderMissing{ false };
 
     // Question waiting for its answer
@@ -1025,6 +1028,7 @@ void GUI_Job::private_data::Results_Get(job_results& Results, const std::vector<
     Messages_Lines(Written, Recorded, Results.Messages);
     Results.IsEncoderStarted = IsEncoderStarted;
     Results.IsEncoded = IsEncoded;
+    Results.IsCheckFull = IsCheckFull;
     Results.IsEncoderMissing = IsEncoderMissing;
 }
 
@@ -1292,6 +1296,7 @@ int GUI_Job::private_data::Run_Callback(const std::string& Command, std::string*
     {
         std::lock_guard<std::mutex> Lock(Data->Core_Mutex);
         if (Data->Core)
+        {
             for (const stream& Stream : Data->Core->Output.Streams)
             {
                 if (FrameCount < Stream.FrameCount)
@@ -1299,6 +1304,8 @@ int GUI_Job::private_data::Run_Callback(const std::string& Command, std::string*
                 if (Duration < Stream.Duration)
                     Duration = Stream.Duration;
             }
+            Data->IsCheckFull = Data->Core->Global.Actions[Action_Check]; // The library may have set it from the content
+        }
     }
     console_state* Console = Console_Get();
     {
@@ -1819,10 +1826,11 @@ QString GUI_Job::Log_Take()
 }
 
 //---------------------------------------------------------------------------
-void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone) const
+void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone, bool& IsCheckFull_) const
 {
     IsStarted = Data->IsEncoderStarted;
     IsDone = Data->IsEncoded;
+    IsCheckFull_ = Data->IsCheckFull;
 }
 
 //---------------------------------------------------------------------------
@@ -1945,7 +1953,7 @@ QByteArray GUI_Job::Results_Save() const
     Stream << Attachments << Attachments_FileSize << IsCompressed << (quint32)Compressed.size();
     for (const gui_compressed& Item : Compressed)
         Stream << Item;
-    Stream << Out << Err << IsEncoderStarted << IsEncoded << IsEncoderMissing
+    Stream << Out << Err << IsEncoderStarted << IsEncoded << IsCheckFull << IsEncoderMissing
            << Messages_Error << Messages_Error_IsOutput << Messages_Warning << Messages_Info
            << (bool)Data->IsCanceled << (bool)Data->IsRefused;
     return Bytes;
@@ -1978,7 +1986,7 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
         Compressed.push_back(Item);
     }
     bool Canceled = false, Refused = false;
-    Stream >> Out >> Err >> IsEncoderStarted >> IsEncoded >> IsEncoderMissing
+    Stream >> Out >> Err >> IsEncoderStarted >> IsEncoded >> IsCheckFull >> IsEncoderMissing
            >> Messages_Error >> Messages_Error_IsOutput >> Messages_Warning >> Messages_Info
            >> Canceled >> Refused;
     if (Stream.status() != QDataStream::Ok)
@@ -2100,7 +2108,7 @@ quint32 GUI_Job::Files_Writing(QString& FileName)
 {
     string Name;
     const size_t Count = File_Critical_Files(&Name);
-    FileName = Count ? QString::fromUtf8(Name.data(), (int)Name.size()) : QString();
+    FileName = Count ? FromLocal(Name) : QString();
     return (quint32)Count;
 }
 

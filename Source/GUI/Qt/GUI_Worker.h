@@ -67,6 +67,7 @@ public:
     GUI_Job::phase              Phase() const;
     void                        Progress(quint64& Current, quint64& Total, QString& Text) const;
     QString                     Log_Take();
+    bool                        IsCheckFull() const;    // The full check follows the encoder
     quint32                     Writing(QString& FileName) const; // Files whose write is never cut (edit): count of the writes in progress, and the file of one of them
     quint64                     Messages() const;       // Count of the messages of the process: it does not answer if the count does not change
 

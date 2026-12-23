@@ -465,8 +465,10 @@ static const gui_option Options_List[] =
         // Not an option of the library: the caller builds the command line of the encoding with it
         "MoreOutputOptions", Group_Encoding, QT_TRANSLATE_NOOP("GUI_Options", "FFmpeg options after the output file"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "Arguments given as they are to FFmpeg after the name of the Matroska file, e.g. for another output of FFmpeg. "
+        "Arguments given to FFmpeg after the name of the Matroska file, e.g. for another output of FFmpeg. "
         "They are separated by spaces, with double quotes around an argument which has spaces. "
+        "Some of them are not given to FFmpeg, RAWcooked uses them itself: its own options, "
+        "e.g. -r (reversibility data file), -s (maximum size of attachments), -y and -n (existing files), and -ss, -to, -t, -frames:v (range of files). "
         "The license options and --display-command are not accepted here: see Options > License... and Actions > Show the FFmpeg command..."),
         gui_option::Type_Arguments,
         "",
@@ -682,6 +684,7 @@ struct options_requests
     bool                        FrameMd5_IsSet = false;
     QString                     FrameMd5_FileName;
     QString                     Log_FileName;
+    QString                     Program_FileName;
 
     explicit options_requests(const QStringList& Arguments)
     {
@@ -718,6 +721,8 @@ struct options_requests
                 CheckPadding_IsSet = false;
             else if (Argument == QLatin1String("--framemd5") || Argument == QLatin1String("--framemd5-an"))
                 FrameMd5_IsSet = true;
+            else if (Argument == QLatin1String("--no-framemd5"))
+                FrameMd5_IsSet = false;
             else if (Argument == QLatin1String("--framemd5-name") && HasValue)
             {
                 FrameMd5_IsSet = true;
@@ -725,6 +730,14 @@ struct options_requests
             }
             else if (Argument == QLatin1String("--log-name") && HasValue)
                 Log_FileName = Arguments[++i];
+            else if ((Argument == QLatin1String("--bin-name") || Argument == QLatin1String("-b")) && HasValue)
+            {
+                // Same option for the libavcodec library, known by its name
+                const QString& FileName = Arguments[++i];
+                static const QRegularExpression Library(QRegularExpression::anchoredPattern(QStringLiteral(LIBRARY_NAME)));
+                if (!Library.match(QDir::fromNativeSeparators(FileName).section(QLatin1Char('/'), -1)).hasMatch())
+                    Program_FileName = FileName;
+            }
         }
     }
 };
@@ -1173,6 +1186,12 @@ bool GUI_Options::FrameMd5_IsSet(const QStringList& Arguments)
 QString GUI_Options::FrameMd5_FileName(const QStringList& Arguments)
 {
     return options_requests(Arguments).FrameMd5_FileName;
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Options::Program_FileName() const
+{
+    return options_requests(Arguments(Operation_Encode)).Program_FileName;
 }
 
 //---------------------------------------------------------------------------

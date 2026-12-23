@@ -319,7 +319,7 @@ void GUI_Main::Encodings_Start()
 
 //---------------------------------------------------------------------------
 // Reversibility data file chosen by the user, empty if it is the default one, whose name is different for each process
-static QString Reversibility_FileName(const QStringList& Arguments)
+QString GUI_Main::Reversibility_FileName(const QStringList& Arguments)
 {
     // What follows --encode is the files and the options of the encoder, which has a -r too
     for (auto i = Arguments.lastIndexOf(QStringLiteral("--encode")) - 2; i >= 0; i--)

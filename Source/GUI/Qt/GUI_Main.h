@@ -344,6 +344,7 @@ private:
     QString                     Operations_ErrorText; // Errors of the failed operations of the current batch
     QStringList                 Operations_Hints; // What the user can do about these errors
     QString                     Operations_Command; // FFmpeg command, shown when the current batch ends
+    QString                     Operations_Command_FileName; // Reversibility data file of this command, if chosen by the user
     bool                        Job_Refused = false; // The user answered no to a question of the current job
     int                         Warnings_Shown = 0; // Warnings of the current job already shown with a question
     struct check_result
@@ -384,7 +385,7 @@ private:
     QDialog*                    Text_Create(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Dialog with a text in a fixed font. Buttons, if they have a text: Copy copies it, Other accepts the dialog
     bool                        Text_Show(const QString& Title, const QString& Message, const QString& Text, const QStringList& Notes, const QString& Copy, const QString& Other); // Same, shown until it is closed; true if it is by Other
     void                        Errors_Show(const QString& Name, const QString& Text, const QStringList& Hints);
-    void                        Command_Show(const QString& Command);
+    void                        Command_Show(const QString& Command, const QString& FileName); // FileName: reversibility data file chosen by the user, else empty
 
     // Encodings, decodings, checks and reports in the background: each one in a process of its own (GUI_Worker), the window stays usable.
     // They run at the same time up to a count from the preferences, the other ones wait in the queue. The reports do not wait for the other
@@ -508,6 +509,7 @@ private:
     bool                        History_IsFailed = false; // Said once
     after                       After = After_Nothing;
     bool                        After_IsPending = false; // The queue is empty, what the user asked for is not done yet
+    static QString              Reversibility_FileName(const QStringList& Arguments); // Of an encoding: file chosen by the user, else empty
     static GUI_Job::phase       Encoding_Phase(const encoding& Encoding); // Of a running operation, also with --quiet for a decoding or a check
     static double               Encoding_Phase_Part(const encoding& Encoding); // Done part of the current phase, from 0 to 1, negative if unknown
     static bool                 Report_IsQuick(const operation& Operation); // Report which does not read all the content
@@ -673,6 +675,7 @@ private:
     std::vector<size_t>         Selection_Encode() const; // Same, for the packages which can be encoded
     std::vector<size_t>         Selection_Decode() const; // Same, for the packages which can be decoded or checked
     static bool                 IsDecodable(const gui_package& Package);
+    static bool                 IsFrameMd5Possible(const gui_package& Package); // The frame checksums can be computed by FFmpeg
     static QStringList          Decodable_Files(const gui_package& Package); // Matroska files of a package which can be decoded, empty for a directory whose Matroska files can all be decoded
     bool                        Close(const std::vector<size_t>& List, bool IsWindow = false); // Asks about unsaved modifications, false if the packages are not closed now (IsWindow: the window is being closed)
     std::vector<size_t>         Selected(bool AllIfNone) const; // Selected packages, all the packages which the Files view shows if none is selected and AllIfNone

@@ -737,7 +737,7 @@ void GUI_Main::OnMenu_Reports(int Report)
     const std::vector<size_t> List = Selection(gui_package::Kind_Uncompressed);
     if (List.size() != 1 || Report < 0 || Report >= operation::Report_Max)
         return; // A report is about the files of a package
-    if (Report == operation::Report_FrameMd5 && !IsEncodable(Packages[List.front()]))
+    if (Report == operation::Report_FrameMd5 && !IsFrameMd5Possible(Packages[List.front()]))
         return; // FFmpeg computes the checksums: it must be able to read the package
     if (Report == operation::Report_Rules && !Options.RuleSets())
         return; // The library would take all the rule sets

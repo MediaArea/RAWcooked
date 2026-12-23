@@ -112,6 +112,7 @@ public:
     bool                        CheckPadding_IsSet() const;     // Padding bits checked in all the files or not checked, else the library decides from the first file
     static bool                 FrameMd5_IsSet(const QStringList& Arguments); // Same for a framemd5 file which is written
     static QString              FrameMd5_FileName(const QStringList& Arguments); // Empty: name of the first input followed by .framemd5
+    QString                     Program_FileName() const;       // FFmpeg program of the encodings; empty: the default one
     QString                     Log_FileName() const;           // Also the one of a decoding and of a check; empty: no log file
 
     // Not stored in the settings
