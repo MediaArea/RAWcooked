@@ -133,9 +133,17 @@ static bool Template_Match(const QString& Template, const QString& Name)
 
 //---------------------------------------------------------------------------
 // Options of the analysis as one text, for knowing if they change
+// Without the ones about how the files are read: they do not change the result
 static QString Analysis_Options(const GUI_Options& Options)
 {
-    return Options.Arguments(Operation_Analyze).join(QLatin1Char('\n'));
+    QStringList Arguments = Options.Arguments(Operation_Analyze);
+    for (const QString& Name : { QStringLiteral("--io"), QStringLiteral("--io-threads") })
+    {
+        const int Pos = (int)Arguments.indexOf(Name);
+        if (Pos >= 0)
+            Arguments.erase(Arguments.begin() + Pos, Arguments.begin() + qMin(Pos + 2, (int)Arguments.size())); // With its value
+    }
+    return Arguments.join(QLatin1Char('\n'));
 }
 
 //***************************************************************************
