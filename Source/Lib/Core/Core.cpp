@@ -504,7 +504,11 @@ bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info*
     // Init
     SingleFile.Actions = Global.Actions;
     if (Global.AnalyzeOnly && SingleFile.ParserCode == Parser_Matroska)
-        SingleFile.Actions.reset(Action_Conch); // Compressed content is only listed, its conformance check would decode it
+    {
+        // Compressed content is only listed, its conformance check and its check (set if another content needs it) would decode it
+        SingleFile.Actions.reset(Action_Conch);
+        SingleFile.Actions.reset(Action_Check);
+    }
     if (OverrideCheckPadding)
         SingleFile.Actions.set(Action_CheckPadding);
     SingleFile.Hashes = Global.Hashes;
@@ -1621,7 +1625,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         }
         if (!Range_Info.empty() && (Global.Actions[Action_Decode] || Global.Actions[Action_Check]) && (!Global.Quiet || Global.Log))
             Info += "\nInfo: " + Range_Info + '.';
-        if (Global.Actions[Action_Check] && !Global.Errors.HasErrors())
+        if (Global.Actions[Action_Check] && !Global.AnalyzeOnly && !Global.Errors.HasErrors())
         {
             if (Result)
                 Result->Checked = Range_Count ? compressed::checked::Range : HasCheckedReversibility ? compressed::checked::Reversibility : compressed::checked::Decoding;
@@ -1629,7 +1633,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
                 Info += "\nInfo: " + Checked_Text + ", no issue detected.";
         }
     }
-    if (Global.Actions[Action_Check] && Global.Errors.HasErrors() && !Range_IsRefused)
+    if (Global.Actions[Action_Check] && !Global.AnalyzeOnly && Global.Errors.HasErrors() && !Range_IsRefused)
         Info += "\nInfo: " + Checked_Text + ", issues detected, see below.";
     if (!NotListed.empty() && !Global.Quiet)
     {
