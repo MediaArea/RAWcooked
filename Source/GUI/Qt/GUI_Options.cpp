@@ -119,7 +119,7 @@ static const gui_option Options_List[] =
     {
         "Threads", Group_General, QT_TRANSLATE_NOOP("GUI_Options", "Threads (-threads)"),
         QT_TRANSLATE_NOOP("GUI_Options",
-        "Count of threads of the FFmpeg encoder and of the decoding. "
+        "Count of threads for FFmpeg encoding and decoding. "
         "By default FFmpeg decides for the encoding and the decoding uses all the threads of the processor."),
         gui_option::Type_Number,
         "-threads %1",
