@@ -49,7 +49,9 @@ The number sequence within the filename can be formed with leading zero padding 
 
 `RAWcooked` has no strict expectations of a complete, continuous number sequence: breaks in the sequence  - e.g. 47.dpx, 48.dpx, 65.dpx, 66.dpx - are reported and you are asked if the encoding should continue (```-y``` or ```-n``` answers for you), unless you specify that you accept them with the ```--accept-gaps``` flag (included in ```--all```) or that you reject them with the ```--no-accept-gaps``` flag.
 
-All the files of the folder and of its subfolders are encoded or stored as attachments, including the hidden files, as a ZIP archiver does. The encoding is stopped with an error if a subfolder can not be read (e.g. due to missing access rights).
+All the files of the folder and of its subfolders are encoded or stored as attachments, including the hidden files, as a ZIP archiver does, except the excluded ones (see below). The encoding is stopped with an error if a subfolder can not be read (e.g. due to missing access rights).
+
+Files and subfolders written by systems and storage devices (e.g. `.DS_Store`, `Thumbs.db`, `@eaDir`, `._name.dpx` next to `name.dpx`, see ```--help``` for the whole list) are excluded: they are not in the Matroska, an information message lists them. Other names are excluded with ```--exclude``` (e.g. ```--exclude "*.raw"```, can be used several times), and ```--no-exclude``` keeps the files and subfolders of the default list. If a checksum file of the folder lists excluded files, a message says it, and a later conformance check of the Matroska (```--conch```, included in ```--all```) needs the same ```--exclude``` and ```--no-exclude``` options.
 
 `RAWcooked` has expectations about the folder and subfolder structures containing the image files, and the Matroska that is created will manage subfolders in this way: 
   

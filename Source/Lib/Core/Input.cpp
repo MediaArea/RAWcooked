@@ -316,7 +316,7 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
             if (CheckIfFilesExist)
             {
                 // File list not available, checking directly if file exists
-                if (access(FullPath.c_str(), 0))
+                if (access(FullPath.c_str(), 0) || Exclusion.IsExcluded(FullPath))
                     break;
             }
             else
@@ -446,7 +446,8 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
         }
 
         // FFmpeg would also read the next files of the sequence present on disk
-        if (OnlyListedFiles && !access((Before + FN + After).c_str(), 0))
+        // FFmpeg would also search the next files of the sequence after a missing one, or read a file which is created before it starts
+        if ((OnlyListedFiles && !access((Before + FN + After).c_str(), 0)) || Exclusion.IsExcluded(Before + FN + After) || Exclusion.HasNext(Before, FileName_EndNumber, After))
             MustCreateFileList = true;
 
         // Several input files: the ones which are in this sequence are not the start of another one
@@ -492,7 +493,143 @@ void input::DetectSequence(bool CheckIfFilesExist, bool OnlyListedFiles, size_t 
 }
 
 //---------------------------------------------------------------------------
-static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed, bool IsDirFromFileRead, bool IsHidden, uintmax_t FileSize = 0, int64_t Time = file_metadata::Time_Unknown)
+directory_exclusion::directory_exclusion(const name_patterns& Patterns_, const string& Directory) :
+    Patterns(&Patterns_),
+    Root(Directory)
+{
+    if (!Root.empty() && Root.back() != '/' && Root.back() != '\\')
+        Root += PathSeparator; // As Directory_List()
+}
+
+//---------------------------------------------------------------------------
+name_patterns::match directory_exclusion::Match(const string& Name, bool IsDirectory, vector<bool>* Used) const
+{
+    return Patterns && Name.size() > Root.size() && !Name.compare(0, Root.size(), Root) ? Patterns->Match(Name, Root.size(), IsDirectory, Used) : name_patterns::Match_No;
+}
+
+//---------------------------------------------------------------------------
+bool directory_exclusion::IsExcluded(const string& Name) const
+{
+    const auto Result = Match(Name, false);
+    return Result == name_patterns::Match_Yes || (Result == name_patterns::Match_IfImage && !access(name_patterns::AppleDouble_Image(Name).c_str(), 0));
+}
+
+//---------------------------------------------------------------------------
+static bool FileName_Less(const string& l, const string& r)
+{
+    return input::FileName_Compare(l, r) < 0;
+}
+
+//---------------------------------------------------------------------------
+bool directory_exclusion::Contains(string Name) const
+{
+    FormatPath(Name);
+    for (auto i = Name.find('/'); i != string::npos && !Directories.empty(); i = Name.find('/', i + 1))
+        if (binary_search(Directories.begin(), Directories.end(), Name.substr(0, i + 1), FileName_Less))
+            return true;
+    return binary_search(Files.begin(), Files.end(), Name, FileName_Less);
+}
+
+//---------------------------------------------------------------------------
+bool directory_exclusion::HasNext(const string& Before, const string& Last, const string& After) const
+{
+    auto Start = Before;
+    FormatPath(Start);
+    for (auto File = upper_bound(Files.begin(), Files.end(), Start + Last + After, FileName_Less); File != Files.end(); ++File)
+    {
+        const auto Order = input::FileName_Compare(File->substr(0, Start.size()), Start);
+        if (Order > 0)
+            break; // No more file of the sequence
+        if (!Order && File->size() > Start.size() + After.size() && !File->compare(File->size() - After.size(), After.size(), After)
+         && File->find_first_not_of("0123456789", Start.size()) >= File->size() - After.size())
+            return true;
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
+void directory_exclusion::End()
+{
+    for (auto List : { &Files, &Directories })
+    {
+        for (auto& Name : *List)
+            FormatPath(Name);
+        if (!is_sorted(List->begin(), List->end(), FileName_Less))
+            sort(List->begin(), List->end(), FileName_Less);
+    }
+}
+
+//---------------------------------------------------------------------------
+void directory_exclusion::Directory_End(vector<FileEntry>& Listed, const state& State)
+{
+    if (AppleDouble.size() == State.AppleDouble)
+        return;
+
+    // Image files which are in this directory, also if they are excluded
+    set<string> Images;
+    for (auto i = State.AppleDouble; i < AppleDouble.size(); i++)
+        Images.insert(name_patterns::AppleDouble_Image(AppleDouble[i].FileName));
+    set<string> Found;
+    for (auto i = State.Listed; i < Listed.size(); i++)
+        if (Images.count(Listed[i].FileName))
+            Found.insert(Listed[i].FileName);
+    for (auto i = State.Files; i < Files.size(); i++)
+        if (Images.count(Files[i]))
+            Found.insert(Files[i]);
+
+    for (auto i = State.AppleDouble; i < AppleDouble.size(); i++)
+        if (Found.count(name_patterns::AppleDouble_Image(AppleDouble[i].FileName)))
+            Files.push_back(AppleDouble[i].FileName);
+        else
+            Listed.push_back(AppleDouble[i]);
+    AppleDouble.erase(AppleDouble.begin() + State.AppleDouble, AppleDouble.end());
+}
+
+//---------------------------------------------------------------------------
+string Names_Info(const string& Text, const vector<string>& Directories, const vector<string>& Files, names_shown Shown)
+{
+    auto Info = "\nInfo: " + Text;
+    if (Shown == Names_Count)
+        return Info + '.';
+    Info += ':';
+    for (const auto& Name : Directories)
+        Info += "\n      " + Name;
+    const auto Count = Shown == Names_All ? Files.size() : min<size_t>(Files.size(), 10);
+    for (size_t i = 0; i < Count; i++)
+        Info += "\n      " + Files[i];
+    if (Count < Files.size())
+        Info += "\n      ...";
+    return Info;
+}
+
+//---------------------------------------------------------------------------
+string input::Exclusion_Info(size_t Path_Pos, names_shown Shown) const
+{
+    string Info;
+    auto Files = Exclusion.Files;
+    auto Directories = Exclusion.Directories;
+    if (!Files.empty() || !Directories.empty())
+    {
+        string Text;
+        if (!Directories.empty())
+            Text += to_string(Directories.size()) + (Directories.size() > 1 ? " directories (with their content)" : " directory (with its content)");
+        if (!Files.empty())
+            Text += (Text.empty() ? "" : " and ") + to_string(Files.size()) + (Files.size() > 1 ? " files" : " file");
+        const auto IsStored = Path_Pos < Exclusion.Root.size() && Exclusion.Root.find_first_of("/\\", Path_Pos) + 1 == Exclusion.Root.size(); // From the name of the directory, as the other names; else (Path_Pos is from an input file) the whole path
+        if (IsStored)
+            for (auto List : { &Files, &Directories })
+                for (auto& Name : *List)
+                    Name.erase(0, Path_Pos);
+        Info += Names_Info(Text + " excluded from the input (see --exclude and --no-exclude)", Directories, Files, Shown);
+    }
+    if (Exclusion.Patterns && Shown != Names_Count)
+        for (const auto& Pattern : Exclusion.Patterns->NotUsed(Exclusion.Patterns_Used))
+            Info += "\nInfo: nothing in the input directory matches --exclude \"" + Pattern + "\".";
+    return Info;
+}
+
+//---------------------------------------------------------------------------
+static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed, directory_exclusion* Exclusion, bool IsDirFromFileRead, bool IsHidden, uintmax_t FileSize = 0, int64_t Time = file_metadata::Time_Unknown)
 {
     if (File_Name != "." && File_Name != "..") // Avoid . and ..
     {
@@ -507,8 +644,22 @@ static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector
             Dir_Name += PathSeparator;
         File_Name_Complete += File_Name;
         IsHidden = IsHidden || (Flags & DirectoryList_InHidden);
+        if (Exclusion)
+            switch (Exclusion->Match(File_Name_Complete, IsDirFromFileRead, &Exclusion->Patterns_Used))
+            {
+                case name_patterns::Match_Yes:
+                    if (IsDirFromFileRead)
+                        Exclusion->Directories.push_back(File_Name_Complete + PathSeparator);
+                    else
+                        Exclusion->Files.push_back(File_Name_Complete);
+                    return false;
+                case name_patterns::Match_IfImage:
+                    Exclusion->AppleDouble.push_back({File_Name_Complete, FileSize, IsHidden, Time});
+                    return false;
+                default:;
+            }
         if (IsDirFromFileRead)
-            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, IsHidden ? (uint8_t)(Flags | DirectoryList_InHidden) : Flags, Failed);
+            return Directory_List(File_Name_Complete.c_str(), Files, Dirs, IsHidden ? (uint8_t)(Flags | DirectoryList_InHidden) : Flags, Failed, Exclusion);
         if ((Flags & DirectoryList_AllFiles) || File_Name_Complete.size()<29 || File_Name_Complete.rfind(".rawcooked_reversibility_data")!=File_Name_Complete.size()-29)
             Files.push_back({File_Name_Complete, FileSize, IsHidden, Time});
     }
@@ -516,11 +667,12 @@ static bool DetectSequence_FromDir_Sub(string Dir_Name, string File_Name, vector
 }
 
 //---------------------------------------------------------------------------
-bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed)
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs, uint8_t Flags, string* Failed, directory_exclusion* Exclusion)
 {
     string Dir_Name2 = Dir_Name;
     bool HasError = false; // Of this directory
     bool HasError_Sub = false; // Of a sub-directory
+    const auto Exclusion_State = Exclusion ? Exclusion->Directory_Begin(Files) : directory_exclusion::state();
     int Error_First = 0;
     const auto SetError = [&](bool& Value)
     {
@@ -560,7 +712,7 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
                 if ((Flags & DirectoryList_SkipHidden) && (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
                     continue;
                 uintmax_t FileSize = ((uintmax_t)FindFileData.nFileSizeHigh << 32) | FindFileData.nFileSizeLow;
-                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, Failed, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0, FileSize, file_metadata::Time_FromSystem(FindFileData.ftLastWriteTime.dwHighDateTime, FindFileData.ftLastWriteTime.dwLowDateTime)))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, NarrowFileName(FindFileData.cFileName), Files, Dirs, Flags, Failed, Exclusion, FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, (FindFileData.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0, FileSize, file_metadata::Time_FromSystem(FindFileData.ftLastWriteTime.dwHighDateTime, FindFileData.ftLastWriteTime.dwLowDateTime)))
                     SetError(HasError_Sub);
             }
             while (FindNextFileW(hFind, &FindFileData));
@@ -601,13 +753,16 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
                     const auto Name = Dir_Name2 + PathSeparator + File_Name;
                     isDir = !(FollowLinks ? stat(Name.c_str(), &Stat) : lstat(Name.c_str(), &Stat)) && S_ISDIR(Stat.st_mode); // A link is not a directory (except with FollowLinks), as when the type is known
                 }
-                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, Failed, isDir, File_Name[0] == '.'))
+                if (DetectSequence_FromDir_Sub(Dir_Name2, File_Name, Files, Dirs, Flags, Failed, Exclusion, isDir, File_Name[0] == '.'))
                     SetError(HasError_Sub);
             }
 
             closedir(Dir);
         }
     #endif
+
+    if (Exclusion)
+        Exclusion->Directory_End(Files, Exclusion_State);
 
     if (HasError && Failed)
     {
@@ -620,6 +775,34 @@ bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEn
         return false;
     SystemError_Set(Error_First);
     return true;
+}
+
+//---------------------------------------------------------------------------
+// The patterns may begin with the input directory: its absolute path, its path as provided, or its name (as it is shown to the user), except if
+// the input directory has a directory with this path
+static void Exclusion_Root(name_patterns& Patterns, const string& Root)
+{
+    vector<string> Roots;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        string Absolute(GetFullPathNameA(Root.c_str(), 0, nullptr, nullptr), '\0');
+        Absolute.resize(Absolute.empty() ? 0 : GetFullPathNameA(Root.c_str(), (DWORD)Absolute.size(), &Absolute[0], nullptr));
+    #else
+        string Absolute;
+        if (Root[0] == '/')
+            Absolute = Root;
+        else if (auto Current = getcwd(nullptr, 0)) // Allocated
+        {
+            Absolute = string(Current) + '/' + Root;
+            free(Current);
+        }
+    #endif
+    Absolute = Path_Clean(Absolute);
+    if (!Absolute.empty())
+        Roots.push_back(Absolute);
+    for (const auto& Name : { Path_Clean(Root), Absolute.substr(Absolute.rfind('/') + 1) })
+        if (!Name.empty() && !IsDir((Root + Name).c_str()))
+            Roots.push_back(Name);
+    Patterns.Root_Remove(Roots);
 }
 
 //---------------------------------------------------------------------------
@@ -644,8 +827,11 @@ int input::AnalyzeInputs(global& Global)
             Global.HasAtLeastOneDir = true;
 
             const auto Files_Begin = Files.size();
-            if (Directory_List(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr))
+            Exclusion = directory_exclusion(Global.Excluded, Global.Inputs[i]);
+            Exclusion_Root(Global.Excluded, Exclusion.Root);
+            if (Directory_List(Global.Inputs[i].c_str(), Files, Global.Actions[Action_Encode] && !Global.AnalyzeOnly ? &Directories : nullptr, 0, nullptr, &Exclusion))
                 return 1; // Its content would be silently missing
+            Exclusion.End();
 
             // Listed again after the encoding
             if (Analyzed_IsNeeded)
@@ -676,6 +862,11 @@ int input::AnalyzeInputs(global& Global)
         return 1;
     }
 
+    if (Files.empty() && (!Exclusion.Files.empty() || !Exclusion.Directories.empty()))
+    {
+        cerr << "Error: all files of the input are excluded (see --exclude and --no-exclude)." << endl;
+        return 1;
+    }
     if (Files.empty())
     {
         cerr << "Error: input file names structure is not recognized.\nPlease contact info@mediaarea.net if you want support of such input." << endl;
@@ -802,7 +993,8 @@ input::comparison input::Analyzed_Compare(global& Global, int64_t Start, const f
                 Current.clear();
                 Current_Directories.clear();
                 Failed.clear();
-                return !Directory_List(Listed_Directory.c_str(), Current, &Current_Directories, DirectoryList_NoMetadata, &Failed);
+                auto Current_Exclusion = directory_exclusion(Global.Excluded, Listed_Directory); // As the first listing
+                return !Directory_List(Listed_Directory.c_str(), Current, &Current_Directories, DirectoryList_NoMetadata, &Failed, &Current_Exclusion);
             }, &Global.Cancel))
         {
             if (!Global.Cancel)

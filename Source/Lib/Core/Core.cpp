@@ -1300,25 +1300,34 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
     if (!ParseInfo.IsDetected)
     {
         bool HashFileParsed;
-        if (Global.Actions[Action_Conch])
+        const auto SearchExcluded = !Global.Edits_Enabled && (!Input.Exclusion.Files.empty() || !Input.Exclusion.Directories.empty()); // Also without conformance check, the hash file would not match the package
+        if (Global.Actions[Action_Conch] || SearchExcluded)
         {
             hashsum HashSum;
             HashSum.HomePath = ParseInfo.Name->substr(Global.Path_Pos_Global);
             FormatPath(HashSum.HomePath);
-            HashSum.List = Global.Hashes;
+            if (Global.Actions[Action_Conch])
+                HashSum.List = Global.Hashes;
             if (ParseInfo.ParseFile_Input_Uncompressed(HashSum, Input, Files_Pos))
                 return 1;
             HashFileParsed = HashSum.IsDetected();
+            if (HashFileParsed && SearchExcluded)
+            {
+                const auto Root = ParseInfo.Name->substr(0, Global.Path_Pos_Global);
+                for (const auto& Name : HashSum.Names)
+                    if (Input.Exclusion.Contains(Root + HashSum.HomePath + Path_Clean(Name)))
+                        Excluded_InHashFiles.push_back(HashSum.HomePath + Name);
+            }
         }
         else
             HashFileParsed = false;
-        if (HashFileParsed)
+        if (HashFileParsed && Global.Actions[Action_Conch])
         {
             auto FileName = ParseInfo.Name->substr(Global.Path_Pos_Global);
             FormatPath(FileName);
             Global.Hashes->Ignore(FileName);
         }
-        else
+        else if (!HashFileParsed)
         {
             unknown Unknown;
             if (ParseInfo.ParseFile_Input_Uncompressed(Unknown, Input, Files_Pos))
@@ -1443,6 +1452,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     bool HasCheckedReversibility = !NoOutputCheck;
     auto DoesNotHaveReversibility = false;
     vector<string> NotListed; // Files without hash or attachments not in the reversibility data, not checked
+    vector<string> NotFound_Excluded; // Files listed in a hash file and not in the package, having an excluded name
     compressed* Result = nullptr; // The file in the results
     size_t Decoding_Frames[decoders_stats::Max] = {};
     double Decoding_Seconds = 0;
@@ -1482,6 +1492,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
         M->NoOutputCheck = NoOutputCheck;
         M->OutputDirectory_MayBeTop = Global.OutputFileName_IsProvided && ParseInfo.Name; // Not for the check after an encoding, the directory of the source files is known
         M->RestoreOwner = Global.RestoreOwner;
+        M->Excluded = &Global.Excluded;
         M->Progress = &Global.Progress;
         M->Decoders_Check = [this] { return !Global.Cancel && Global.CheckFFmpeg(true); }; // FFmpeg libraries for the FFmpeg decoders, before the decoding; the parsing is stopped the same way by a cancellation
         M->Cancel = &Global.Cancel;
@@ -1581,6 +1592,10 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             if (M->Hashes_FromRAWcooked)
                 NotListed = M->Hashes_FromRAWcooked->NotListed;
             NotListed.insert(NotListed.end(), M->Attachments_NotListed.begin(), M->Attachments_NotListed.end());
+            if (M->Hashes_FromAttachments)
+                for (const auto& Name : M->Hashes_FromAttachments->NotFound_Excluded)
+                    if (find(Excluded_InHashFiles.begin(), Excluded_InHashFiles.end(), Name) == Excluded_InHashFiles.end()) // Already shown if it is the check after the encoding
+                        NotFound_Excluded.push_back(Name);
 
             if (Global.Actions[Action_Info] || Global.Log)
             {
@@ -1762,6 +1777,15 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
     cout << Info;
     if (Global.Log)
         *Global.Log += Info;
+    if (!NotFound_Excluded.empty())
+    {
+        // Excluded by the encoding, or lost: never silent; all the names are in the log
+        const auto Text = to_string(NotFound_Excluded.size()) + (NotFound_Excluded.size() > 1 ? " files listed in a checksum file are not in the package, their names are" : " file listed in a checksum file is not in the package, its name is") + " in the excluded names (see --exclude and --no-exclude)";
+        const auto Begin = Info.empty() ? 0 : 1; // Without the first end of line after other lines
+        cout << Names_Info(Text, {}, NotFound_Excluded, Global.Quiet ? Names_Count : Names_First).substr(Begin) << endl;
+        if (Global.Log)
+            *Global.Log += Names_Info(Text, {}, NotFound_Excluded, Names_All).substr(Begin) + '\n';
+    }
 
     return ReturnValue;
 }
@@ -2082,6 +2106,8 @@ int core::Run(const char* argv[], int argc)
     if (Global.Actions[Action_Hash])
     {
         Global.Hashes->NoMoreHashFiles();
+        for (const auto& Name : Excluded_InHashFiles)
+            Global.Hashes->NotSelected(Name); // Known, see the info about these files
         Global.Hashes->Finish();
         Global.Hashes->CheckFromFiles = true;
         Global.Hashes->WouldBeError = true;
@@ -2099,6 +2125,29 @@ int core::Run(const char* argv[], int argc)
     {
         cerr << "Error: track to edit not found (first file " << Global.Edits_FileName << ")." << endl;
         Value = 1;
+    }
+
+    // Info about the excluded files, never silent; all the names are in the log
+    sort(Excluded_InHashFiles.begin(), Excluded_InHashFiles.end(), [](const string& l, const string& r) { return input::FileName_Compare(l, r) < 0; });
+    Excluded_InHashFiles.erase(unique(Excluded_InHashFiles.begin(), Excluded_InHashFiles.end()), Excluded_InHashFiles.end()); // May be in several hash files
+    const auto Exclusion_Info = [&](names_shown Shown)
+    {
+        auto Info = Input.Exclusion_Info(Global.Path_Pos_Global, Shown);
+        if (!Excluded_InHashFiles.empty())
+            Info += Names_Info(to_string(Excluded_InHashFiles.size()) + (Excluded_InHashFiles.size() > 1 ? " files listed in a checksum file are" : " file listed in a checksum file is") + " excluded from the input, the checksum file does not match the package", {}, Excluded_InHashFiles, Shown);
+        return Info;
+    };
+    if (Global.Quiet)
+    {
+        auto Info = Exclusion_Info(Names_Count);
+        if (!Info.empty())
+            cerr << Info.substr(1) << endl;
+        if (Global.Log)
+        {
+            Info = Exclusion_Info(Names_All);
+            if (!Info.empty())
+                *Global.Log += Info.substr(1) + '\n';
+        }
     }
 
     // Info
@@ -2213,7 +2262,7 @@ int core::Run(const char* argv[], int argc)
                 Message += Output.Streams[i].FileName_StartNumber;
                 Message += " --> ";
                 Message += Output.Streams[i].FileName_EndNumber;
-                if (!Output.Streams[i].FileList.empty())
+                if (Output.Streams[i].HasGaps())
                     Message += ", with gaps";
                 Message += ')';
             }
@@ -2231,20 +2280,21 @@ int core::Run(const char* argv[], int argc)
                 Message += Attachment.FileName_In.substr(PrefixSize);
             }
         }
+        string Message_End;
         if (Global.Edits_Accepted && !Global.Edits_Range.empty())
         {
             // Range of files to edit, the other files are not read
             const auto Count = Global.Edits_Range_Count;
             const auto Done = min<uint64_t>(Global.Edits_Files_Done, Count);
-            Message += "\nInfo: range of files " + Global.Edits_Range + ", ";
+            Message_End += "\nInfo: range of files " + Global.Edits_Range + ", ";
             if (Done != Count)
-                Message += to_string(Done) + " of ";
-            Message += to_string(Count) + (Count > 1 ? " files edited" : " file edited");
+                Message_End += to_string(Done) + " of ";
+            Message_End += to_string(Count) + (Count > 1 ? " files edited" : " file edited");
             if (Global.Edits_Range_NotEdited)
-                Message += ", " + to_string(Global.Edits_Range_NotEdited) + (Global.Edits_Range_NotEdited > 1 ? " image files" : " image file") + " not edited";
-            Message += '.';
+                Message_End += ", " + to_string(Global.Edits_Range_NotEdited) + (Global.Edits_Range_NotEdited > 1 ? " image files" : " image file") + " not edited";
+            Message_End += '.';
         }
-        cerr << Message << endl;
+        cerr << Message << Exclusion_Info(Names_First) << Message_End << endl;
         if (Global.Log)
         {
             for (;;)
@@ -2254,7 +2304,7 @@ int core::Run(const char* argv[], int argc)
                     break;
                 Message.erase(Pos, strlen(FlavorNotSupported));
             }
-            *Global.Log += Message;
+            *Global.Log += Message + Exclusion_Info(Names_All) + Message_End;
             *Global.Log += '\n';
         }
     }

@@ -39,8 +39,49 @@ struct DirEntry
     bool IsHidden; // As for a file
 };
 
+// Files and directories (with their content) which are not taken from a directory; the name of this directory is not tested
+struct directory_exclusion
+{
+    const name_patterns*        Patterns = nullptr;
+    string                      Root; // Directory, with its separator
+
+    // What was not taken by the listing, in the order of FileName_Compare() and with '/' as separator after End()
+    vector<string>              Files;
+    vector<string>              Directories; // Their names end with a path separator
+    vector<bool>                Patterns_Used;
+
+    directory_exclusion() {}
+    directory_exclusion(const name_patterns& Patterns, const string& Directory);
+    name_patterns::match Match(const string& Name, bool IsDirectory, vector<bool>* Used = nullptr) const; // Name as in the listing, not excluded if it is not in the directory
+    bool IsExcluded(const string& Name) const; // Same for a file, which may not have been there during the listing
+    bool Contains(string Name) const; // True if the listing did not take this file, or a directory having it; after End()
+    bool HasNext(const string& Before, const string& Last, const string& After) const; // True if the listing did not take a file of a sequence with a number after its last one; after End()
+    void End();
+
+    // For the listing of a directory: AppleDouble files, excluded only if the image file they describe is in the same directory, so not known before the end
+    struct state
+    {
+        size_t                  Listed;
+        size_t                  Files;
+        size_t                  AppleDouble;
+    };
+    vector<FileEntry>           AppleDouble;
+    state Directory_Begin(const vector<FileEntry>& Listed) const { return { Listed.size(), Files.size(), AppleDouble.size() }; }
+    void Directory_End(vector<FileEntry>& Listed, const state& State);
+};
+
+// Names in an info: all the directories, then the files
+enum names_shown
+{
+    Names_Count, // Only the text
+    Names_First, // The first files
+    Names_All,
+};
+string Names_Info(const string& Text, const vector<string>& Directories, const vector<string>& Files, names_shown Shown);
+
 // Files of a directory and of its sub-directories, in the order of the system, also the hidden ones (as ZIP archivers), without the RAWcooked reversibility data files
 // Directories in Dirs if not nullptr; true if a directory can not be read, SystemError() is then the first error
+// Exclusion: what is neither listed nor read, if not nullptr
 // The error is displayed, except if Failed is not nullptr: it is then the first directory which can not be read
 enum directory_list_flags : uint8_t
 {
@@ -51,7 +92,7 @@ enum directory_list_flags : uint8_t
     DirectoryList_InHidden = 1 << 4, // The content of a hidden directory (set by the listing of the sub-directories)
     DirectoryList_NoMetadata = 1 << 5, // Only the names of the directories in Dirs
 };
-bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0, string* Failed = nullptr);
+bool Directory_List(const char* Dir_Name, vector<FileEntry>& Files, vector<DirEntry>* Dirs = nullptr, uint8_t Flags = 0, string* Failed = nullptr, directory_exclusion* Exclusion = nullptr);
 bool IsDir(const char* Name);
 
 // Flavor, frame size and orientation of the first file of a sequence, the other files must have the same ones (FFmpeg would convert their frames)
@@ -69,6 +110,8 @@ class input
 public:
     vector<FileEntry>           Files;
     vector<DirEntry>            Directories; // Directories of the input directory, stored as ZIP archivers do (encoding only)
+
+    directory_exclusion         Exclusion; // Of the input directory
 
     // Commands
     int AnalyzeInputs(global& Global);
@@ -88,6 +131,9 @@ public:
     void Analyzed_File(const string& FileName, uintmax_t FileSize, int64_t Time); // File as it was when it was read by the analysis, (uintmax_t)-1 and Time_Unknown if they must not be compared
     void Analyzed_Sequence(const string& LastFileName); // Sequence whose next file did not exist
     comparison Analyzed_Compare(global& Global, int64_t Start, const file_identities& Outputs, const vector<string>& Outputs_Directories); // Outputs: files and directories written by this run; the errors are set (not after a cancellation, Comparison_Failed is then returned)
+
+    // Files and directories of the input directory which are not input, for the user; empty if none
+    string Exclusion_Info(size_t Path_Pos, names_shown Shown) const;
 
     // Order of file names, negative if Left is before Right, positive if Left is after Right, 0 if same
     static int FileName_Compare(const string& Left, const string& Right);

@@ -49,6 +49,9 @@ private:
     // Reports written during the analysis of the files, if requested
     shared_ptr<reports>         Reports;
 
+    // Files excluded from the input and listed in its hash files
+    vector<string>              Excluded_InHashFiles;
+
     // Parsing of the inputs
     bool                        ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding = false);
     bool                        ParseFile_AdditionalInput(input_base_uncompressed& S, filemap& FileMap, vector<FileEntry>& RemovedFiles, bool OverrideCheckPadding, size_t HeaderSize, const directory* Dir, size_t i, const sequence_format* First, const track_analysis& Analysis);

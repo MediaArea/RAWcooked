@@ -29,6 +29,8 @@ public:
     bool                        WouldBeError = false;
     bool                        NotListed_IsInfo = false; // Files without hash are listed in NotListed, not an error (e.g. attachments added by another tool after the encoding)
     std::vector<string>         NotListed;
+    const name_patterns*        Excluded = nullptr; // Names not taken from an input directory: in NotFound_Excluded if they are listed in a hash file and not found, not an error
+    std::vector<string>         NotFound_Excluded;
 
     // Structs
     struct value
@@ -96,6 +98,7 @@ public:
 
     // Data
     hashes*                     List = nullptr;
+    std::vector<string>         Names; // As listed, relative to HomePath
 
 private:
     string                      Flavor_String() { return string(); } /// Not used

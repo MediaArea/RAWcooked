@@ -7,6 +7,7 @@
 //---------------------------------------------------------------------------
 #include <iostream>
 #include "Lib/Core/Help.h"
+#include "Lib/Common/Common.h"
 using namespace std;
 //---------------------------------------------------------------------------
 
@@ -14,6 +15,23 @@ using namespace std;
 extern const char* LibraryName;
 extern const char* LibraryVersion;
 //---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+static string Excluded_Default_Lines()
+{
+    string Lines, Line;
+    for (auto Name = Excluded_Default; Name->Pattern; Name++)
+    {
+        const auto Item = Name->Pattern + string(Name->IfImage ? " (only if * is an image file of the same directory)" : "") + (Name[1].Pattern ? "," : ".");
+        if (!Line.empty() && 14 + Line.size() + 1 + Item.size() > 79)
+        {
+            Lines += string(14, ' ') + Line + '\n';
+            Line.clear();
+        }
+        Line += (Line.empty() ? "" : " ") + Item;
+    }
+    return Lines + string(14, ' ') + Line + '\n';
+}
 
 //---------------------------------------------------------------------------
 ReturnValue Help(const char* /*Name*/)
@@ -595,6 +613,36 @@ ReturnValue Help(const char* /*Name*/)
         "\n"
         "       --file Unlock the compression of image files, e.g. .dpx. With a single\n"
         "              input file, only this file without the rest of its sequence.\n"
+        "\n"
+        "       --exclude value\n"
+        "              Do not take from the input directory the files and the\n"
+        "              directories (with their content) having the name value: they\n"
+        "              are not in the Matroska file and nothing is checked about them,\n"
+        "              with --edit they are not edited. A message lists the directories\n"
+        "              and the first files, all the names are in the log file (see\n"
+        "              --log-name).\n"
+        "              In value, * is for any characters and ? for one character (use\n"
+        "              quotes, e.g. --exclude \"*.raw\"), upper and lower case letters\n"
+        "              are the same (A to Z). A value with a path separator is a path\n"
+        "              from the input directory (e.g. scan/test.raw, or ./test.raw for\n"
+        "              only the one directly in it), it may also begin with the path or\n"
+        "              the name of the input directory, * and ? are not for a path\n"
+        "              separator. A value ending with a path separator is only for\n"
+        "              directories. An excluded image file is as a missing file of its\n"
+        "              sequence.\n"
+        "              Can be used several times. No effect on an input which is a\n"
+        "              file, nor on what is decoded from a Matroska file.\n"
+        "              If a checksum file of the input lists excluded files, a later\n"
+        "              conformance check of the Matroska file (see --conch) needs the\n"
+        "              same --exclude and --no-exclude options.\n"
+        "              Default names, written by systems and storage devices:\n"
+        ;
+    cout << Excluded_Default_Lines();
+    cout <<
+        "\n"
+        "       --no-exclude\n"
+        "              Do not exclude the default names (see above), only the ones of\n"
+        "              --exclude.\n"
         "\n"
         "       -framerate value\n"
         "              Force the video frame rate value to value.\n"

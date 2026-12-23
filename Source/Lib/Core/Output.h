@@ -47,6 +47,7 @@ struct stream
     bool                        NeedsCheck = false; // The content is encoded only with the check of reversibility (--check)
     shared_ptr<metadata>        Metadata; // Summary of the metadata of the files of the track, if requested
     shared_ptr<metadata_rules>  Rules; // Violations of the rules about the metadata by the files of the track, if rule sets are requested and the format has rules
+    bool                        HasGaps() const { return !FileName_EndNumber.empty() && stoull(FileName_EndNumber) - stoull(FileName_StartNumber) + 1 != FileCount; } // Sequence with missing numbers (FileList is also used without gap, see above)
 };
 struct attachment
 {

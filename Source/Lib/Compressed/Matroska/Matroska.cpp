@@ -590,7 +590,10 @@ void matroska::ParseBuffer()
     if (Actions[Action_Decode] || Actions[Action_Check] || Actions[Action_Conch] || Actions[Action_Info])
         Hashes_FromRAWcooked = new hashes(Errors);
     if (Actions[Action_Conch] || Actions[Action_Info])
+    {
         Hashes_FromAttachments = new hashes(Errors);
+        Hashes_FromAttachments->Excluded = Excluded;
+    }
     if (OutputDirectory_MayBeTop)
         OutputDirectory_MayBeTop = Actions[Action_Check] && !Actions[Action_Decode] && !NoOutputCheck && Directory_Split(FrameWriter_Template->BaseDirectory_Get(), OutputDirectory_Parent, OutputDirectory_Name);
     if (Range && (Actions[Action_Decode] || Actions[Action_Check]))

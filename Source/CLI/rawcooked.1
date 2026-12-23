@@ -457,6 +457,22 @@ Reject the compression if there are missing files within the sequence numbering,
 .B --file
 Unlock the compression of image files, e.g. .dpx. With a single input file, only this file without the rest of its sequence.
 .TP
+.B --exclude \fIvalue
+Do not take from the input directory the files and the directories (with their content) having the name \fIvalue\fR: they are not in the Matroska file and nothing is checked about them, with --edit they are not edited. A message lists the directories and the first files, all the names are in the log file (see --log-name).
+.br
+In \fIvalue\fR, * is for any characters and ? for one character (use quotes, e.g. --exclude "*.raw"), upper and lower case letters are the same (A to Z). A value with a path separator is a path from the input directory (e.g. scan/test.raw, or ./test.raw for only the one directly in it), it may also begin with the path or the name of the input directory, * and ? are not for a path separator. A value ending with a path separator is only for directories. An excluded image file is as a missing file of its sequence.
+.br
+Can be used several times. No effect on an input which is a file, nor on what is decoded from a Matroska file.
+.br
+If a checksum file of the input lists excluded files, a later conformance check of the Matroska file (see --conch) needs the same --exclude and --no-exclude options.
+.br
+Default names, written by systems and storage devices:
+.br
+Thumbs.db, desktop.ini, $RECYCLE.BIN, System Volume Information, .DS_Store, ._* (only if * is an image file of the same directory), .apdisk, .fseventsd, .DocumentRevisions-V100, .Spotlight-V100, .TemporaryItems, .Trashes, .Trash-*, lost+found, @eaDir, #recycle, .@__thumb, @Recycle.
+.TP
+.B --no-exclude
+Do not exclude the default names (see above), only the ones of --exclude.
+.TP
 .B -framerate \fIvalue
 Force the video frame rate value to \fIvalue\fR.
 .br

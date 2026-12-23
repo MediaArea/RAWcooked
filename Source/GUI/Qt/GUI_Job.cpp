@@ -1467,7 +1467,7 @@ static gui_track Track_From(const stream& Source)
     {
         Track.Name = FromLocal(Source.FileName_Template);
         Track.Numbers = FromLocal(Source.FileName_StartNumber) + QLatin1String(" --> ") + FromLocal(Source.FileName_EndNumber);
-        if (!Source.FileList.empty())
+        if (Source.HasGaps())
             Track.Numbers += GUI_Job::tr(", with gaps");
     }
     Track.Flavor = FromLocal(Source.Flavor);
