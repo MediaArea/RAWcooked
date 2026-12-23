@@ -727,14 +727,15 @@ void track_info::End(size_t i)
     Output_End();
     Output_Wait();
 
-    if (!Actions[Action_Decode] && !Actions[Action_Check])
+    const auto IsDecodingChecked = Actions[Action_Decode] || Actions[Action_Check];
+    if (!IsDecodingChecked && !Actions[Action_Conch])
     {
         return;
     }
     if (IsNotDecoded)
         return; // Not decoded, nothing to check
 
-    // Write end of the file if the file is unique per track (no raw frame if there is no cluster e.g. truncated file)
+    // Write end of the file if the file is unique per track, also for the hash of the whole file (no raw frame if there is no cluster e.g. truncated file)
     if (ReversibilityData && ReversibilityData->Unique() && RawFrame)
     {
         RawFrame->AssignBufferView(nullptr, 0);
@@ -745,7 +746,7 @@ void track_info::End(size_t i)
         RawFrame->Process();
 
         // Size of the decoded audio data, else missing or extra blocks (e.g. lost during a remux) would give a shorter or longer file without error
-        if (Audio_DataSize != (uint64_t)-1 && RawFrame->ProcessedSize != Audio_DataSize && Errors)
+        if (IsDecodingChecked && Audio_DataSize != (uint64_t)-1 && RawFrame->ProcessedSize != Audio_DataSize && Errors)
         {
             string OutputInfo = ReversibilityData->Data(reversibility::element::FileName);
             FormatPath(OutputInfo);
@@ -755,7 +756,7 @@ void track_info::End(size_t i)
     }
 
     // Checks
-    if (ReversibilityData && !ReversibilityData->Unique() && Errors)
+    if (IsDecodingChecked && ReversibilityData && !ReversibilityData->Unique() && Errors)
     {
         auto ExtraCount = Range_End == (size_t)-1 ? ReversibilityData->ExtraCount() : 0; // Frames after the reversibility data are not in a range of files
         if (ExtraCount)
