@@ -180,7 +180,6 @@ GUI_Templates::GUI_Templates(const QStringList& Fields_, const check& Check_, QW
     , Fields(Fields_)
     , Check(Check_)
 {
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - Templates"));
 
     // Templates

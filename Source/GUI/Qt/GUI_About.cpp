@@ -33,7 +33,6 @@ GUI_About::GUI_About(QWidget* Parent)
     #else
         resize(840, 540);
     #endif
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - About"));
     setModal(true);
 

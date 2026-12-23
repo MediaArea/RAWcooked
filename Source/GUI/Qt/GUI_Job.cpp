@@ -1859,7 +1859,7 @@ QString GUI_Job::Arguments_Text(const QStringList& Arguments)
 
 //---------------------------------------------------------------------------
 // Same program on both sides: the format only needs to be the same in a build
-static const quint32 Results_Magic = 0x52435231; // "RCR1"
+static const quint32 Results_Magic = 0x52435232; // "RCR2"
 
 //---------------------------------------------------------------------------
 static QDataStream& operator<<(QDataStream& Stream, const gui_field& Field)
@@ -1953,9 +1953,9 @@ QByteArray GUI_Job::Results_Save() const
     Stream << Attachments << Attachments_FileSize << IsCompressed << (quint32)Compressed.size();
     for (const gui_compressed& Item : Compressed)
         Stream << Item;
-    Stream << Out << Err << IsEncoderStarted << IsEncoded << IsCheckFull << IsEncoderMissing
+    Stream << IsEncoderStarted << IsEncoded << IsCheckFull << IsEncoderMissing
            << Messages_Error << Messages_Error_IsOutput << Messages_Warning << Messages_Info
-           << (bool)Data->IsCanceled << (bool)Data->IsRefused;
+           << (bool)Data->IsCanceled;
     return Bytes;
 }
 
@@ -1985,15 +1985,14 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
         Stream >> Item;
         Compressed.push_back(Item);
     }
-    bool Canceled = false, Refused = false;
-    Stream >> Out >> Err >> IsEncoderStarted >> IsEncoded >> IsCheckFull >> IsEncoderMissing
+    bool Canceled = false;
+    Stream >> IsEncoderStarted >> IsEncoded >> IsCheckFull >> IsEncoderMissing
            >> Messages_Error >> Messages_Error_IsOutput >> Messages_Warning >> Messages_Info
-           >> Canceled >> Refused;
+           >> Canceled;
     if (Stream.status() != QDataStream::Ok)
         return false;
     ExitCode = Code;
     Data->IsCanceled = Canceled;
-    Data->IsRefused = Refused;
     return true;
 }
 
@@ -2001,7 +2000,6 @@ bool GUI_Job::Results_Load(const QByteArray& Bytes)
 void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QString& Messages)
 {
     ExitCode = 1;
-    Err += Message + QLatin1Char('\n');
     Messages_Error = QStringList(Message);
     Messages_Error_IsOutput = false;
     Data->IsCanceled = Canceled;
@@ -2009,7 +2007,6 @@ void GUI_Job::Results_Failure(const QString& Message, bool Canceled, const QStri
         return;
 
     // Errors and warnings of the text, as the ones of the output of a job
-    Err += Messages;
     std::vector<message> List;
     message_reader Reader;
     const QStringList Lines = Messages.split(QLatin1Char('\n'));

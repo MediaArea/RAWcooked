@@ -869,7 +869,6 @@ void GUI_Main::After_Ask()
     #endif
     Box->setAttribute(Qt::WA_DeleteOnClose);
     Box->setWindowModality(Qt::WindowModal);
-    After_Box = Box;
     QTimer* Countdown = new QTimer(Box);
     Box->setProperty("Left", After_Delay);
     connect(Countdown, &QTimer::timeout, Box, [Box, Text, Text_Last]()
@@ -886,7 +885,6 @@ void GUI_Main::After_Ask()
     {
         // Once, also if it is refused
         After = After_Nothing;
-        After_Box = nullptr;
         Menu_Update();
         if (Box->clickedButton() && Box->clickedButton() == Box->button(QMessageBox::Yes))
             QMetaObject::invokeMethod(this, [this, Action]() { After_Run(Action); }, Qt::QueuedConnection); // After the end of the dialog
@@ -1178,6 +1176,7 @@ QString GUI_Main::Queue_Kind(const operation& Operation)
         case operation::Report_FrameMd5         : return QStringLiteral("Report_FrameMd5");
         case operation::Report_Sequence         : return QStringLiteral("Report_Sequence");
         case operation::Report_Sequence_Full    : return QStringLiteral("Report_Sequence_Full");
+        case operation::Report_Metadata         :
         default                                 : return QStringLiteral("Report_Metadata");
     }
 }

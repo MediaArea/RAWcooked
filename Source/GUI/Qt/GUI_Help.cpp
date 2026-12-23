@@ -69,18 +69,15 @@ static QString Key(const QKeySequence& Sequence)
 GUI_Help::GUI_Help(QWidget* Parent)
     : QDialog(Parent)
 {
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setWindowTitle(tr("RAWcooked - Help"));
 
     // The keys starting the edition of a value, as the keyboards of the platform name it, and an analysis, as in the menu
     #ifdef Q_OS_MACOS
         const QString EditKey = Key(Qt::Key_Return);
         const QString AnalyzeKey = Key(QKeySequence(QKeySequence::Refresh));
-        const QString PreferencesNote;
     #else
         const QString EditKey = tr("Enter");
         const QString AnalyzeKey = Key(Qt::Key_F5);
-        const QString PreferencesNote = tr("; in the application menu on macOS");
     #endif
 
     Central = new QTabWidget(this);
@@ -140,11 +137,11 @@ GUI_Help::GUI_Help(QWidget* Parent)
         "and, with <i>When the queue has finished</i>, quits, puts the computer to sleep or shuts it down at their end. If the window is closed before, what is not finished can be proposed at the next start. "
         "A question is asked before the start if a disk may not have enough free space; the queue is paused if a disk is nearly full, and goes on when there is space again. "
         "When another program is used, a notification of the system says that the queue, the saves of metadata or the analyses have finished, that an operation failed, that the queue is paused or that an answer is needed (it can be disabled in the preferences).</p>"
-        "<p><b>Options</b> of the command line program are in the preferences (<i>%9</i>%10), "
+        "<p><b>Options</b> of the command line program are in <i>%9</i>, "
         "with a field for the options without a control of their own; they are described in the tab <i>Options</i>. "
         "The license key has its own dialog (<i>Options &gt; License...</i>).</p>"
         ).arg(Key(Qt::CTRL | Qt::Key_D), Key(Qt::CTRL | Qt::Key_O), AnalyzeKey, EditKey, Key(Qt::CTRL | Qt::Key_S), Key(Qt::CTRL | Qt::Key_E),
-            Key(QKeySequence(QKeySequence::Find)), Key(Qt::CTRL | Qt::Key_W), GUI_Options::Preferences_Path().toHtmlEscaped(), PreferencesNote));
+            Key(QKeySequence(QKeySequence::Find)), Key(Qt::CTRL | Qt::Key_W), GUI_Options::Preferences_Path().toHtmlEscaped()));
     Central->addTab(HowTo, tr("How to"));
     // Lines as long as the ones of the text of the library
     Central->addTab(Text_Create(tr(

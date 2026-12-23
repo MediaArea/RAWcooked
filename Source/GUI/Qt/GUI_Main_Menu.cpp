@@ -794,6 +794,7 @@ void GUI_Main::OnMenu_Reports(int Report)
         case operation::Report_FrameMd5      : Title = tr("RAWcooked - Frame checksums report by FFmpeg (framemd5)"); Extension = QStringLiteral(".framemd5"); Filter = tr("framemd5 files (*.framemd5);;All files (*)"); break;
         case operation::Report_Sequence      : Title = tr("RAWcooked - Sequence analysis report (simple)"); Extension = QStringLiteral(".sequence.csv"); break;
         case operation::Report_Sequence_Full : Title = tr("RAWcooked - Sequence analysis report (full)"); Extension = QStringLiteral(".sequence.csv"); break;
+        case operation::Report_Metadata      :
         default                              : Title = tr("RAWcooked - Metadata report"); Extension = QStringLiteral(".metadata.csv"); Filter = tr("CSV files (*.csv);;JSON files (*.json);;All files (*)");
     }
     if (Filter.isEmpty())

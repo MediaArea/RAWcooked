@@ -114,7 +114,7 @@ public:
     static QString              Arguments_Text(const QStringList& Arguments); // Arguments as on a command line, license keys hidden
 
     //-----------------------------------------------------------------------
-    // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run
+    // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run. Without Out and Err, which are in its log
     QByteArray                  Results_Save() const;
     bool                        Results_Load(const QByteArray& Bytes); // False if the bytes are not results
     void                        Results_Failure(const QString& Message, bool Canceled, const QString& Messages = QString()); // A failure without results (e.g. the process ended unexpectedly); Messages: what the library said anyway (text), its errors and warnings are added

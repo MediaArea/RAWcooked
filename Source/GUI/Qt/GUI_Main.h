@@ -35,7 +35,6 @@
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-class GUI_Job;
 class GUI_Worker;
 class GUI_Main_Files;
 class GUI_Main_Metadata;
@@ -531,7 +530,6 @@ private:
     void                        Notify(const QString& Text, bool IsProblem = false); // The user may be in another program
     void                        Queue_End(bool IsCanceled); // The queue is empty. IsCanceled: the user canceled the last one, what was asked for the end of the queue is not done
     void                        Queue_End_Show(); // Summary or errors, then what was asked for the end of the queue, when it can be
-    QPointer<QMessageBox>       After_Box;      // The question about it, during its delay
     void                        After_Ask();    // Nothing is done if the user refuses it in time
     void                        After_Run(after Action);
     gui_summary_item            Summary_Item(const encoding& Encoding, const gui_package& Package); // What does not depend on the results
