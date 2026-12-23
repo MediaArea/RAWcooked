@@ -637,6 +637,43 @@ static links& Links()
 }
 
 //---------------------------------------------------------------------------
+bool Directory_Split(const string& Directory, string& Parent, string& Name)
+{
+    #if defined(_WIN32) || defined(_WINDOWS)
+        const auto Separators = "/\\";
+    #else
+        const auto Separators = "/";
+    #endif
+    const auto Split = [&](const string& Path)
+    {
+        const auto End = Path.find_last_not_of(Separators) + 1; // 0 if there are only path separators
+        const auto Begin = End ? (Path.find_last_of(Separators, End - 1) + 1) : 0;
+        Parent = Path.substr(0, Begin);
+        Name = Path.substr(Begin, End - Begin);
+    };
+
+    Split(Directory);
+    if (Name != "." && Name != "..")
+        return !Name.empty();
+
+    // The name is not in the path
+    #if defined(_WIN32) || defined(_WINDOWS)
+        const auto Path = WideName(Directory.c_str());
+        wstring FullName(GetFullPathNameW(Path.c_str(), 0, nullptr, nullptr), L'\0');
+        if (FullName.empty() || GetFullPathNameW(Path.c_str(), (DWORD)FullName.size(), &FullName[0], nullptr) >= FullName.size())
+            return false;
+        Split(NarrowFileName(FullName.c_str()));
+    #else
+        const auto FullName = realpath(Directory.c_str(), nullptr);
+        if (!FullName)
+            return false;
+        Split(FullName);
+        free(FullName);
+    #endif
+    return !Name.empty();
+}
+
+//---------------------------------------------------------------------------
 // Identity of an open file (Windows) or of a file from its status, false if not available (also a file system without identifiers); with SeveralNames, also false if the file has only one name
 #if defined(_WIN32) || defined(_WINDOWS)
 static bool Links_Id(HANDLE File, links_id& Id, bool SeveralNames)
@@ -683,17 +720,18 @@ static bool Links_Id(const struct stat& Info, links_id& Id, bool SeveralNames)
 #endif
 
 //---------------------------------------------------------------------------
-// Identity of a file from its name, also while the file is open without sharing
-static bool Links_Id(const string& FileName, links_id& Id)
+// Identity of a file from its name, also while the file is open without sharing; with AlsoDirectory, also of a directory
+static bool Links_Id(const string& FileName, links_id& Id, bool AlsoDirectory = false)
 {
 #if defined(_WIN32) || defined(_WINDOWS)
-    const auto Handle = CreateFileW(WideFileName(FileName).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    const auto Handle = CreateFileW(WideFileName(FileName).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, AlsoDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0, nullptr);
     if (Handle == INVALID_HANDLE_VALUE)
         return false;
     const auto IsOk = Links_Id(Handle, Id, false);
     CloseHandle(Handle);
     return IsOk;
 #else
+    (void)AlsoDirectory; // Always
     struct stat Info;
     return !stat(FileName.c_str(), &Info) && Links_Id(Info, Id, false);
 #endif
@@ -741,6 +779,13 @@ bool file_identities::Contains(const string& FileName) const
         return true;
     links_id Id;
     return !Ids.empty() && Links_Id(FileName, Id) && find(Ids.begin(), Ids.end(), array<uint64_t, 3>{ { Id.Volume, Id.File, Id.File_High } }) != Ids.end();
+}
+
+//---------------------------------------------------------------------------
+bool Directory_IsSame(const string& Directory1, const string& Directory2)
+{
+    links_id Id1, Id2;
+    return Links_Id(Directory1, Id1, true) && Links_Id(Directory2, Id2, true) && !(Id1 != Id2);
 }
 
 //---------------------------------------------------------------------------

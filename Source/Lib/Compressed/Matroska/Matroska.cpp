@@ -426,9 +426,9 @@ void matroska::Shutdown()
         return; // Already done, e.g. before the destructor for getting the results of the checks
     Shutdown_IsDone = true;
 
-    // Range of files without a frame in the file (e.g. truncated file), the attachments are written
-    if (Range_Attachments_Wait && Decoding_IsInit && !Decoders_AreMissing && !IsRejected)
-        Range_Attachments_Write();
+    // Range of files without a frame in the file (e.g. truncated file), or no reversibility data for finding the directory of the files, the attachments are written
+    if (Attachments_Wait && (Decoding_IsInit || !Range) && !Decoders_AreMissing && !IsRejected)
+        Attachments_Write();
 
     // Tracks
     for (size_t i = 0; i < TrackInfo.size(); i++)
@@ -585,8 +585,10 @@ void matroska::ParseBuffer()
         Hashes_FromRAWcooked = new hashes(Errors);
     if (Actions[Action_Conch] || Actions[Action_Info])
         Hashes_FromAttachments = new hashes(Errors);
+    if (OutputDirectory_MayBeTop)
+        OutputDirectory_MayBeTop = Actions[Action_Check] && !Actions[Action_Decode] && !NoOutputCheck && Directory_Split(FrameWriter_Template->BaseDirectory_Get(), OutputDirectory_Parent, OutputDirectory_Name);
     if (Range && (Actions[Action_Decode] || Actions[Action_Check]))
-        Range_Attachments_Wait = true; // Nothing is written or checked before the checks of the range of files
+        Attachments_Wait = true; // Nothing is written or checked before the checks of the range of files
     else
         Range = nullptr;
 
@@ -1317,6 +1319,10 @@ bool matroska::Decoding_Init()
     }
     AttachedFile_FileNames_Empty.clear();
 
+    // All the names are known, no file is compared yet; with a range of files, after its init
+    if (!Range)
+        OutputDirectory_Find();
+
     // Check if Hashes check is useful
     if (Hashes_FromRAWcooked)
     {
@@ -1355,6 +1361,8 @@ bool matroska::Decoding_Init()
     // Range of files, once (this function is called at each cluster)
     if (Range && !Range_Track && Range_Init())
         return true;
+    if (Range)
+        OutputDirectory_Find();
 
     // Init
     for (const auto& TrackInfo_Current : TrackInfo)
@@ -1538,7 +1546,7 @@ void matroska::Range_Refuse(const string& Message)
     Range_Error = Message;
     Range_Info.clear();
     Range_Count = 0;
-    Range_Attachments.clear();
+    Attachments_Waiting.clear();
     SetDetected();
     IsRejected = true;
     IsList = true;
@@ -1546,12 +1554,116 @@ void matroska::Range_Refuse(const string& Message)
 }
 
 //---------------------------------------------------------------------------
-void matroska::Range_Attachments_Write()
+void matroska::Attachments_Write()
 {
-    Range_Attachments_Wait = false;
-    for (const auto& Attachment : Range_Attachments)
+    Attachments_Wait = false;
+    OutputDirectory_MayBeTop = false; // Not kept again
+    for (const auto& Attachment : Attachments_Waiting)
         AttachedFile_Write(Attachment.Name, buffer_view(Attachment.Content.Data(), Attachment.Content.Size()), Attachment.IsEmpty);
-    Range_Attachments.clear();
+    Attachments_Waiting.clear();
+}
+
+//---------------------------------------------------------------------------
+bool matroska::OutputDirectory_IsTopOf(const string& Name) const
+{
+    const auto Size = OutputDirectory_Name.size();
+    if (Name.size() <= Size || Name[Size] != '/')
+        return false;
+    #if defined(_WIN32) || defined(_WINDOWS)
+        for (size_t i = 0; i < Size; i++)
+            if (tolower((unsigned char)Name[i]) != tolower((unsigned char)OutputDirectory_Name[i]))
+                return false;
+        return true;
+    #else
+        return !Name.compare(0, Size, OutputDirectory_Name);
+    #endif
+}
+
+//---------------------------------------------------------------------------
+// The names of the files begin with their top directory, so the output directory is the directory which holds it. Comparison only: the output directory may also be
+// the top directory itself, if all the names begin with the name of the output directory, if no file is found from the output directory and if a file is found from
+// the directory which holds it (with a range of files, a file to check)
+void matroska::OutputDirectory_Find()
+{
+    if (!OutputDirectory_MayBeTop)
+        return;
+    OutputDirectory_MayBeTop = false; // Once
+
+    // Names as the frame writer uses them, until Test returns true; with OnlyChecked, not the names of the files out of the range of files
+    const auto Names_Test = [&](const function<bool(const string&)>& Test, bool OnlyChecked)
+    {
+        const auto Data_Test = [&](const reversibility* Data, bool IsRange)
+        {
+            if (!Data)
+                return false;
+            auto Count = Data->Count();
+            if (!Count && Data->Unique())
+                Count = 1;
+            for (size_t i = 0; i < Count; i++)
+            {
+                if (IsRange && !Range_IsSelected[i])
+                    continue;
+                string Name = Data->Data(reversibility::element::FileName, i);
+                FormatPath(Name);
+                FileName_Sanitize(Name);
+                if (!Name.empty() && Test(Name)) // Empty e.g. for the tracks of a file for all the tracks
+                    return true;
+            }
+            return false;
+        };
+        if (Data_Test(ReversibilityData, false))
+            return true;
+        for (const auto& TrackInfo_Current : TrackInfo)
+            if (TrackInfo_Current && !(OnlyChecked && TrackInfo_Current->IsNotDecoded) && Data_Test(TrackInfo_Current->ReversibilityData, OnlyChecked && Range && TrackInfo_Current == Range_Track))
+                return true;
+        for (const auto& AttachedFile : AttachedFiles)
+        {
+            auto Name = AttachedFile.first;
+            if (FileNames_AreLegacy)
+                FileName_LegacyToUTF8(Name);
+            FileName_Sanitize(Name);
+            if (!Name.empty() && Test(Name))
+                return true;
+        }
+        return false;
+    };
+
+    string Top;
+    const auto IsOther = Names_Test([&](const string& Name)
+    {
+        if (Top.empty() && OutputDirectory_IsTopOf(Name))
+            Top = Name.substr(0, OutputDirectory_Name.size() + 1);
+        return Top.empty() || Name.compare(0, Top.size(), Top);
+    }, false);
+    const auto IsCancelled = [&]() { return Cancel && *Cancel; };
+    if (!IsOther && !Top.empty())
+    {
+        const auto IsFoundIn = [&](const string& Directory, bool OnlyChecked)
+        {
+            return Names_Test([&](const string& Name) { return IsCancelled() || File_Exists(Directory + Name); }, OnlyChecked);
+        };
+        Top.pop_back();
+        const auto& Directory = FrameWriter_Template->BaseDirectory_Get();
+        const auto Output = OutputDirectory_Parent + OutputDirectory_Name;
+        if ((Top == OutputDirectory_Name || Directory_IsSame(Output, OutputDirectory_Parent + Top)) // The files are read with the stored name, it may be another directory if only the case differs
+         && !(File_Exists(Directory + Top) && IsFoundIn(Directory, false)) // Any file, also out of the range of files
+         && IsFoundIn(OutputDirectory_Parent, true) && !IsCancelled())
+        {
+            FrameWriter_Template->BaseDirectory_Set(OutputDirectory_Parent);
+            OutputDirectory_Top = Output;
+        }
+    }
+    if (IsCancelled())
+    {
+        // The directory is not known, no attachment is compared; the parsing is stopped at the next test of the cancellation and the run fails
+        Attachments_Wait = false;
+        Attachments_Waiting.clear();
+        return;
+    }
+
+    // Attachments kept until now, or until the checks of the range of files
+    if (Attachments_Wait && !Range)
+        Attachments_Write();
 }
 
 //---------------------------------------------------------------------------
@@ -1873,8 +1985,8 @@ void matroska::ProcessBlock()
                 Range_Refuse("the range of files can not start with " + FileName + ", its frame is not a keyframe (package encoded with -g more than 1)");
                 return;
             }
-            if (Range_Attachments_Wait)
-                Range_Attachments_Write();
+            if (Attachments_Wait)
+                Attachments_Write();
         }
         if (Output_Track && Output_Track != TrackInfo_Current && (Output_Track->Output_IsShared() || TrackInfo_Current->Output_IsShared()))
             Output_Wait(); // Outputs of different tracks may share data (e.g. compound file)
@@ -2342,15 +2454,24 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedxxx_FileSystem
 //---------------------------------------------------------------------------
 void matroska::AttachedFile_Write(const string& Name, const buffer_view& Content, bool IsEmpty)
 {
-    if (Range_Attachments_Wait)
+    // The output directory may be the top directory of the files: known when all the names are known, not if the name of this file is not in a directory with this name
+    if (OutputDirectory_MayBeTop && !Attachments_Wait)
     {
-        // Range of files: written after the checks of the range
-        range_attachment Attachment;
+        auto Name_Sanitized = Name;
+        FileName_Sanitize(Name_Sanitized);
+        OutputDirectory_MayBeTop = OutputDirectory_IsTopOf(Name_Sanitized);
+        Attachments_Wait = OutputDirectory_MayBeTop;
+    }
+
+    if (Attachments_Wait)
+    {
+        // Written after the checks of the range of files, or when the directory of the files is known
+        waiting_attachment Attachment;
         Attachment.Name = Name;
         if (!IsEmpty)
             Attachment.Content.Create(Content.Data(), Content.Size());
         Attachment.IsEmpty = IsEmpty;
-        Range_Attachments.push_back(move(Attachment));
+        Attachments_Waiting.push_back(move(Attachment));
         return;
     }
 

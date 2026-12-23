@@ -41,6 +41,10 @@ void FileName_FromStored(string& Name);
 // path separators at the beginning, empty, "." and ".." parts removed ("/" and, on Windows, "\\" as path separators), "/" as path separator,
 // characters not allowed in file names replaced by "_" on Windows (the name may differ from the source name, a limitation of the platform)
 void FileName_Sanitize(string& Name);
+// Directory which holds a directory (Parent, with a path separator at its end, empty for a name in the current directory) and name of the directory in it, from the full path if it is not in
+// the path (e.g. "."), false if there is none (e.g. root)
+bool Directory_Split(const string& Directory, string& Parent, string& Name);
+bool Directory_IsSame(const string& Directory1, const string& Directory2); // Both names are the ones of the same directory, false also if it can not be known
 // Name of a file which does not exist in the temporary directory of the system (Prefix, identifier of the process, Suffix), empty if no usable temporary directory
 string TempFileName(const string& Prefix, const string& Suffix);
 // Files created next to a file written again by an edit, their name is the name of the file and a suffix
