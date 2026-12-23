@@ -1585,7 +1585,7 @@ int core::ParseFile_Compressed(parse_info& ParseInfo, const string* FileOpenName
             if (Global.Actions[Action_Info] || Global.Log)
             {
                 string Info;
-                if (!M->RAWcooked_LibraryNameVersion_Get().empty())
+                if (!M->IsQuickCheck() && !M->RAWcooked_LibraryNameVersion_Get().empty())
                 {
                     Info += "\nInfo: Reversibility data created by ";
                     Info += M->RAWcooked_LibraryNameVersion_Get();

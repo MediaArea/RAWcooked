@@ -8,9 +8,11 @@
 #include "ThreadPool.h"
 #include "Lib/CoDec/FFV1/FFV1_Frame.h"
 #include "Lib/Utils/RawFrame/RawFrame.h"
+#include "Lib/Transform/Transform.h"
 #include "Lib/Utils/CRC32/ZenCRC32.h"
 #include "Lib/Utils/Trace/Trace.h"
 #include <atomic>
+#include <memory>
 #include <new>
 #include <thread>
 #include <utility>
@@ -511,6 +513,37 @@ bool ffv1_frame::IsKeyFrame(const uint8_t* Buffer, size_t Buffer_Size)
     rangecoder E(Buffer, Buffer_Size, default_state_transitions);
     uint8_t State = states_default;
     return E.b(State);
+}
+
+//---------------------------------------------------------------------------
+bool ffv1_frame::Format(coded_format& Coded, const uint8_t* Buffer, size_t Buffer_Size, bool IsConfigurationRecord)
+{
+    if (IsConfigurationRecord)
+    {
+        // As in OutOfBand()
+        if (Buffer_Size < 4 || ZenCRC32(Buffer, Buffer_Size))
+            return false;
+        Buffer_Size -= 4;
+    }
+    rangecoder E(Buffer, Buffer_Size, default_state_transitions);
+    if (!IsConfigurationRecord)
+    {
+        // As in Process()
+        uint8_t State = states_default;
+        if (!E.b(State))
+            return false;
+    }
+    std::unique_ptr<parameters> P(new parameters); // Big
+    if (P->Parse(E, IsConfigurationRecord))
+        return false;
+
+    Coded.PixStyle = P->colorspace_type ? pix_style::RGBA : pix_style::YUVA;
+    Coded.Bits = P->bits_per_raw_sample;
+    Coded.HasAlpha = P->alpha_plane;
+    Coded.HasChroma = !P->colorspace_type && P->chroma_planes;
+    Coded.Chroma_Shift_h = Coded.HasChroma ? P->log2_h_chroma_subsample : 0;
+    Coded.Chroma_Shift_v = Coded.HasChroma ? P->log2_v_chroma_subsample : 0;
+    return true;
 }
 
 //***************************************************************************

@@ -99,6 +99,12 @@ public:
     bool                        OutOfBand(const uint8_t* Data, size_t Size);
     void                        End(size_t i);
 
+    // Coded format of the stream against the flavor of the source files, once: from the configuration record, else from the first keyframe (old versions of FFV1), nothing is done if it is not yet known
+    // Returns true if the source files can not be restored from this stream (error), the track must not be decoded
+    bool                        Format_Check(const reversibility* ContainerReversibility, const uint8_t* Data = nullptr, size_t Size = 0);
+    bool                        Format_IsPending() const; // The first keyframe is needed
+    void                        Flavor_Init(const uint8_t* BaseData); // Flavor of the source files without decoding, instead of Init(). The reversibility data is parsed from its start
+
     void                        SetFormat(const char* NewFormat) { Format = Format_FromCodecID(NewFormat); }
     void                        SetWidth(uint32_t NewWidth) { Width = NewWidth; }
     void                        SetHeight(uint32_t NewHeight) { Height = NewHeight; }
@@ -125,6 +131,8 @@ private:
     ::format                    Format = format::None;
     uint32_t                    Width = 0;
     uint32_t                    Height = 0;
+    buffer                      ConfigurationRecord; // FFV1 only
+    bool                        Format_IsChecked = false;
 
     // Frame threading: decoding of frames during the output of previous frames (if the wrapper can split), outputs in parallel if frames are in different files
     output_pending*             Output_Pending = nullptr;

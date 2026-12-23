@@ -30,6 +30,7 @@ namespace filechecker_issue {
             "track format (unsupported)",
             "audio size not same as in the file header (missing or extra audio in compressed file)",
             "frame not at the time of its file (missing or extra frames before it in compressed file)",
+            "track, the source files can not be restored (the pixel format is not the one of the source files, e.g. not kept by the FFmpeg used for the encoding)",
         };
 
         namespace undecodable { static_assert(Max == sizeof(MessageText) / sizeof(const char*), IncoherencyMessage); }
