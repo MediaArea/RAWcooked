@@ -251,6 +251,8 @@ void GUI_Main::Queue_Update()
         }
     }
 
+    GUI_System::Awake_Set(Running > Paused);
+
     // Nothing to show when nothing runs or waits
     if (Encodings.empty())
     {

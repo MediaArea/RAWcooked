@@ -194,6 +194,46 @@ static bool Program_Run(const QString& Program, const QStringList& Arguments, QS
 #endif
 
 //---------------------------------------------------------------------------
+void GUI_System::Awake_Set(bool IsAwake)
+{
+    static bool IsSet = false;
+    if (IsAwake == IsSet)
+        return;
+    IsSet = IsAwake;
+    #if defined(Q_OS_WIN)
+        SetThreadExecutionState(IsAwake ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+    #else
+        // The tool of the system does it as long as its command runs: this command ends with its input, also if this program is stopped
+        static QPointer<QProcess> Process;
+        if (Process)
+        {
+            Process->closeWriteChannel();
+            Process = nullptr;
+        }
+        if (!IsAwake)
+            return;
+        #if defined(Q_OS_MACOS)
+            const QString Program = QStringLiteral("caffeinate");
+            const QStringList Arguments = QStringList() << QStringLiteral("-i") << QStringLiteral("cat");
+        #else
+            const QString Program = QStringLiteral("systemd-inhibit");
+            const QStringList Arguments = QStringList() << QStringLiteral("--what=idle") << QStringLiteral("--who=RAWcooked") << QStringLiteral("--why=") + tr("The queue is running") << QStringLiteral("--mode=block") << QStringLiteral("cat");
+        #endif
+        QProcess* const New = new QProcess(qApp);
+        Process = New;
+        New->setStandardOutputFile(QProcess::nullDevice());
+        New->setStandardErrorFile(QProcess::nullDevice());
+        QObject::connect(New, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), New, &QObject::deleteLater);
+        QObject::connect(New, &QProcess::errorOccurred, New, [New](QProcess::ProcessError Error)
+        {
+            if (Error == QProcess::FailedToStart)
+                New->deleteLater();
+        });
+        New->start(Program, Arguments);
+    #endif
+}
+
+//---------------------------------------------------------------------------
 bool GUI_System::Sleep(QString& Error)
 {
     #if defined(Q_OS_WIN)
