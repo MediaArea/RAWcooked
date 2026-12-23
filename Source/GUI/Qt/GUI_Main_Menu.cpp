@@ -1654,6 +1654,7 @@ bool GUI_Main::Remember(const QString& Option, const QString& Value)
 void GUI_Main::ToolBar_Create()
 {
     ToolBar = new QToolBar(tr("Tool bar"));
+    ToolBar->setObjectName(QStringLiteral("ToolBar")); // Its place is stored with this name
     ToolBar->setIconSize(QSize(32, 32));
 
     ToolBar->addAction(Menu_File_Open_Files);

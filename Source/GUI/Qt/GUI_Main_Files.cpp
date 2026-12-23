@@ -253,6 +253,7 @@ enum
 //---------------------------------------------------------------------------
 const int ToolTip_Lines_Max = 30;       // Lines of a text shown in a tool tip
 const int ToolTip_Size_Max = 2000;      // Characters of a text shown in a tool tip
+const int Column_Width_Max = 4000;      // Pixels, for a stored width
 const int Hint_Margin = 16;             // Pixels around the text of a view without content
 
 //---------------------------------------------------------------------------
@@ -899,10 +900,16 @@ void GUI_Main_Files::Sort_Clicked(int Column)
         Sort_Order = Qt::DescendingOrder;
     else
         Sort_Column = -1;
+    Sort_Show();
+    Refresh();
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Sort_Show()
+{
     header()->setSortIndicatorShown(Sort_Column >= 0);
     if (Sort_Column >= 0)
         header()->setSortIndicator(Sort_Column, Sort_Order);
-    Refresh();
 }
 
 //---------------------------------------------------------------------------
@@ -1269,16 +1276,50 @@ void GUI_Main_Files::showEvent(QShowEvent* Event)
 //***************************************************************************
 
 //---------------------------------------------------------------------------
+// Column of the sort (-1 if none), its order, then the width of each column but the last one, 0 if it follows the content
+QStringList GUI_Main_Files::Columns_Save() const
+{
+    QStringList List;
+    List << QString::number(Sort_Column) << QString::number((int)Sort_Order);
+    for (int i = 0; i < Column_Status; i++)
+        List << QString::number(Columns_User[i] ? columnWidth(i) : 0);
+    return List;
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main_Files::Columns_Restore(const QStringList& Stored)
+{
+    if (Stored.size() != 2 + Column_Status)
+        return;
+    Sort_Column = qBound(-1, Stored[0].toInt(), Column_Max - 1);
+    Sort_Order = Stored[1].toInt() == Qt::DescendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder;
+    Sort_Show();
+    for (int i = 0; i < Column_Status; i++)
+    {
+        const int Width = Stored[2 + i].toInt();
+        if (Width > 0)
+        {
+            setColumnWidth(i, qBound(header()->minimumSectionSize(), Width, Column_Width_Max));
+            Columns_User[i] = true;
+        }
+    }
+}
+
+//---------------------------------------------------------------------------
 // Width each column needs for its content
 void GUI_Main_Files::Columns_Measure()
 {
     if (!topLevelItemCount() && !Main->Packages.empty())
         return; // They are hidden by the filter
+    const bool HadContent = !Columns_Wanted.empty();
     Columns_Wanted.clear();
     Status_Lines_Wanted = 0;
     if (!topLevelItemCount())
     {
-        // As at the start: the widths, the ones of the user too, were for a content which is not there any more
+        if (!HadContent)
+            return; // The widths of the previous session wait for the content
+
+        // As at the first start: the widths, the ones of the user too, were for a content which is not there any more
         Columns_User.assign(Column_Max, false);
         Columns_Fitting = true;
         for (int i = 0; i < Column_Status; i++)

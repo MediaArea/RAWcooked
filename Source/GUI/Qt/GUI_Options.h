@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QMap>
 #include <cstddef>
 //---------------------------------------------------------------------------
@@ -122,6 +123,8 @@ public:
     // Other settings of the user interface
     QString                     Directory_Get() const; // Last directory used for opening
     void                        Directory_Set(const QString& Directory);
+    static QVariant             Interface_Get(const QString& Name); // Look of the window (size, columns...) as it was left, not valid if not known
+    static void                 Interface_Set(const QString& Name, const QVariant& Value);
     static QString              Settings_Directory(); // Where the files of the user interface are
 
 private:

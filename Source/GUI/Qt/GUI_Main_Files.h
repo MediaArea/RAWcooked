@@ -48,6 +48,10 @@ public:
     void                        Package_Show(quint64 Id); // The package alone is selected (gui_package::Id), without the filter if it hides it
     std::vector<size_t>         Selection() const; // Indexes of the selected packages, in order (an item of a package selects its package)
 
+    // Sort and widths set by the user, for the next start
+    QStringList                 Columns_Save() const;
+    void                        Columns_Restore(const QStringList& Stored); // Nothing if it is not what Columns_Save() gives
+
     // Look which the views share
     static constexpr int        Column_Margin = 8; // Pixels after the longest text of a column: texts do not touch the next column
     static QString              Track_Files(const gui_track& Track); // Count of files of a track and, for a sequence, the numbers of the first and last ones
@@ -98,6 +102,7 @@ private:
     bool                        Filter_Match(size_t Pos) const; // The package is not hidden
     void                        Filter_Changed();
     void                        Sort_Clicked(int Column); // Increasing order, then decreasing, then the one of the opening
+    void                        Sort_Show();    // Mark of the order in the header
     void                        Sort(std::vector<size_t>& List) const;
     QTreeWidgetItem*            Package_Add(size_t Pos); // Items of a package and of its content, at the end of the list
     void                        Encoding_Set(QTreeWidgetItem* Item, size_t Pos); // Progress of the encoding of the package, with its buttons, in the place of its status

@@ -401,6 +401,7 @@ GUI_Main::GUI_Main()
     }
     else
         resize(Size);
+    Interface_Restore();
 
     // Drag n drop
     setAcceptDrops(true);
@@ -422,6 +423,27 @@ GUI_Main::~GUI_Main()
         delete Job;
         Job = nullptr;
     }
+}
+
+//***************************************************************************
+// Look of the window
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+void GUI_Main::Interface_Save() const
+{
+    GUI_Options::Interface_Set(QStringLiteral("Window_Geometry"), saveGeometry());
+    GUI_Options::Interface_Set(QStringLiteral("Window_State"), saveState());
+    GUI_Options::Interface_Set(QStringLiteral("Files_Columns"), Files->Columns_Save());
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Interface_Restore()
+{
+    // Without a stored value, or with one which is not valid, nothing is changed. Qt moves a window which would be out of the screens
+    restoreGeometry(GUI_Options::Interface_Get(QStringLiteral("Window_Geometry")).toByteArray());
+    restoreState(GUI_Options::Interface_Get(QStringLiteral("Window_State")).toByteArray());
+    Files->Columns_Restore(GUI_Options::Interface_Get(QStringLiteral("Files_Columns")).toStringList());
 }
 
 //***************************************************************************
@@ -602,6 +624,10 @@ void GUI_Main::OnCommitDataRequest(QSessionManager& Manager)
 //---------------------------------------------------------------------------
 void GUI_Main::OnAboutToQuit()
 {
+    // The session of the user ends without closing the window
+    if (isVisible())
+        Interface_Save();
+
     // The program ends while a save runs (e.g. the session ends anyway): the file being written is finished, as long as the system lets this program wait.
     // Its process is not stopped with this program, it ends by itself
     for (save& Save : Saves)
@@ -763,6 +789,8 @@ void GUI_Main::closeEvent(QCloseEvent* Event)
         QTimer::singleShot(500, this, &QWidget::close);
         return;
     }
+
+    Interface_Save(); // The widths of the columns are for the content, before its close
 
     // Unsaved modifications, also a value being typed
     Close_Requested = false; // Nothing runs any more

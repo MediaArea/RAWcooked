@@ -214,6 +214,10 @@ private:
     QToolBar*                   ToolBar;
     void                        ToolBar_Create();
 
+    // Look of the window kept for the next start: its geometry, the tool bar, the columns and the sort of the Files view. Not the filters, which hide packages
+    void                        Interface_Save() const;
+    void                        Interface_Restore();
+
     // Views
     enum view
     {

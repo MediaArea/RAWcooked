@@ -1230,6 +1230,18 @@ void GUI_Options::Directory_Set(const QString& Directory)
 }
 
 //---------------------------------------------------------------------------
+QVariant GUI_Options::Interface_Get(const QString& Name)
+{
+    return options_settings().value(QStringLiteral("Interface/") + Name);
+}
+
+//---------------------------------------------------------------------------
+void GUI_Options::Interface_Set(const QString& Name, const QVariant& Value)
+{
+    options_settings().setValue(QStringLiteral("Interface/") + Name, Value);
+}
+
+//---------------------------------------------------------------------------
 QString GUI_Options::Settings_Directory()
 {
     return QFileInfo(options_settings().fileName()).absolutePath();
