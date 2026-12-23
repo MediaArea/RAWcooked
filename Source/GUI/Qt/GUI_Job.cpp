@@ -49,9 +49,6 @@ static_assert((int)gui_field::Type_Text == (int)metadata_field::Text
 static_assert((int)gui_field::Kind_Same == (int)metadata::kind::Same
            && (int)gui_field::Kind_Sequence == (int)metadata::kind::Sequence
            && (int)gui_field::Kind_Mixed == (int)metadata::kind::Mixed, "gui_field::kind is not metadata::kind");
-static_assert((int)gui_compressed::Checked_No == (int)compressed::checked::No
-           && (int)gui_compressed::Checked_Decoding == (int)compressed::checked::Decoding
-           && (int)gui_compressed::Checked_Reversibility == (int)compressed::checked::Reversibility, "gui_compressed::checked is not compressed::checked");
 
 //---------------------------------------------------------------------------
 // The external program is given up after this time (ms) when only its output is wanted
@@ -1168,15 +1165,13 @@ bool GUI_Job::private_data::Question_Callback(const std::string& Question)
     if (!Job)
         return false;
 
-    // The log file of --log-name is a file to overwrite as the other ones, its name is known
-    std::string LogFileName;
-    {
-        std::lock_guard<std::mutex> Lock(Job->Data->Core_Mutex);
-        if (Job->Data->Core)
-            LogFileName = Job->Data->Core->Global.LogFileName;
-    }
-    if (!LogFileName.empty() && Question == "File '" + LogFileName + "' already exists. Overwrite?")
-        return Ask_Callback(nullptr, LogFileName, std::string(), false, nullptr, nullptr) == AlwaysYes;
+    // The log file of --log-name and the file of a report are files to overwrite as the other ones
+    static const std::string Overwrite_Begin("File '");
+    static const std::string Overwrite_End("' already exists. Overwrite?");
+    if (Question.size() > Overwrite_Begin.size() + Overwrite_End.size()
+     && !Question.compare(0, Overwrite_Begin.size(), Overwrite_Begin)
+     && !Question.compare(Question.size() - Overwrite_End.size(), Overwrite_End.size(), Overwrite_End))
+        return Ask_Callback(nullptr, Question.substr(Overwrite_Begin.size(), Question.size() - Overwrite_Begin.size() - Overwrite_End.size()), std::string(), false, nullptr, nullptr) == AlwaysYes;
 
     if (!Job->Ask_Question)
     {
@@ -1534,7 +1529,13 @@ static gui_compressed Compressed_From(const compressed& Source)
     Compressed.HasHashes = Source.HasHashes;
     Compressed.HashFiles_Count = Source.HashFiles_Count;
     Compressed.DecodedSize = Source.DecodedSize;
-    Compressed.Checked = Source.Checked == compressed::checked::Range ? gui_compressed::Checked_No : (gui_compressed::checked)Source.Checked; // A check of a range of files is not a check of the file
+    switch (Source.Checked)
+    {
+        case compressed::checked::Range         : Compressed.Checked = gui_compressed::Checked_Range; break;
+        case compressed::checked::Decoding      : Compressed.Checked = gui_compressed::Checked_Decoding; break;
+        case compressed::checked::Reversibility : Compressed.Checked = gui_compressed::Checked_Reversibility; break;
+        default                                 : Compressed.Checked = gui_compressed::Checked_No;
+    }
     Compressed.OutputDirectory = FromLocal(Source.OutputDirectory);
     return Compressed;
 }
@@ -1836,21 +1837,20 @@ void GUI_Job::Encoder_State(bool& IsStarted, bool& IsDone, bool& IsCheckFull_) c
 //---------------------------------------------------------------------------
 QString GUI_Job::CommandLine() const
 {
-    QString Result = QStringLiteral("rawcooked");
+    return QStringLiteral("rawcooked") + (Arguments.isEmpty() ? QString() : QLatin1Char(' ') + Arguments_Text(Arguments));
+}
+
+//---------------------------------------------------------------------------
+QString GUI_Job::Arguments_Text(const QStringList& Arguments)
+{
+    QStringList Result;
     bool IsKey = false;
     for (const QString& Argument : Arguments)
     {
-        Result += QLatin1Char(' ');
-        if (IsKey)
-        {
-            Result += QLatin1String("***"); // A license key is never shown
-            IsKey = false;
-            continue;
-        }
-        Result += Argument_Quoted(Argument);
-        IsKey = Argument_IsKeyOption(Argument);
+        Result += IsKey ? QStringLiteral("***") : Argument_Quoted(Argument); // A license key is never shown
+        IsKey = !IsKey && Argument_IsKeyOption(Argument);
     }
-    return Result;
+    return Result.join(QLatin1Char(' '));
 }
 
 //***************************************************************************

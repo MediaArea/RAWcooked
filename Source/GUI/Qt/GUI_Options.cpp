@@ -1195,9 +1195,9 @@ QString GUI_Options::Program_FileName() const
 }
 
 //---------------------------------------------------------------------------
-QString GUI_Options::Log_FileName() const
+QString GUI_Options::Log_FileName(const QStringList& Arguments)
 {
-    return options_requests(Arguments(Operation_Encode)).Log_FileName;
+    return options_requests(Arguments).Log_FileName;
 }
 
 //***************************************************************************

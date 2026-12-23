@@ -111,6 +111,7 @@ public:
 
     // Command line equivalent to the job, for the log (license keys are hidden)
     QString                     CommandLine() const;
+    static QString              Arguments_Text(const QStringList& Arguments); // Arguments as on a command line, license keys hidden
 
     //-----------------------------------------------------------------------
     // Results of a job run in another process (GUI_Worker): saved there, loaded here in a job which is not run

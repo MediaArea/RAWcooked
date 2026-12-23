@@ -138,25 +138,6 @@ static QString Line_First(const QString& Text)
 }
 
 //---------------------------------------------------------------------------
-// Arguments as on a command line, license keys hidden
-static QString Arguments_Text(const QStringList& Arguments)
-{
-    QStringList Result;
-    bool IsKey = false;
-    for (const QString& Argument : Arguments)
-    {
-        if (IsKey)
-            Result += QStringLiteral("***");
-        else if (Argument.isEmpty() || Argument.contains(QLatin1Char(' ')) || Argument.contains(QLatin1Char('\t')) || Argument.contains(QLatin1Char('"')))
-            Result += QLatin1Char('"') + QString(Argument).replace(QLatin1Char('"'), QLatin1String("\\\"")) + QLatin1Char('"'); // As the commands of the log
-        else
-            Result += Argument;
-        IsKey = Argument == QLatin1String("--license") || Argument == QLatin1String("--licence") || Argument == QLatin1String("--store-license") || Argument == QLatin1String("--store-licence");
-    }
-    return Result.join(QLatin1Char(' '));
-}
-
-//---------------------------------------------------------------------------
 // Inputs of a package in a line of the log: a package may have thousands of files
 static QString Inputs_Text(const QStringList& Inputs)
 {
@@ -1742,7 +1723,7 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
             if (Operation.FirstLast)
                 Text += tr(", first and last files of the sequences");
             if (!Arguments.isEmpty())
-                Text += tr(", options: %1").arg(Arguments_Text(Arguments));
+                Text += tr(", options: %1").arg(GUI_Job::Arguments_Text(Arguments));
             break;
         }
         case operation::Edit :
@@ -1771,7 +1752,7 @@ QString GUI_Main::Log_Begin_Text(const operation& Operation, GUI_Job& Source)
             const qsizetype Options_End = Arguments.indexOf(Operation.Which == operation::Report_FrameMd5 ? QStringLiteral("--no-decode") : QStringLiteral("--info"));
             if (Options_End >= 0)
                 Arguments.erase(Arguments.begin() + Options_End, Arguments.end());
-            Text += tr("Report about %1, options: %2").arg(Inputs_Text(Package.Inputs), Arguments_Text(Arguments));
+            Text += tr("Report about %1, options: %2").arg(Inputs_Text(Package.Inputs), GUI_Job::Arguments_Text(Arguments));
             break;
         }
         default :
@@ -1835,6 +1816,10 @@ void GUI_Main::Progress_Show()
         ProgressDialog->setMinimumDuration(0);
         ProgressDialog->setAutoClose(false);
         ProgressDialog->setAutoReset(false);
+        QLabel* Label = new QLabel(ProgressDialog); // As the one the dialog has, for a text which may have the name of a file
+        Label->setTextFormat(Qt::PlainText);
+        Label->setAlignment(Qt::Alignment(ProgressDialog->style()->styleHint(QStyle::SH_ProgressDialog_TextLabelAlignment, nullptr, ProgressDialog)));
+        ProgressDialog->setLabel(Label);
         ProgressBar = new QProgressBar(ProgressDialog); // Used directly: setting the value through the dialog handles pending events, e.g. the end of the job
         ProgressDialog->setBar(ProgressBar);
         ProgressDialog->setCancelButtonText(tr("Cancel"));
@@ -1932,7 +1917,7 @@ void GUI_Main::OnJob_Timer()
     if (Total)
     {
         ProgressBar->setRange(0, Progress_Max);
-        ProgressBar->setValue(Current >= Total ? Progress_Max : (int)((double)Current / (double)Total * Progress_Max));
+        ProgressBar->setValue(qBound(0, (int)((double)Current / (double)Total * Progress_Max), Progress_Max * 99 / 100)); // Not finished, as for the operations of the queue
     }
     else
         ProgressBar->setRange(0, 0); // Unknown
@@ -2069,7 +2054,31 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
     if (Done->IsEncoderMissing)
         Hints += tr("FFmpeg can not be run: choose the FFmpeg program in Options > Preferences... > %1, or put FFmpeg in a directory named ffmpeg next to this program.").arg(GUI_Options::Where(QStringLiteral("BinName")));
     if (Done->Messages_Error.join(QLatin1Char('\n')).contains(QLatin1String("--attachment-max-size")) || Operation.Encode_Messages.contains(QLatin1String("--attachment-max-size"))) // Also from the analysis as for an encoding
-        Hints += tr("A file is bigger than the maximum size of attachments: Options > Preferences... > %1, then Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
+        Hints += tr("A file has the maximum size of attachments or more: set a value bigger than the size of this file in Options > Preferences... > %1, then use Actions > Analyze again.").arg(GUI_Options::Where(QStringLiteral("AttachmentMaxSize")));
+    if (Operation.Kind == operation::Encode || Operation.Kind == operation::Command || Operation.Kind == operation::Decode || Operation.Kind == operation::Check)
+    {
+        // An option typed by the user: only these operations have them
+        const QString Errors = Done->Messages_Error.join(QLatin1Char('\n'));
+        if (Errors.contains(QLatin1String("See --help for the list of options")) || Errors.contains(QLatin1String(" not yet tested")))
+        {
+            const auto HasOption = [this, &Errors](const char* Name)
+            {
+                const QStringList Arguments = QProcess::splitCommand(Options.Value(QLatin1String(Name)));
+                return std::any_of(Arguments.begin(), Arguments.end(), [&Errors](const QString& Argument) { return Argument.startsWith(QLatin1Char('-')) && (Errors.contains(QLatin1Char(' ') + Argument + QLatin1Char(' ')) || Errors.contains(QLatin1Char(' ') + Argument + QLatin1Char('.'))); });
+            };
+            const bool IsAfter = Operation.Kind != operation::Decode && Operation.Kind != operation::Check && !HasOption("More") && HasOption("MoreOutputOptions");
+            Hints += tr("An option is not accepted: change it in Options > Preferences... > %1. The tab Options of the help lists the options.").arg(GUI_Options::Where(IsAfter ? QStringLiteral("MoreOutputOptions") : QStringLiteral("More")));
+        }
+    }
+    if (Operation.Kind == operation::Decode)
+    {
+        // Not if each Matroska file has its own directory
+        QString Directory = Done->Compressed.size() == 1 ? Done->Compressed.front().OutputDirectory : QString();
+        if (Directory.isEmpty())
+            Directory = Decode_Directory(Operation);
+        if (!Directory.isEmpty() && QDir(Directory).exists() && !QDir(Directory).isEmpty())
+            Hints += tr("The files already decoded stay in %1.").arg(QDir::toNativeSeparators(Directory));
+    }
     if (Operation.Kind == operation::Edit)
     {
         // About the track of this edit: another track of the save may have been written. Edits refused by the library (e.g. a value violating an active rule set) are refused before the first write
@@ -2077,7 +2086,7 @@ void GUI_Main::Job_Hints(const operation& Operation, gui_package& Package)
         if (!Done->IsEditAccepted)
             Hints += tr("%1: no file was changed.").arg(Name);
         else if (Done->Edits_Files_Total)
-            Hints += tr("%1: %2 of %3 files have the new values.").arg(Name).arg(Done->Edits_Files_Done).arg(Done->Edits_Files_Total);
+            Hints += tr("%1: %2 of %3 files have the new values.").arg(Name, QString::number(Done->Edits_Files_Done), QString::number(Done->Edits_Files_Total));
         else
             Hints += tr("%1: a part of the files may already have the new values.").arg(Name);
     }
@@ -2225,7 +2234,9 @@ bool GUI_Main::Analyze_Finish(const operation& Operation, gui_package& Package, 
         // The package can be analyzed again; content which may be the one of before an edit is not shown
         if (IsEdited || Package.Kind == gui_package::Kind_Unknown)
             Package.Content_Clear();
-        if (IsEdited)
+        if (IsEdited && Done_Save->IsWritten())
+            Package.Status = tr("Metadata saved, not analyzed: the analysis after the save was canceled (Actions > Analyze again)");
+        else if (IsEdited)
             Package.Status = tr("Not analyzed: the analysis after the save was canceled, a part of the files may have the new values (Actions > Analyze again)");
         else if (Package.Kind == gui_package::Kind_Unknown)
             Package.Status = tr("Not analyzed: the analysis was canceled (Actions > Analyze again)");
@@ -2455,9 +2466,18 @@ void GUI_Main::Report_Finish(const operation& Operation, gui_package&, result Re
     // A report which is not complete would be read as the one of all the files
     const QString Failed = Operation_Failed(Operation.Kind);
     const QString Error = Job_Error();
-    if (Output_Remove(Operation) < 0)
+    const bool IsCanceled = Result == Result_Canceled;
+    const int Removed = Output_Remove(Operation);
+    if (Removed < 0)
         Report_Status = Status_File(tr("Report not complete, and it can not be removed"), Operation.Output);
-    else if (Result == Result_Canceled)
+    else if (Removed)
+    {
+        Report_Status = Status_File(Operation.Output_Existed ? (IsCanceled ? tr("Report canceled, the incomplete file which had replaced the previous file was removed") : tr("Report not written, the incomplete file which had replaced the previous file was removed"))
+                                                             : (IsCanceled ? tr("Report canceled, the incomplete file was removed") : tr("Report not written, the incomplete file was removed")), Operation.Output);
+        if (!IsCanceled && !Error.startsWith(Failed))
+            Report_Status = tr("%1. %2").arg(Report_Status, Error);
+    }
+    else if (IsCanceled)
         Report_Status = Operation_Canceled(Operation.Kind);
     else
         Report_Status = Error.startsWith(Failed) ? Error : tr("%1: %2").arg(Failed, Error);
@@ -2526,24 +2546,32 @@ void GUI_Main::Encode_Finish(const operation& Operation, gui_package& Package, r
 }
 
 //---------------------------------------------------------------------------
-// What the last run checked and decoded, in the Matroska files of the package
-static void Compressed_Merge(gui_package& Package, const QStringList& Inputs, const std::vector<gui_compressed>& Results)
+void GUI_Main::Compressed_Merge(gui_package& Package, const QStringList& Inputs, const std::vector<gui_compressed>& Results)
 {
-    // The files of the run which are not in its results (canceled, stopped) have nothing checked or decoded by it
+    // By key: a directory may have a lot of files
+    path_cache Cache;
+    QSet<QString> Inputs_Keys;
+    for (const QString& Input : Inputs)
+        Inputs_Keys.insert(Path_Key(Input, false, &Cache));
+    QHash<QString, gui_compressed*> Files;
     for (gui_compressed& Compressed : Package.Compressed)
-        if (Inputs.isEmpty() || std::any_of(Inputs.begin(), Inputs.end(), [&](const QString& Input) { return QFileInfo(Input) == QFileInfo(Compressed.FileName); }))
-        {
-            Compressed.Checked = gui_compressed::Checked_No;
-            Compressed.OutputDirectory.clear();
-        }
+    {
+        const QString Key = Path_Key(Compressed.FileName, false, &Cache);
+        Files.insert(Key, &Compressed);
+        if (!Inputs.isEmpty() && !Inputs_Keys.contains(Key))
+            continue;
+
+        // The files of the run which are not in its results (canceled, stopped) have nothing checked or decoded by it
+        Compressed.Checked = gui_compressed::Checked_No;
+        Compressed.OutputDirectory.clear();
+    }
 
     for (const gui_compressed& Result : Results)
-        for (gui_compressed& Compressed : Package.Compressed)
-            if (QFileInfo(Compressed.FileName) == QFileInfo(Result.FileName))
-            {
-                Compressed.Checked = Result.Checked;
-                Compressed.OutputDirectory = Result.OutputDirectory;
-            }
+        if (gui_compressed* Compressed = Files.value(Path_Key(Result.FileName, false, &Cache)))
+        {
+            Compressed->Checked = Result.Checked;
+            Compressed->OutputDirectory = Result.OutputDirectory;
+        }
 }
 
 //---------------------------------------------------------------------------
@@ -2571,7 +2599,7 @@ void GUI_Main::Decode_Finish(const operation& Operation, gui_package& Package, r
     if (Result == Result_Ok)
     {
         // A decoding may also check (preset of the checks)
-        Text = Done->Compressed.empty() || Checked == gui_compressed::Checked_No ? tr("Decoded") : (Checked == gui_compressed::Checked_Reversibility ? tr("Decoded, reversibility checked") : tr("Decoded, decoding checked"));
+        Text = Done->Compressed.empty() || Checked <= gui_compressed::Checked_Range ? tr("Decoded") : (Checked == gui_compressed::Checked_Reversibility ? tr("Decoded, reversibility checked") : tr("Decoded, decoding checked"));
         Package.IsError = false;
     }
     else if (Result == Result_Canceled)
@@ -2602,8 +2630,7 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
     std::vector<check_result>& Check_Results = Done_Checks->Results;
     if (Result == Result_Canceled)
     {
-        Package.Status = Operation_Canceled(Operation.Kind);
-        Package.IsError = false;
+        Check_Canceled(Package, *Done_Checks);
         return;
     }
 
@@ -2642,6 +2669,8 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
     {
         if (Checked == gui_compressed::Checked_Reversibility)
             Package.Status = Operation.Output.isEmpty() ? tr("Reversibility was checked, no issue detected") : tr("Reversibility was checked against the original files, no issue detected");
+        else if (Checked == gui_compressed::Checked_Range)
+            Package.Status = tr("Only a range of the files was checked, no issue detected");
         else
         {
             Package.Status = tr("Decoding was checked, no issue detected");
@@ -2666,11 +2695,28 @@ void GUI_Main::Check_Finish(const operation& Operation, gui_package& Package, re
         else if (!Last.Error.isEmpty())
             Details += Last.Error;
         else
-            Details += Last.Checked == gui_compressed::Checked_Reversibility ? tr("Reversibility was checked, no issue detected.") : tr("Decoding was checked, no issue detected.");
+            Details += Last.Checked == gui_compressed::Checked_Reversibility ? tr("Reversibility was checked, no issue detected.") : (Last.Checked == gui_compressed::Checked_Range ? tr("Only a range of the files was checked, no issue detected.") : tr("Decoding was checked, no issue detected."));
         QString& Check_Messages = Done_Checks->Messages;
         Check_Messages += (Check_Messages.isEmpty() ? QString() : QStringLiteral("\n")) + Details;
         Package.Messages = Check_Messages;
     }
+}
+
+//---------------------------------------------------------------------------
+void GUI_Main::Check_Canceled(gui_package& Package, const check_state& Checks)
+{
+    Package.Status = Operation_Canceled(operation::Check);
+    Package.IsError = false;
+    const auto HasError = [](const check_result& Item) { return !Item.Error.isEmpty(); };
+    const size_t Failed = (size_t)std::count_if(Checks.Results.begin(), Checks.Results.end(), HasError);
+    if (!Failed)
+        return;
+
+    // A file which has an issue is not hidden by the cancellation of the check of the next ones
+    const QString Name = std::find_if(Checks.Results.begin(), Checks.Results.end(), HasError)->Name;
+    Package.Status += QStringLiteral("; ") + (Checks.Results.size() == 1 ? tr("check failed for %1").arg(Name) : tr("check failed for %1 of %2 files: %3").arg(QString::number(Failed), QString::number(Checks.Results.size()), Name));
+    Package.IsError = true;
+    Package.Messages = Checks.Messages;
 }
 
 //---------------------------------------------------------------------------
@@ -2726,6 +2772,10 @@ void GUI_Main::Operations_End()
     // Views
     View_Refresh();
 
+    // The packages which were opened for the queue are not put in it any more
+    if (Close_Requested)
+        Queue_Restored(Canceled);
+
     // The window was waiting for the end of the job (and of the queue and of the saves)
     if (Close_Requested && Encodings.empty() && Saves.empty())
     {
@@ -2745,7 +2795,8 @@ void GUI_Main::Operations_End()
         Message = Message.isEmpty() ? Note : (Message + QStringLiteral(" - ") + Note);
     Status_Set(Message, Message_Package);
     Status_Note = Note;
-    Queue_Restored(Canceled); // Packages which were opened for this, they do not wait for the end of the dialogs
+    if (!Close_Requested)
+        Queue_Restored(Canceled); // Packages which were opened for this, they do not wait for the end of the dialogs
     if (Errors)
         Errors_Show(Name, ErrorText, Hints);
     else if (!Command.isEmpty())
@@ -2799,9 +2850,7 @@ bool GUI_Main::Job_Ask_Overwrite(const QString& FileName, const QString& ExtraTe
         return false;
     Log_Move(); // The question comes after what the job already wrote
 
-    // The log file of the preferences is replaced by each operation: the user chose it for this
-    const QString Log_FileName = Options.Log_FileName();
-    if (!Log_FileName.isEmpty() && Path_Key(FileName, false) == Path_Key(Log_FileName, false))
+    if (Overwrite_IsLog(FileName, Job->Arguments))
     {
         Log->Add(tr("File '%1' already exists. Replace it? Replace (log file of the preferences)").arg(FileName) + QLatin1Char('\n'));
         return true;
@@ -2999,12 +3048,13 @@ void GUI_Main::Save_Ask(quint64 Id, bool IsOverwrite, const QString& Text, const
         Save_Questions.push_back([this, Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer]() { Save_Ask(Id, IsOverwrite, Text, ExtraText, CanApplyToAll, Answer); }); // One question at a time
         return;
     }
-    if (IsOverwrite && Overwrite_IsLog(Text))
+    Save->Log += Save->Worker->Log_Take(); // The question comes after what the job already wrote
+    if (IsOverwrite && Overwrite_IsLog(Text, Save->Worker->Arguments))
     {
+        Save->Log += tr("File '%1' already exists. Replace it? Replace (log file of the preferences)").arg(Text) + QLatin1Char('\n');
         Answer(true, false);
         return;
     }
-    Save->Log += Save->Worker->Log_Take(); // The question comes after what the job already wrote
 
     // As the question about a file used by another program: closing it is the answer which writes nothing
     const size_t Pos = Package_Find(Id);
@@ -3041,6 +3091,7 @@ QDialog* GUI_Main::Text_Create(const QString& Title, const QString& Message, con
 
     // Message
     QLabel* MessageLabel = new QLabel(Message, Dialog);
+    MessageLabel->setTextFormat(Qt::PlainText); // It may have the name of a file
     Layout->addWidget(MessageLabel);
 
     // Text
@@ -3113,7 +3164,7 @@ bool GUI_Main::Text_Show(const QString& Title, const QString& Message, const QSt
 void GUI_Main::Errors_Show(const QString& Name, const QString& Text, const QStringList& Hints)
 {
     // If something is done at the end of the queue (e.g. the computer is stopped) nobody may be there: nothing waits for the closing of the dialog
-    QDialog* Dialog = Text_Create(tr("RAWcooked - Errors"), tr("The following error(s) occurred while %1:").arg(Name), Text, Hints, QString(), tr("Show &log"));
+    QDialog* Dialog = Text_Create(tr("RAWcooked - Errors"), tr("What went wrong while %1:").arg(Name), Text, Hints, QString(), tr("Show &log"));
     Dialog->setObjectName(QStringLiteral("Errors"));
     Dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(Dialog, &QDialog::accepted, this, [this]() { View_Refresh(View_Log); });

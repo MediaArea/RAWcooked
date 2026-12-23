@@ -104,9 +104,10 @@ struct gui_track
 // Compressed file (Matroska)
 struct gui_compressed
 {
-    enum checked // Same values as compressed::checked in the library
+    enum checked // From the weakest one
     {
         Checked_No,
+        Checked_Range,          // Only a range of its files was checked (--start, --end, --count)
         Checked_Decoding,       // The decoding was checked
         Checked_Reversibility,  // The decoded content was compared with the hashes or the original files
     };

@@ -97,7 +97,7 @@ public:
     bool                        Encoding_View(size_t Package, encoding_view& View) const; // False if nothing is done nor queued for the package
     void                        Encoding_Pause(quint64 Id);     // Id: gui_package::Id
     void                        Encoding_Resume(quint64 Id);
-    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running operation, a queued one is removed from the queue; a save and an analysis are canceled without question
+    void                        Encoding_Cancel(quint64 Id);    // Asks before canceling a running operation or save, a queued one is removed from the queue; an analysis is canceled without question
     void                        Encoding_Move(quint64 Id, bool IsUp); // Place in the queue of a queued operation
     void                        Encoding_Show(quint64 Id);      // The user points at the progress: a question which waits for an answer about it comes to the front
 
@@ -323,6 +323,8 @@ private:
     void                        Encode_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Decode_Finish(const operation& Operation, gui_package& Package, result Result);
     void                        Check_Finish(const operation& Operation, gui_package& Package, result Result);
+    static void                 Check_Canceled(gui_package& Package, const check_state& Checks); // Its status, with the failures of the files already checked
+    static void                 Compressed_Merge(gui_package& Package, const QStringList& Inputs, const std::vector<gui_compressed>& Results); // What the last run checked and decoded, in the Matroska files of the package
     void                        Report_Finish(const operation& Operation, gui_package& Package, result Result);
     int                         Output_Remove(const operation& Operation); // Output of an encoding which did not end: 1 if removed, -1 if it can not be removed, 0 if the run did not change it
     static QString              Operation_Failed(operation::kind Kind); // Status of a failure without error message
@@ -400,6 +402,7 @@ private:
         QString                 Log;            // Text for the log, added at the end in one block
         bool                    Refused = false; // The user answered no to one of its questions
         bool                    IsCanceled = false; // Asked by the user, also if the process had ended just before
+        bool                    IsBlocked = false; // Queued: it could start, except that another operation uses its directory or its reversibility data file
         quint64                 Size = 0;       // Of the uncompressed files of the package, in bytes, 0 if unknown
         quint64                 Compressed_Size = 0; // Decode, Check: of the Matroska files which are read, 0 if unknown
         quint64                 Files_Done = 0; // Same, of the ones this run has finished
@@ -453,11 +456,11 @@ private:
     size_t                      Encodings_Max() const;
     size_t                      Package_Find(quint64 Id) const; // Index of the package, Packages.size() if it is closed
     std::vector<size_t>         Idle(std::vector<size_t> List) const; // Without the packages which are in the queue, saved or analyzed
-    bool                        Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text); // Questions of a process, About: its operation, Log_Text: question and answer for the log
+    bool                        Worker_Ask_Overwrite(const QString& About, const QString& FileName, const QString& ExtraText, const QStringList& Arguments, bool CanApplyToAll, bool& ApplyToAll, QString& Log_Text); // Questions of a process, About: its operation, Log_Text: question and answer for the log
     bool                        Worker_Ask_Question(const QString& About, const QString& Text, const QString& Warnings_Text, QString& Log_Text);
     QMessageBox*                Worker_Overwrite_Box(const QString& About, const QString& Question, bool CanApplyToAll); // The questions themselves, not yet shown
     QMessageBox*                Worker_Question_Box(const QString& About, const QString& Text, const QString& Warnings_Text);
-    bool                        Overwrite_IsLog(const QString& FileName) const; // The log file of the preferences: replaced without question
+    static bool                 Overwrite_IsLog(const QString& FileName, const QStringList& Arguments); // The log file of the preferences, as the operation has it: replaced without question
     void                        Workers_Timer(); // The progress is read while a process runs
 
     // Free space of the disks: asked before the start, then read while files are written. The queue is paused when a disk is nearly full
@@ -589,6 +592,8 @@ private:
         bool                    Edits_Failed = false; // An edit failed
         bool                    Edits_Canceled = false; // An edit was stopped by the user
         QString                 Error;          // First error of the edits, in one line
+
+        bool                    IsWritten() const { return Files_Total && Files_Done >= Files_Total && !Files_IsUnknown && !Files_InUse && !Edits_Failed; } // All the files have the new values
     };
     std::vector<save>           Saves;          // Running and queued, in the order of the requests
     size_t                      Saves_Count = 0; // Saves ended since the queue was empty, for the messages when it is

@@ -304,6 +304,10 @@ static void Compressed_Status(const gui_compressed& Compressed, const QString& N
     }
     switch (Compressed.Checked)
     {
+        case gui_compressed::Checked_Range:
+            Texts += GUI_Main_Files::tr("a range of the files checked");
+            Lines += GUI_Main_Files::tr("Last operation: only a range of the files was checked, no issue detected.");
+            break;
         case gui_compressed::Checked_Decoding:
             Texts += GUI_Main_Files::tr("decoding checked");
             Lines += GUI_Main_Files::tr("Last operation: the decoding was checked, no issue detected.");
