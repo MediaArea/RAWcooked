@@ -125,6 +125,7 @@ jobs:
         run: bash .github/scripts/ffmpeg_package_windows.sh Project/MSVC2026/x64/Release/RAWcooked_CLI.exe ${{ needs.Packages.outputs.base }} ${{ needs.Packages.outputs.windows }}
 
   Mac:
+    if: false # macOS job disabled: not enough macOS runners at GitHub (remove this line for enabling it again)
     needs: Packages
     strategy:
       matrix:
