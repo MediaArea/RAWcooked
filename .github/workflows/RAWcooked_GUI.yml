@@ -67,6 +67,7 @@ jobs:
           if-no-files-found: error
 
   macOS:
+    if: false # macOS job disabled: not enough macOS runners at GitHub (remove this line for enabling it again)
     runs-on: macos-latest
     steps:
       - name: Checkout
