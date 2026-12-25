@@ -1748,6 +1748,12 @@ void dpx::ParseBuffer()
         {
             auto BlockCountPerLine = (Width + Slice_Multiplier - 1) / PixelsPerBlock((flavor)Flavor);
             OffsetAfterData += BlockCountPerLine * ContentSize_Multiplier * Height;
+
+            // Line not ending on a 32-bit boundary (RGB 12-bit FilledA with an odd width), only lines without padding are supported
+            // FFmpeg expects padded lines if the file is big enough for them, whatever is the data after the lines
+            auto LineRemaining = BlockCountPerLine * ContentSize_Multiplier % 4;
+            if (LineRemaining && !Actions[Action_AcceptTruncated] && OffsetAfterData + (4 - LineRemaining) * Height <= Buffer.Size())
+                Unsupported(unsupported::EolPadding);
         }
     }
     else
