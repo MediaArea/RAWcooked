@@ -538,6 +538,20 @@ struct parse_info
 };
 
 //---------------------------------------------------------------------------
+// Frame rate as a number or a fraction, 0 if invalid
+static double FrameRate_Value(const string& Text)
+{
+    auto Value = atof(Text.c_str());
+    const auto Slash = Text.find('/');
+    if (Slash != string::npos)
+    {
+        const auto Denominator = atof(Text.c_str() + Slash + 1);
+        Value = Denominator ? Value / Denominator : 0;
+    }
+    return Value;
+}
+
+//---------------------------------------------------------------------------
 bool core::ParseFile_Input(input_base& SingleFile, filemap& FileMap, input_info* InputInfo, bool OverrideCheckPadding)
 {
     // Init
@@ -1399,7 +1413,8 @@ int core::ParseFile_Uncompressed(parse_info& ParseInfo, size_t Files_Pos)
         if (FrameRateFromOptions != Global.VideoInputOptions.end())
         {
             Stream.FrameRate = FrameRateFromOptions->second;
-            ParseInfo.InputInfo.FrameRate = stod(Stream.FrameRate);
+            ParseInfo.InputInfo.FrameRate = FrameRate_Value(Stream.FrameRate);
+            ParseInfo.FrameRate = ParseInfo.InputInfo.FrameRate;
         }
         else if (ParseInfo.InputInfo.FrameRate)
             Stream.FrameRate = to_string(ParseInfo.InputInfo.FrameRate);
@@ -1919,20 +1934,6 @@ bool core::ParseFile_Open(filemap& FileMap, file_metadata& FileMetadata, size_t 
                 return true; // It would be silently missing
             return input::OpenInput(FileMap, FileName, 0, &Global.Errors, Global.Edits_Enabled, 0, nullptr, &Global.Cancel, InUse); // Its size may be another one
         });
-}
-
-//---------------------------------------------------------------------------
-// Frame rate as a number or a fraction, 0 if invalid
-static double FrameRate_Value(const string& Text)
-{
-    auto Value = atof(Text.c_str());
-    const auto Slash = Text.find('/');
-    if (Slash != string::npos)
-    {
-        const auto Denominator = atof(Text.c_str() + Slash + 1);
-        Value = Denominator ? Value / Denominator : 0;
-    }
-    return Value;
 }
 
 //---------------------------------------------------------------------------

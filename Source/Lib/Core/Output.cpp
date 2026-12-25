@@ -180,7 +180,11 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
             if (!Streams[i].Slices.empty())
             {
                 for (map<string, string>::iterator Option = Global.VideoInputOptions.begin(); Option != Global.VideoInputOptions.end(); Option++)
+                {
+                    if (Option->first == "framerate" && Streams.size() == 1 && Streams[i].IsContainer)
+                        continue; // Unknown by the demuxer of the container, the frame rate is set by -r
                     Command += " -" + Option->first + ' ' + Option->second;
+                }
             }
 
             // Force input format
