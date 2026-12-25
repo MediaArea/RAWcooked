@@ -2412,7 +2412,8 @@ void global::ProgressIndicator_Show()
     size_t ProgressIndicator_Value = (size_t)-1;
     size_t ProgressIndicator_Frequency = 100;
     streamsize Precision = 0;
-    cerr.setf(ios::fixed, ios::floatfield);
+    ostringstream Line; // Format flags of cerr are shared with other threads, e.g. another progress indicator
+    Line.setf(ios::fixed, ios::floatfield);
 
     // Configure benches
     using namespace chrono;
@@ -2468,15 +2469,17 @@ void global::ProgressIndicator_Show()
                 Clock_Previous = Clock_Current;
                 FileCount_Previous = ProgressIndicator_Current;
             }
-            cerr << '\r';
-            cerr << "Analyzing files (" << setprecision(Precision) << ((float)ProgressIndicator_New) * 100 / ProgressIndicator_Frequency << "%)";
+            Line << '\r';
+            Line << "Analyzing files (" << setprecision(Precision) << ((float)ProgressIndicator_New) * 100 / ProgressIndicator_Frequency << "%)";
             if (FileRate)
             {
-                cerr << ", ";
-                cerr << setprecision(0) << FileRate;
-                cerr << " files/s";
+                Line << ", ";
+                Line << setprecision(0) << FileRate;
+                Line << " files/s";
             }
-            cerr << "    "; // Clean up in case there is less content outputted than the previous time
+            Line << "    "; // Clean up in case there is less content outputted than the previous time
+            cerr << Line.str();
+            Line.str(string());
 
             ProgressIndicator_Value = ProgressIndicator_New;
         }
