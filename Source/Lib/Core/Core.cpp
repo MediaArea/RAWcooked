@@ -2764,7 +2764,13 @@ int core::Run(const char* argv[], int argc)
         parse_info ParseInfo(*this);
         ParseInfo.FileMap.ReadErrors_SetOwner(&Global.Errors);
         Value = ParseInfo.FileMap.Open_ReadMode(Global.OutputFileName);
-        if (!Value)
+        if (Value)
+        {
+            cerr << "Error: output file '" << Global.OutputFileName << "' can not be opened, it is not checked." << endl;
+            if (!Global.Actions[Action_Encode]) // Without encoding, an existing file is checked
+                cerr << "       It is not created because encoding is disabled by " << (Global.Actions[Action_Info] ? "--info" : Global.Actions[Action_Conch] ? "--conch" : "--no-encode") << ", add --encode as last option for encoding." << endl;
+        }
+        else
         {
             // Configure for a 2nd pass
             auto FileOpenName = Global.OutputFileName;

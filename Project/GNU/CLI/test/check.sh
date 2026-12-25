@@ -458,6 +458,29 @@ pushd "${files_path}" >/dev/null 2>&1
     run_rawcooked --check "${file}"
     check_failure "test failed on mkv with missing audio frames (first occurence)" "test succeeded on mkv with missing audio frames (first occurence)"
 
+    # output file name without encoding: the file is checked if it exists, else a message says why it is not created
+    cp -f "${file}.orig" "${file}" || fatal "internal" "cp command failed"
+    for option in --info --conch --no-encode ; do
+        run_rawcooked --encode ${option} "${directory}" -o "${file}"
+        check_success "check of the output file failed with ${option}" "output file checked with ${option}"
+        run_rawcooked --encode ${option} "${directory}" -o "${file}.missing.mkv"
+        check_failure "missing output file rejected with ${option}" "missing output file accepted with ${option}"
+        if ! contains "Error: output file '${file}.missing.mkv' can not be opened" "${cmd_stderr}" || ! contains "encoding is disabled by ${option}, add --encode as last option" "${cmd_stderr}" ; then
+            echo "NOK: ${test}/${file}, wrong message for a missing output file with ${option}: ${cmd_stderr}" >&${fd}
+            status=1
+        fi
+        if [ -e "${file}.missing.mkv" ] ; then
+            echo "NOK: ${test}/${file}, output file created with ${option}" >&${fd}
+            status=1
+        fi
+    done
+    run_rawcooked --info --encode "${directory}" -o "${file}.missing.mkv"
+    check_success "encoding failed with --info --encode" "encoded with --info --encode"
+    if [ ! -s "${file}.missing.mkv" ] ; then
+        echo "NOK: ${test}/${file}, output file not created with --info --encode" >&${fd}
+        status=1
+    fi
+
     # cleaning
     clean
 popd >/dev/null 2>&1
