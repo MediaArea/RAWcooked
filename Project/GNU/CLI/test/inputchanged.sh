@@ -324,6 +324,66 @@ pushd "${files_path}" >/dev/null 2>&1
         status=1
     fi
 
+    # output file which can not be written after FFmpeg: the reversibility data of version 2 is not appended
+    create_input
+    encode "" "" --output-version 2 "${file}"
+    check_not_changed
+    changes=("rm ${file}.mkv ; mkdir ${file}.mkv") # Also not possible for a user having all rights
+    if test -n "${WINDOWS}" ; then
+        changes+=("chmod 0444 ${file}.mkv")
+    elif [ -c /dev/full ] ; then
+        changes+=("ln -s -f /dev/full ${file}.mkv") # Opened, then no space left
+    fi
+    for change in "${changes[@]}" ; do
+        for option in --check --no-check --show-stats ; do
+            create_input
+            encode "" "${change}" --output-version 2 "${option}" --log-name "${file}.log" "${file}"
+            read_file log "${file}.log"
+            if check_failure "failed append rejected" "failed append of the reversibility data not detected" ; then
+                for line in "Error: undecodable cannot write to the file." "       ${file}.mkv" "Warning: ${file}.mkv is incomplete" ; do
+                    if ! contains "${line}" "${cmd_stderr}" || ! contains "${line}" "${log}" ; then
+                        echo "NOK: ${test}/${file}, '${line}' missing after a failed append: ${cmd_stderr}, log: ${log}" >&${fd}
+                        status=1
+                    fi
+                done
+            fi
+            if contains "no issue detected" "${cmd_stdout}" || contains "output size" "${cmd_stdout}" || contains "${message}" "${cmd_stderr}" ; then
+                echo "NOK: ${test}/${file}, unexpected message after a failed append: ${cmd_stdout} ${cmd_stderr}" >&${fd}
+                status=1
+            fi
+            [ -L "${file}.mkv" ] || chmod -f 0755 "${file}.mkv" # Not the device of the link
+            rm -fr "${file}.mkv"
+        done
+    done
+
+    # reversibility data file cut, bigger, emptied or removed during the encoding: not appended
+    reversibility_data="${temp_path}/*.rawcooked_reversibility_data"
+    changes=(
+        "for i in ${reversibility_data} ; do head -c 100 \"\${i}\" > \"\${i}.cut\" ; mv -f \"\${i}.cut\" \"\${i}\" ; done"
+        "for i in ${reversibility_data} ; do echo >> \"\${i}\" ; done"
+        "for i in ${reversibility_data} ; do : > \"\${i}\" ; done"
+        "rm ${reversibility_data}"
+    )
+    for change in "${changes[@]}" ; do
+        for option in --check --no-check ; do
+            create_input
+            encode "" "${change}" --output-version 2 "${option}" --log-name "${file}.log" "${file}"
+            read_file log "${file}.log"
+            if check_failure "wrong reversibility data file rejected" "wrong reversibility data file not detected (${change}, ${option})" ; then
+                for line in "Error: undecodable reversibility data file (can not be read, or its size changed)." ".rawcooked_reversibility_data" "Warning: ${file}.mkv is incomplete" ; do
+                    if ! contains "${line}" "${cmd_stderr}" || ! contains "${line}" "${log}" ; then
+                        echo "NOK: ${test}/${file}, '${line}' missing with a wrong reversibility data file (${change}, ${option}): ${cmd_stderr}, log: ${log}" >&${fd}
+                        status=1
+                    fi
+                done
+            fi
+            if contains "no issue detected" "${cmd_stdout}" || contains "cannot write" "${cmd_stderr}" ; then
+                echo "NOK: ${test}/${file}, unexpected message with a wrong reversibility data file (${change}, ${option}): ${cmd_stdout} ${cmd_stderr}" >&${fd}
+                status=1
+            fi
+        done
+    done
+
     # directory which can not be read after the encoding, for a while or not
     create_input
     deny_directory "${file}/sub"

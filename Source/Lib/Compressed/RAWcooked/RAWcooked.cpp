@@ -571,14 +571,9 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
                 // Copy content
                 Flush();
                 File_WasCreated = true;
-                if (File.Open_WriteMode(string(), FileName))
+                if (File.Open_WriteMode(string(), FileName) || File.Seek(0, file::End))
                 {
-                    SetErrorFileBecomingTooBig(); //TODO: dedicated error
-                    return;
-                }
-                if (File.Seek(0, file::End))
-                {
-                    SetErrorFileBecomingTooBig(); //TODO: dedicated error
+                    SetErrorFileWrite();
                     return;
                 }
                 WriteToDisk(Writer.GetBuffer(), Writer.GetBufferSize());

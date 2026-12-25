@@ -2663,12 +2663,15 @@ int core::Run(const char* argv[], int argc)
     }
 
     // Handling of big reversibility files
+    auto Append_Failed = false;
     if (Global.Cancel)
         Value = 1;
     if (!Value && Global.Actions[Action_Encode] && !Global.AnalyzeOnly && RAWcooked.Version == rawcooked::version::v2 && !Output.Streams.empty())
     {
         rawcooked RAWcooked_Big;
         RAWcooked_Big.Version = rawcooked::version::v2;
+        RAWcooked_Big.Errors = &Global.Errors;
+        const auto ErrorCount = Global.Errors.ErrorCount();
         filemap ReversibilityFile;
         if (Global.DisplayCommand)
         {
@@ -2683,7 +2686,18 @@ int core::Run(const char* argv[], int argc)
             RAWcooked_Big.FileName = Global.OutputFileName;
         }
         RAWcooked_Big.ReversibilityFile = &ReversibilityFile;
-        RAWcooked_Big.Parse();
+        if (ReversibilityFile.IsOpen() && ReversibilityFile.Size() == RAWcooked.WrittenSize())
+            RAWcooked_Big.Parse();
+        else
+            RAWcooked.SetErrorReversibilityFileRead(); // Missing or not as it was written, not appended
+        RAWcooked_Big.Close(); // Some write errors are known only here
+        input::ReadErrors(&ReversibilityFile, &Global.Errors);
+        if (Global.Errors.ErrorCount() != ErrorCount)
+        {
+            // Not checked, not seen as a good file
+            Value = 1;
+            Append_Failed = !Global.DisplayCommand;
+        }
         if (Global.DisplayCommand)
         {
             ReversibilityFile.Close();
@@ -2823,10 +2837,17 @@ int core::Run(const char* argv[], int argc)
     {
         const auto Message = Global.Errors.ErrorMessage();
         cerr << Message << endl;
-        if (Global.Log && !Input_IsSame)
+        if (Global.Log && (!Input_IsSame || Append_Failed))
             *Global.Log += Message + '\n';
         if (!Value)
             Value = 1;
+    }
+    if (Append_Failed)
+    {
+        const auto Message = "Warning: " + Global.OutputFileName + " is incomplete, it must not be used.";
+        cerr << Message << endl;
+        if (Global.Log)
+            *Global.Log += Message + '\n';
     }
     if (!Input_IsSame)
     {
