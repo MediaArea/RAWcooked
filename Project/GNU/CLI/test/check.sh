@@ -107,6 +107,48 @@ find_and_truncate() {
 }
 
 pushd "${files_path}" >/dev/null 2>&1
+    # conformance check alone, checksum file with the audio files or the AVI (each one is a file for a whole track or for all the tracks)
+    file="check_conch"
+    mkdir -p "${file}_audio" "${file}_avi" || fatal "internal" "mkdir command failed"
+    ffmpeg -nostdin -f lavfi -i testsrc=size=16x16 -r 1 -t 2 -start_number 1 "${file}_audio/%04d.dpx" >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    ffmpeg -nostdin -f lavfi -i sine=duration=1 -write_peak on "${file}_audio/audio.wav" >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    ffmpeg -nostdin -f lavfi -i sine=duration=1 "${file}_audio/audio.aiff" >/dev/null 2>&1 || fatal "internal" "ffmpeg command failed"
+    cp "Formats/AVI/Flavors/v210_48000_16_1_S_LE/v210_48000_16_1_S_LE.avi" "${file}_avi/video.avi" || fatal "internal" "cp command failed"
+    for source in "${file}_audio" "${file}_avi" ; do
+        pushd "${source}" >/dev/null 2>&1
+            ${md5cmd} * > "${temp_path}/conch.md5" || fatal "internal" "md5 command failed"
+        popd >/dev/null 2>&1
+        for hash in "--no-hash" "--hash" ; do
+            # right checksums
+            cp "${temp_path}/conch.md5" "${source}/video.md5" || fatal "internal" "cp command failed"
+            run_rawcooked -y ${hash} "${source}" -o "${file}.mkv"
+            check_success "failed to generate mkv from ${source}" "mkv generated from ${source}"
+            run_rawcooked --conch "${file}.mkv"
+            rm -f "${file}.mkv"
+            check_success "conformance check of ${source} (${hash}) failed" "conformance check of ${source} (${hash}) succeeded"
+
+            # wrong checksums and a missing file
+            sed -E 's/^[0-9a-f]{32}/00000000000000000000000000000000/' "${temp_path}/conch.md5" > "${source}/video.md5"
+            echo "00000000000000000000000000000000  missing.wav" >> "${source}/video.md5"
+            run_rawcooked -y ${hash} "${source}" -o "${file}.mkv"
+            check_success "failed to generate mkv from ${source}" "mkv generated from ${source}"
+            run_rawcooked --conch "${file}.mkv"
+            rm -f "${file}.mkv"
+            if check_failure "wrong checksums of ${source} (${hash}) rejected" "wrong checksums of ${source} (${hash}) accepted" ; then
+                for name in $(sed -E 's/^[0-9a-f]{32} [ *]?//' "${temp_path}/conch.md5") ; do
+                    if ! contains "${source}/${name}" "${cmd_stderr%%listed in hash file but not present*}" ; then
+                        echo "NOK: ${test}/${source} (${hash}), wrong checksum of ${name} not reported: ${cmd_stderr}" >&${fd}
+                        status=1
+                    fi
+                done
+                if ! contains "listed in hash file but not present"$'.\n'"       ${source}/missing.wav" "${cmd_stderr}" ; then
+                    echo "NOK: ${test}/${source} (${hash}), only missing.wav should be reported as missing: ${cmd_stderr}" >&${fd}
+                    status=1
+                fi
+            fi
+        done
+    done
+
     directory="${test}"
     file="${test}.mkv"
 

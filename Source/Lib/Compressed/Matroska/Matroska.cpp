@@ -2686,7 +2686,7 @@ void matroska::BiggerSize(uint64_t End, bool IsHeader)
 //---------------------------------------------------------------------------
 void matroska::End()
 {
-    if (!Actions[Action_Decode] && !Actions[Action_Check])
+    if (!Actions[Action_Decode] && !Actions[Action_Check] && !Actions[Action_Conch])
     {
         return;
     }
@@ -2699,7 +2699,7 @@ void matroska::End()
             AttachedFile.second.IsWrittenWithoutMetadata = false;
         }
 
-    // Write end of the file if the file is unique per track
+    // Write end of the file if the file is unique per track, also for the hash of the whole file
     if (ReversibilityData && ReversibilityData->Unique() && !Compound_IsNotDecoded)
     {
         FrameWriter_Template->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, 0);
