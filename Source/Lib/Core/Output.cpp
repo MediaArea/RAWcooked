@@ -96,6 +96,15 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     // Without encoding, FFmpeg is run for the framemd5 file only: same inputs, nothing about the Matroska file
     const auto FrameMd5Only = Global.FrameMd5Only();
 
+    // The reversibility data of a container is not per track, the one of another file would be used for a track of the container
+    if (Streams.size() > 1)
+        for (const auto& Stream : Streams)
+            if (Stream.IsContainer)
+            {
+                cerr << "Error: " << Stream.FileName << " (" << Stream.Flavor << ") with other video or audio files is not supported.\nPlease contact info@mediaarea.net if you want support of such content." << endl;
+                return 1;
+            }
+
     // Defaults
     if (!FrameMd5Only)
         if (int Value = Global.SetDefaults())

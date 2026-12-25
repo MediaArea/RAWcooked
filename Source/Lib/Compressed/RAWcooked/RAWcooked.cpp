@@ -595,8 +595,8 @@ void rawcooked::Parse(const parse_params& Params, uint64_t Index)
             continue;
         }
 
-        // Segment
-        if (!File.IsOpen())
+        // Segment, also for a container after other files: its data is in a segment
+        if (!File.IsOpen() || Params.IsContainer)
         {
             Writer.Block_Begin(Name_RawCookedSegment);
             Writer.String(Name_RawCooked_LibraryName, LibraryName);
