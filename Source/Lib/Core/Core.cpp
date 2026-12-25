@@ -984,7 +984,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
     Flavor = IsFlavorKnown ? SingleFile.Flavor_String() : (string(ParserName(SingleFile.ParserCode)) + "/unsupported");
     Width = SingleFile.FrameWidth;
     Height = SingleFile.FrameHeight;
-    MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
+    MayHavePaddingBits = IsFlavorKnown && ((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor, SingleFile.FrameWidth)) || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)));
     NeedsCheck = SingleFile.ParserCode == Parser_EXR; // As tested by ParseFile_Input(), other cases are known with the analysis of each file
 
     // License, before the analysis of the other files of a sequence
@@ -1168,7 +1168,7 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
             cerr << "Info: non-zero padding bits found in first file,\n"
                 << "      forcing the check of padding bits for all files.\n" << endl;
         }
-        else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor))
+        else if (((SingleFile.ParserCode == Parser_DPX && dpx::MayHavePaddingBits((dpx::flavor)SingleFile.Flavor, SingleFile.FrameWidth))
                || (SingleFile.ParserCode == Parser_TIFF && tiff::MayHavePaddingBits((tiff::flavor)SingleFile.Flavor, SingleFile.FrameWidth)))
               && !Global.Actions[Action_CheckPaddingOptionIsSet] && !Global.Edits_Enabled && !Global.AnalyzeOnly && !Global.FrameMd5Only()) // If --no-checking-padding is not present, and padding bits are not relevant when editing or for the framemd5 file without encoding, and this choice is not requested by an analysis
         {

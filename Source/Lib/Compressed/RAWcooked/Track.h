@@ -81,6 +81,8 @@ public:
     size_t                      Range_End = (size_t)-1;
     bool                        IsNotDecoded = false;
 
+    bool                        DPX_NoLinePadding = false; // File made by a version which did not handle the padding of the lines (see dpx::LinePadding)
+
     track_info(const frame_writer& FrameWriter_Source, const bitset<Action_Max>& Actions, errors* Errors, ThreadPool* Pool);
     track_info(const frame_writer* FrameWriter_Source, const bitset<Action_Max>& Actions, errors* Errors, ThreadPool* Pool) :
         track_info(*FrameWriter_Source, Actions, Errors, Pool)

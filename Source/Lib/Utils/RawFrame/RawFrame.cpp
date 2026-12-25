@@ -118,7 +118,7 @@ void raw_frame::DPX_Create(size_t colorspace_type, size_t width, size_t height, 
                     WidthPadding = 0;
             }
             else
-                WidthPadding = 0;
+                WidthPadding = dpx::LinePadding(Flavor_Private, width) * 8;
             Planes_.push_back(new plane(width, height, dpx::BytesPerBlock((dpx::flavor)Flavor_Private) * 8, dpx::PixelsPerBlock((dpx::flavor)Flavor_Private), 0, WidthPadding, 32, line_slice_count));
         }
         default:;
@@ -210,6 +210,22 @@ void raw_frame::MergeIn()
 
     if (Planes_.size() == 1 && Planes_[0])
     {
+        const auto LinePadding = Flavor == flavor::DPX ? dpx::LinePadding(Flavor_Private, Planes_[0]->Width()) : 0;
+        if (LinePadding)
+        {
+            // Not written by the transforms, and the only bytes to use: in files made by previous versions, the other bytes may be a part of the image
+            const auto LineSize = Planes_[0]->BitsPerLine() / 8;
+            const auto HasIn = In_.Size() == Planes_[0]->Buffer().Size();
+            for (size_t i = LineSize - LinePadding; i < Planes_[0]->Buffer().Size(); i += LineSize)
+            {
+                if (HasIn)
+                    memcpy(Planes_[0]->Buffer().Data() + i, In_.Data() + i, LinePadding);
+                else
+                    memset(Planes_[0]->Buffer().Data() + i, 0x00, LinePadding);
+            }
+            return;
+        }
+
         auto Buffer_Size = Planes_[0]->Buffer().Size();
         if (Buffer_Size && Buffer_Size == In_.Size())
         {

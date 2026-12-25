@@ -287,6 +287,7 @@ private:
     enum reversibility_compat
     {
         Compat_Modern,
+        Compat_21_09, // DPX with 8-bit or 16-bit components: the content is without the padding of the lines
         Compat_18_10_1,
     };
     reversibility_compat        ReversibilityCompat = Compat_Modern;

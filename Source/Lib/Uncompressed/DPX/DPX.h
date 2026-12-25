@@ -69,6 +69,7 @@ public:
         BlockSpan = 8,
         VFlip,
         Altern,
+        NoLinePadding, // Decoding only, see LinePadding()
     };
 
     // Header (generic and industry specific)
@@ -79,7 +80,9 @@ public:
     // Info about flavors
     static size_t               BytesPerBlock(flavor Flavor);
     static size_t               PixelsPerBlock(flavor Flavor); // Need no overlap every x pixels
+    static size_t               LinePadding(uint64_t Flavor, size_t Width); // Bytes from the end of the image data of a line to the next 32-bit boundary, 8-bit and 16-bit components only, 0 if the flavor has the feature NoLinePadding
     static bool                 MayHavePaddingBits(flavor Flavor);
+    static bool                 MayHavePaddingBits(flavor Flavor, size_t Width) { return MayHavePaddingBits(Flavor) || LinePadding((uint64_t)Flavor, Width); } // With the ends of lines
     inline static bool          IsVFlip(uint64_t Flavor) { return Flavor & ((uint64_t)1 << (int)feature::VFlip); }
     inline static bool          IsAltern(uint64_t Flavor) { return Flavor & ((uint64_t)1 << (int)dpx::feature::Altern); }
 
