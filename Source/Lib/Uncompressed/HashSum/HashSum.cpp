@@ -284,6 +284,7 @@ void hashsum::ParseBuffer()
     else
         HomePath.clear();
 
+    size_t Lines_End = 0; // End of the last valid line
     while (Buffer_Offset + 32 + 1 <= Buffer.Size())
     {
         string Name;
@@ -312,7 +313,8 @@ void hashsum::ParseBuffer()
             IsBsd = false;
 
         // MD5
-        for (uint8_t i = 0; i < 16; i++)
+        uint8_t i = 0;
+        for (; i < 16; i++)
         {
             char c1 = Buffer[Buffer_Offset++];
             char c2 = Buffer[Buffer_Offset++];
@@ -346,6 +348,8 @@ void hashsum::ParseBuffer()
                 break;
             MD5[i] = (c1 << 4) | (c2);
         }
+        if (i < 16)
+            break; // Not a hash
 
         if (!IsBsd)
         {
@@ -373,16 +377,17 @@ void hashsum::ParseBuffer()
             List->FromHashFile(HomePath + Name, MD5);
         Names.push_back(Name);
 
-        // End of line
-        if (Buffer[Buffer_Offset++] == '\r')
+        // End of line, may be missing at the end of the file
+        if (Buffer_Offset < Buffer.Size() && Buffer[Buffer_Offset++] == '\r')
         {
             if (Buffer_Offset < Buffer.Size() && Buffer[Buffer_Offset++] != '\n')
                 break;
         }
+        Lines_End = Buffer_Offset;
     }
 
     // Integrity test
-    if (Buffer_Offset != Buffer.Size())
+    if (Lines_End != Buffer.Size())
     {
         if (List)
             List->ResetHashFile(OldSize);
