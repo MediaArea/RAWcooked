@@ -1,0 +1,21 @@
+DPX_RGB_10_FilledA_BE.mkv
+DPX_RGB_10_FilledA_BE_FileNameMask_bad.mkv common:1 common:2 common:3
+DPX_RGB_10_FilledA_BE_BeforeDataMask_bad.mkv common:000001.dpx common:000002.dpx common:000003.dpx
+DPX_RGB_10_FilledA_BE_AfterDataMask_bad.mkv common:000001.dpx common:000002.dpx common:000003.dpx
+DPX_RGB_10_FilledA_BE_File1_FileName_bad.mkv file:1
+DPX_RGB_10_FilledA_BE_File1_BeforeData_bad.mkv file:000001.dpx common:000002.dpx common:000003.dpx
+DPX_RGB_10_FilledA_BE_File1_AfterData_bad.mkv file:000001.dpx
+DPX_RGB_10_FilledA_BE_File1_InData_bad.mkv file:000001.dpx
+DPX_RGB_10_FilledA_BE_File2_FileName_bad.mkv file:2
+DPX_RGB_10_FilledA_BE_File2_BeforeData_bad.mkv file:000002.dpx
+DPX_RGB_10_FilledA_BE_File2_AfterData_bad.mkv file:000002.dpx
+DPX_RGB_10_FilledA_BE_File2_InData_bad.mkv file:000002.dpx
+TIFF_RGB_8_LE.mkv
+TIFF_RGB_8_LE_AfterDataMask_bad.mkv common:000001.tif common:000002.tif common:000003.tif
+TIFF_RGB_8_LE_File1_AfterData_bad.mkv file:000001.tif common:000002.tif common:000003.tif
+TIFF_RGB_8_LE_File2_AfterData_bad.mkv file:000002.tif
+WAV_48000_16_1_S_LE.mkv
+WAV_48000_16_1_S_LE_BeforeData_bad.mkv file:audio.wav
+WAV_48000_16_1_S_LE_AfterData_bad.mkv file:audio.wav
+AVI_v210_48000_16_1_S_LE.mkv
+AVI_v210_48000_16_1_S_LE_InData_bad.mkv file:clip.avi
