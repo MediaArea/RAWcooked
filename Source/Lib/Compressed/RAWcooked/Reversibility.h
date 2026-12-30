@@ -48,8 +48,15 @@ public:
     void                        NextFrame();
 
     // Data
+    enum class issue : uint8_t
+    {
+        None,
+        File, // Data of the file not readable
+        Common, // Data shared by the files not readable
+    };
     buffer                      Data(element Element) const;
-    buffer                      Data(element Element, size_t Pos) const;
+    buffer                      Data(element Element, issue& Issue) const; // Issue is changed only if the data is not readable
+    buffer                      Data(element Element, size_t Pos, issue* Issue = nullptr) const;
 
     // Info
     bool                        Unique() const;
@@ -72,7 +79,7 @@ private:
         void                    SetData(size_t Pos, size_t Offset, size_t Size, bool AddMask);
 
         // Get
-        buffer                  Data(const uint8_t* BaseData, size_t Pos) const;
+        buffer                  Data(const uint8_t* BaseData, size_t Pos, issue* Issue) const;
 
     private:
         buffer                  Mask_;
