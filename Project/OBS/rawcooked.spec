@@ -1,4 +1,4 @@
-# Copyright (c) 2018 info@mediaarea.net
+# Copyright (c) 2018-2027 MediaArea.net SARL & Reto Kromer
 # This file and all modifications and additions to the pristine
 # package are under the same license as the package itself.
 

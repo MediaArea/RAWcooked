@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright 2026 MediaArea.net <info@mediaarea.net> -->
+<!-- Copyright (c) 2018-2027 MediaArea.net SARL & Reto Kromer -->
 <component type="desktop-application">
   <id>net.mediaarea.rawcooked</id>
   <launchable type="desktop-id">rawcooked-gui.desktop</launchable>
