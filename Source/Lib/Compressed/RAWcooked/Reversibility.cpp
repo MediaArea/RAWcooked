@@ -200,7 +200,14 @@ void reversibility::SetData(element Element, size_t Offset, size_t Size, bool Ad
 //---------------------------------------------------------------------------
 buffer reversibility::Data(element Element) const
 {
-    auto Content = Data(Element, Pos_);
+    auto Issue = issue::None;
+    return Data(Element, Issue);
+}
+
+//---------------------------------------------------------------------------
+buffer reversibility::Data(element Element, issue& Issue) const
+{
+    auto Content = Data(Element, Pos_, &Issue);
 
     if (Element == element::FileName)
     {
@@ -214,13 +221,13 @@ buffer reversibility::Data(element Element) const
 }
 
 //---------------------------------------------------------------------------
-buffer reversibility::Data(element Element, size_t Pos) const
+buffer reversibility::Data(element Element, size_t Pos, issue* Issue) const
 {
     const auto ElementS = (size_t)Element;
     if (ElementS >= element_Max)
         return buffer();
     const auto& Data = Data_[ElementS];
-    auto Content = Data.Data(BaseData_, Pos);
+    auto Content = Data.Data(BaseData_, Pos, Issue);
 
     if (Element == element::FileName)
     {
@@ -329,12 +336,26 @@ void reversibility::data::SetData(size_t Pos, size_t Offset, size_t Size, bool A
 }
 
 //---------------------------------------------------------------------------
-buffer reversibility::data::Data(const uint8_t* BaseData, size_t Pos) const
+buffer reversibility::data::Data(const uint8_t* BaseData, size_t Pos, issue* Issue) const
 {
     // Uncompress
     buffer Content;
-    if (Pos >= MaxCount_ || !BaseData || Uncompress(buffer_view(BaseData + Content_[Pos].Offset, Content_[Pos].Size), Content))
+    if (Pos >= MaxCount_ || !BaseData)
         return Content;
+    if (Uncompress(buffer_view(BaseData + Content_[Pos].Offset, Content_[Pos].Size), Content))
+    {
+        if (Issue && *Issue == issue::None)
+            *Issue = issue::File;
+        return Content;
+    }
+    if (Content_[Pos].AddMask && Content.Size() && !Mask_.Size())
+    {
+        // Mask not readable or missing, the content is useless without it
+        if (Issue)
+            *Issue = issue::Common;
+        Content.Clear();
+        return Content;
+    }
 
     // Add mask
     if (Content_[Pos].AddMask)

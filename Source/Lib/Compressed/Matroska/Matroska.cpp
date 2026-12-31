@@ -2753,7 +2753,12 @@ input_base_uncompressed_compound* matroska::InitOutput(input_base_uncompressed_c
         if (Actions[Action_Coherency])
             PotentialParser->Actions.set(Action_Coherency);
     }
-    if (PotentialParser->Parse(ReversibilityData->Data(reversibility::element::InData)))
+    auto Issue = reversibility::issue::None;
+    const auto Content = ReversibilityData->Data(reversibility::element::InData, Issue);
+    const string Name = ReversibilityData->Data(reversibility::element::FileName, Issue);
+    if (Issue != reversibility::issue::None && Errors)
+        Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)filechecker_issue::undecodable::Reversibility_File, Name.empty() ? "(name not readable)" : Name);
+    if (PotentialParser->Parse(Content))
     {
         delete PotentialParser;
         return nullptr;

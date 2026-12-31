@@ -94,6 +94,14 @@ struct output_pending : public raw_frame_ready
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+// The reversibility data of the current file is not readable: the file is not right
+static void Reversibility_Error(errors* Errors, reversibility::issue Issue, const reversibility& Data, const string& Name)
+{
+    if (Issue != reversibility::issue::None && Errors)
+        Errors->Error(IO_FileChecker, error::type::Undecodable, (error::generic::code)(Issue == reversibility::issue::Common ? filechecker_issue::undecodable::Reversibility_Common : filechecker_issue::undecodable::Reversibility_File), Name.empty() ? "file " + to_string(Data.Pos() + 1) + " of the track (name not readable)" : Name);
+}
+
+//---------------------------------------------------------------------------
 bool track_info::Init(const uint8_t* BaseData)
 {
     if (RawFrame)
@@ -101,14 +109,16 @@ bool track_info::Init(const uint8_t* BaseData)
     RawFrame = new raw_frame;
     RawFrame->FrameProcess = FrameWriter;
 
+    auto Issue = reversibility::issue::None;
     if (ReversibilityData)
     {
         ReversibilityData->StartParsing(BaseData);
-        RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData));
-        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData));
+        RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData, Issue));
+        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData, Issue));
     }
 
     auto Parser = InitOutput_Find();
+    First_IsUnreadable = Issue != reversibility::issue::None && (!Parser || ReversibilityData->Unique());
 
     if (!Wrapper)
     {
@@ -148,9 +158,10 @@ bool track_info::Init(const uint8_t* BaseData)
 
     if (ReversibilityData && ReversibilityData->Unique())
     {
-        FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
+        FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, Issue);
         FormatPath(FrameWriter->OutputFileName);
         FrameWriter->Metadata = ReversibilityData->FileMetadata();
+        Reversibility_Error(Errors, Issue, *ReversibilityData, FrameWriter->OutputFileName);
 
         FrameWriter->Mode[frame_writer::IsNotEnd] = true;
         RawFrame->Process();
@@ -225,13 +236,15 @@ bool track_info::Process(const uint8_t* Data, size_t Size, data_holder* Holder)
 
     if (ReversibilityData && !ReversibilityData->Unique())
     {
-        RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData));
-        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData));
-        RawFrame->SetIn(ReversibilityData->Data(reversibility::element::InData));
-        FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
+        auto Issue = First_IsUnreadable && ReversibilityData->Pos() ? reversibility::issue::Common : reversibility::issue::None;
+        RawFrame->SetPre(ReversibilityData->Data(reversibility::element::BeforeData, Issue));
+        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData, Issue));
+        RawFrame->SetIn(ReversibilityData->Data(reversibility::element::InData, Issue));
+        FrameWriter->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, Issue);
         FormatPath(FrameWriter->OutputFileName);
         FrameWriter->Metadata = ReversibilityData->FileMetadata();
-        if (FrameWriter->OutputFileName.empty() && ReversibilityData->Count())
+        Reversibility_Error(Errors, Issue, *ReversibilityData, FrameWriter->OutputFileName);
+        if (Issue == reversibility::issue::None && FrameWriter->OutputFileName.empty() && ReversibilityData->Count())
             Undecodable(reversibility_issue::undecodable::ReversibilityData_FrameCount);
     }
     if (!Wrapper)
@@ -293,19 +306,21 @@ bool track_info::Process_Split(const uint8_t* Data, size_t Size, data_holder* Ho
     // Frame related data
     auto Item = new output_item;
     Item->HasFrameData = ReversibilityData && !ReversibilityData->Unique();
+    auto Issue = First_IsUnreadable && ReversibilityData->Pos() ? reversibility::issue::Common : reversibility::issue::None;
     if (ReversibilityData)
     {
-        Item->OutputFileName = ReversibilityData->Data(reversibility::element::FileName);
+        Item->OutputFileName = ReversibilityData->Data(reversibility::element::FileName, Issue);
         FormatPath(Item->OutputFileName);
     }
     if (Item->HasFrameData)
     {
         Item->Metadata = ReversibilityData->FileMetadata();
-        Item->BeforeData = ReversibilityData->Data(reversibility::element::BeforeData);
-        Item->AfterData = ReversibilityData->Data(reversibility::element::AfterData);
-        Item->InData = ReversibilityData->Data(reversibility::element::InData);
+        Item->BeforeData = ReversibilityData->Data(reversibility::element::BeforeData, Issue);
+        Item->AfterData = ReversibilityData->Data(reversibility::element::AfterData, Issue);
+        Item->InData = ReversibilityData->Data(reversibility::element::InData, Issue);
+        Reversibility_Error(Errors, Issue, *ReversibilityData, Item->OutputFileName);
         Item->FileSize = ReversibilityData->FileSize();
-        if (Item->OutputFileName.empty() && ReversibilityData->Count())
+        if (Issue == reversibility::issue::None && Item->OutputFileName.empty() && ReversibilityData->Count())
             Undecodable(reversibility_issue::undecodable::ReversibilityData_FrameCount);
         ReversibilityData->NextFrame();
     }
@@ -742,7 +757,10 @@ void track_info::End(size_t i)
     {
         RawFrame->AssignBufferView(nullptr, 0);
         RawFrame->SetPre(buffer_or_view());
-        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData));
+        auto Issue = reversibility::issue::None;
+        RawFrame->SetPost(ReversibilityData->Data(reversibility::element::AfterData, Issue));
+        if (!First_IsUnreadable) // Else already told
+            Reversibility_Error(Errors, Issue, *ReversibilityData, ReversibilityData->Data(reversibility::element::FileName));
         RawFrame->SetIn(buffer_or_view());
         FrameWriter->Mode[frame_writer::IsNotEnd] = false;
         RawFrame->Process();

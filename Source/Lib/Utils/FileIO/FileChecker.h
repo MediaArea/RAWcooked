@@ -36,6 +36,8 @@ namespace filechecker_issue
             Audio_Size,
             Frame_Compressed_Time,
             Format_Compressed_Mismatch,
+            Reversibility_File,
+            Reversibility_Common,
             Max
         };
 
