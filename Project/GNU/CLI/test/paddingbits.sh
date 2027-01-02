@@ -28,8 +28,8 @@ check_12bit_filled() {
 }
 
 pushd "${files_path}" >/dev/null 2>&1
-    # pixel format, width and height of 99x32 in the header
-    while read -r pix_fmt size_99x32 <&3 ; do
+    # pixel format, width and height of 99x32 and of 211x15 in the header
+    while read -r pix_fmt size_99x32 size_211x15 <&3 ; do
         for width in 64 65 66 67 ; do
             file="${test}_${pix_fmt}_${width}"
             mkdir "${file}"
@@ -44,8 +44,14 @@ pushd "${files_path}" >/dev/null 2>&1
             done
         done
 
-        # same count of bytes with 66x48 and 99x32, so lines without padding, up to 63 bytes after the image data are too few for 32 padded lines
+        # odd width and height, the size of the image data is not a multiple of 32 bits (18 bytes after the image data)
         file="${test}_${pix_fmt}_66"
+        for path in "${file}"/*.dpx ; do
+            printf "${size_211x15}" | dd of="${path}" bs=1 seek=772 conv=notrunc 2>/dev/null || fatal "${file}" "internal: dd issue"
+        done
+        check_12bit_filled "odd width and height without padding"
+
+        # same count of bytes with 66x48 and 99x32, so lines without padding, up to 63 bytes after the image data are too few for 32 padded lines
         for path in "${file}"/*.dpx ; do
             printf "${size_99x32}" | dd of="${path}" bs=1 seek=772 conv=notrunc 2>/dev/null || fatal "${file}" "internal: dd issue"
         done
@@ -58,8 +64,8 @@ pushd "${files_path}" >/dev/null 2>&1
 
         clean
     done 3<<EOF2
-gbrp12le \\x63\\x00\\x00\\x00\\x20\\x00\\x00\\x00
-gbrp12be \\x00\\x00\\x00\\x63\\x00\\x00\\x00\\x20
+gbrp12le \\x63\\x00\\x00\\x00\\x20\\x00\\x00\\x00 \\xd3\\x00\\x00\\x00\\x0f\\x00\\x00\\x00
+gbrp12be \\x00\\x00\\x00\\x63\\x00\\x00\\x00\\x20 \\x00\\x00\\x00\\xd3\\x00\\x00\\x00\\x0f
 EOF2
 popd >/dev/null 2>&1
 

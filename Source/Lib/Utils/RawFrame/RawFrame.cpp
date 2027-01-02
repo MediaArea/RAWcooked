@@ -119,7 +119,9 @@ void raw_frame::DPX_Create(size_t colorspace_type, size_t width, size_t height, 
             }
             else
                 WidthPadding = dpx::LinePadding(Flavor_Private, width) * 8;
-            Planes_.push_back(new plane(width, height, dpx::BytesPerBlock((dpx::flavor)Flavor_Private) * 8, dpx::PixelsPerBlock((dpx::flavor)Flavor_Private), 0, WidthPadding, 32, line_slice_count));
+            const auto DPX_Flavor = (dpx::flavor)(uint8_t)Flavor_Private;
+            const size_t Alignment = (DPX_Flavor == dpx::flavor::Raw_RGB_12_FilledA_LE || DPX_Flavor == dpx::flavor::Raw_RGB_12_FilledA_BE) ? 16 : 32; // Lines are not padded, the content may end on a 16-bit boundary
+            Planes_.push_back(new plane(width, height, dpx::BytesPerBlock((dpx::flavor)Flavor_Private) * 8, dpx::PixelsPerBlock((dpx::flavor)Flavor_Private), 0, WidthPadding, Alignment, line_slice_count));
         }
         default:;
     }
