@@ -851,7 +851,7 @@ void input_base_uncompressed::RegisterAsAttachment()
     {
         parse_params Params;
         Params.Unique = true;
-        if (RAWcooked->Version == rawcooked::version::v2)
+        if (Actions[Action_Version2]) // Not with the automatic version, attachments may be before the change of version so all are muxed by FFmpeg
         {
             Params.InData = Buffer.Data();
             Params.InData_Size = FileSize;

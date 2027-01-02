@@ -1418,6 +1418,7 @@ int global::ManageCommandLine(const char* argv[], int argc)
     Actions.set(Action_Encode);
     Actions.set(Action_Decode);
     Actions.set(Action_Coherency);
+    Actions.set(Action_VersionValueIsAuto);
     Hashes = new hashes(&Errors);
     ProgressIndicator_Thread = NULL;
 
