@@ -1040,6 +1040,8 @@ void matroska::Segment_Attachments_AttachedFile_FileData_RawCookedAttachment_Fil
 
     auto& AttachedFile = AttachedFiles[AttachedFile_FileName];
     AttachedFile.Flags.set(ReversibilityFileHasName);
+    if (Level == 3) // In the RAWcooked element after the Segment
+        AttachedFile.Flags.set(ReversibilityFileHasContent);
 }
 
 //---------------------------------------------------------------------------
@@ -1330,6 +1332,18 @@ bool matroska::Decoding_Init()
         QuickCheck();
         return true;
     }
+
+    // Version 2 without size and content: empty file from a version which did not store its size. Not if the file is truncated, the content may be missing
+    if (!BiggerSize_IsReported)
+        for (auto& AttachedFile : AttachedFiles)
+        {
+            auto& Flags = AttachedFile.second.Flags;
+            if (Flags[ReversibilityFileHasContent] && !Flags[ReversibilityFileHasSize] && !Flags[IsInFromAttachments])
+            {
+                Flags.set(ReversibilityFileHasSize); // Size is 0
+                AttachedFile_FileNames_Empty.push_back(AttachedFile.first);
+            }
+        }
 
     // Attachments with a size of 0 and a name not in UTF-8, names of all attachments are known
     for (auto& Name : AttachedFile_FileNames_Empty)

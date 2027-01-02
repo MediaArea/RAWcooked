@@ -88,6 +88,7 @@ pushd "${files_path}" >/dev/null 2>&1
         cp "${source_dpx}" "${file}/frame_000${i}.dpx" || fatal "internal" "cp command failed"
     done
     printf 'attachment\n' > "${file}/notes.txt" || fatal "internal" "printf command failed"
+    : > "${file}/empty.txt" || fatal "internal" "file creation failed"
 
     for version in 1 2 ; do
         mkv="v${version}.mkv"
