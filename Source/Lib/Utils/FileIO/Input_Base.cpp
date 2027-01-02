@@ -856,7 +856,7 @@ void input_base_uncompressed::RegisterAsAttachment()
             Params.InData = Buffer.Data();
             Params.InData_Size = FileSize;
         }
-        else
+        if (!Params.InData_Size) // Also an empty file with the version 2, it has no content to store
         {
             Params.InputFile_Size = FileSize;
         }
