@@ -264,6 +264,7 @@ private:
         IsInFromAttachments, // Has both name and size
         ReversibilityFileHasName,
         ReversibilityFileHasSize,
+        ReversibilityFileHasContent, // Content expected in the reversibility data (version 2), not in an attachment
         Flags_Max
     };
     struct attached_file
