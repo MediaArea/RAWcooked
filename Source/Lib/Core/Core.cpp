@@ -1016,24 +1016,9 @@ bool parse_info::ParseFile_Input_Uncompressed(input_base_uncompressed& SingleFil
         Input.DetectSequence(Global.HasAtLeastOneFile && !OnlyListedFiles, OnlyListedFiles, Files_Pos, RemovedFiles, Global.Path_Pos_Global, FileName_Template, FileName_StartNumber, FileName_EndNumber, FileList, Global.Actions, &Global.Errors);
     }
 
-    if (SingleFile.Version() == rawcooked::version::v2)
+    if (SingleFile.Version() == rawcooked::version::v2 && !Global.Actions[Action_VersionValueIsAuto]) // Automatic version: known after the parsing of all files
     {
         Global.ProgressIndicator_Stop();
-        if (Global.Actions[Action_VersionValueIsAuto])
-        {
-            cerr << "Info: big reversibility file supported is needed,\n"
-                << "      decoding is not possible with RAWcooked older than version 21.09.\n"
-                << endl;
-
-            if (!Global.Actions[Action_Check])
-            {
-                cerr << "Info: RAWcooked reversibility file version is set to 2.\n"
-                    << endl;
-
-                Global.SetVersion("2");
-            }
-        }
-
         if (!Global.Actions[Action_Check] && !Global.Actions[Action_CheckOptionIsSet])
         {
             cerr << "Info: this is a preview release,\n"
@@ -2355,6 +2340,26 @@ int core::Run(const char* argv[], int argc)
         Global.ProgressIndicator_Stop();
         cerr << "Error: a report can not be written." << endl;
         Value = 1;
+    }
+
+    // Automatic version of the output
+    if (!Value && Global.Actions[Action_VersionValueIsAuto] && RAWcooked.Version == rawcooked::version::v2)
+    {
+        Global.ProgressIndicator_Stop();
+        cerr << "Info: big reversibility file support is needed,\n"
+            << "      decoding is not possible with RAWcooked older than version 21.09.\n"
+            << endl;
+        cerr << "Info: RAWcooked reversibility file version is set to 2.\n"
+            << endl;
+
+        if (!Global.Actions[Action_Check] && !Global.Actions[Action_CheckOptionIsSet])
+        {
+            cerr << "Info: this is a preview release,\n"
+                << "      --check is set in order to verify the reversibility.\n"
+                << endl;
+
+            Global.SetCheck(true);
+        }
     }
 
     // Coherency checks

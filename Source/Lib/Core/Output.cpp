@@ -461,7 +461,7 @@ int output::FFmpeg_Command(const char* FileName, global& Global, bool IgnoreReve
     if (Global.DisplayCommand)
     {
         cout << Command;
-        if (Global.Actions[Action_Version2] && !FrameMd5Only)
+        if (IgnoreReversibilityFile && !FrameMd5Only)
             cout << " && cat " << QuotedName(Global.rawcooked_reversibility_FileName) << " >> " << QuotedName(Global.OutputFileName);
 
         // Temporary files deleted by the displayed command after their use
